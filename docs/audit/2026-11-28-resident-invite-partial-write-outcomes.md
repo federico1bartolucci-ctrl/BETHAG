@@ -23,3 +23,28 @@ This made a failed request indistinguishable from a request with no side effects
 No schema or migration changes. No QA/Production access or writes. No merge, deploy, reset or manual workflow dispatch.
 
 The existing PR #136 addresses the separate post-portal Auth metadata update warning. This branch records `portal_access_persisted` as its last confirmed stage and leaves that metadata-update block unchanged to keep the two patches independently mergeable. This audit covers earlier member/profile/portal persistence stages and does not replace PR #136.
+
+## Additional finding — shared global profile isolation
+
+The same workspace-scoped invitation endpoint previously UPSERTed `profiles` by Auth user ID. Because `profiles` is global rather than workspace-scoped, inviting an existing Auth identity from a second workspace could overwrite the person's global name and e-mail and reactivate a profile that had deliberately been disabled.
+
+### Correction
+
+- Read an existing profile by Auth user ID and preserve it without UPDATE or UPSERT.
+- Insert a profile only when the Auth identity has no profile.
+- On a concurrent primary-key conflict (`23505`), re-read the winning row and preserve its values.
+- Treat an insert whose returned representation has no confirmed ID as an uncertain outcome; do not retry blindly.
+- Keep the workspace-scoped `portal_access` upsert separate from the global profile.
+- Leave collaborator invitation isolation to the separate PR #715; this section covers the resident invitation endpoint.
+
+### Runtime coverage
+
+The existing `scripts/test-resident-invite-partial-write-state.mjs`, registered once in `npm test`, imports the production helper and uses PGlite to verify:
+
+- reproduction of cross-workspace profile overwrite/reactivation;
+- preservation of an existing inactive profile;
+- initial profile creation for a new Auth identity;
+- concurrent profile creation and primary-key re-read after `23505`;
+- fail-closed handling when an insert commits but returns no row representation.
+
+The positive Edge Function integration mock returns the inserted profile ID, matching PostgREST's `.insert(...).select("id").maybeSingle()` contract. The separate missing-representation regression continues to verify the uncertain-outcome path.
