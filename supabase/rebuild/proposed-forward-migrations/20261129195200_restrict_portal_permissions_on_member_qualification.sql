@@ -69,12 +69,12 @@ BEGIN
 END;
 $function$;
 
-COMMENT ON FUNCTION public.restrict_portal_permissions_on_member_qualification() IS
-  'Atomically removes Portal permissions not allowed by a condominium member qualification; tenant downgrades retain only ordinary payments, communications and regulations. SECURITY INVOKER preserves caller RLS.';
+COMMENT ON FUNCTION private.restrict_portal_permissions_on_member_qualification() IS
+  'Atomically removes Portal permissions not allowed by a condominium member qualification; tenant downgrades retain only ordinary payments, communications and regulations. SECURITY DEFINER is restricted to authenticated callers authorized for the condominium module; the trigger only removes grants.';
 
-REVOKE ALL ON FUNCTION public.restrict_portal_permissions_on_member_qualification()
+REVOKE ALL ON FUNCTION private.restrict_portal_permissions_on_member_qualification()
   FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.restrict_portal_permissions_on_member_qualification()
+GRANT EXECUTE ON FUNCTION private.restrict_portal_permissions_on_member_qualification()
   TO authenticated;
 
 DROP TRIGGER IF EXISTS restrict_portal_permissions_on_member_qualification
