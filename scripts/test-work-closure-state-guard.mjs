@@ -163,21 +163,28 @@ await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [
 ]);
 
 const invoke = values => callRpc(values);
+const helperArgs = {
+  workspaceId: args.p_workspace_id,
+  condominiumId: args.p_condominium_id,
+  workId: args.p_work_id,
+  closureRequestId: args.p_closure_request_id,
+  actualEndDate: args.p_actual_end_date,
+};
 const flakyInvoke = async values => {
-  const committed = await invoke(values);
+  await invoke(values);
   throw new Error("SIMULATED_RESPONSE_LOST_AFTER_COMMIT");
 };
 
 await assert.rejects(
-  closeWorkAtomically({ ...args, invoke: flakyInvoke }),
+  closeWorkAtomically({ ...helperArgs, invoke: flakyInvoke }),
   error => error.message === "SIMULATED_RESPONSE_LOST_AFTER_COMMIT",
 );
 
-const recovered = await closeWorkAtomically({ ...args, invoke });
+const recovered = await closeWorkAtomically({ ...helperArgs, invoke });
 assert.equal(recovered.work_id, args.p_work_id);
 assert.match(recovered.event_id, /^[0-9a-f-]{36}$/i);
 
-const retry = await closeWorkAtomically({ ...args, invoke });
+const retry = await closeWorkAtomically({ ...helperArgs, invoke });
 assert.equal(retry.event_id, recovered.event_id, "retry with the same request ID must return the original event");
 
 const completed = await db.query(
