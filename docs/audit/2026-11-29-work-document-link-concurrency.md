@@ -21,14 +21,14 @@ The existing work-document PRs cover insert/delete failures and malformed reads,
 - Pass the modal's original link snapshot and desired link set to the RPC.
 - Return idempotent success if the desired set is already persisted, including after a lost response.
 - Reject a stale, different selection with WORK_DOCUMENT_LINKS_CONCURRENT_CHANGE instead of silently overwriting another administrator's change.
-- Replace the full link set in one transaction; any insert/delete/trigger failure rolls back the prior set.
+- Delete only obsolete rows and insert only missing rows in one transaction, preserving title/notes/created_at for unchanged links; any insert/delete/trigger failure rolls back the prior set.
 - Keep the migration under proposed-forward-migrations; do not alter the frozen canonical chain.
 
 ## Regression
 
 - scripts/test-work-document-link-replacement-atomicity.mjs is registered exactly once in npm test and exercises the RPC against isolated PGlite with RLS and authenticated-only EXECUTE.
-- The test reproduces the old stale-snapshot deletion race, verifies compare-and-swap conflict handling, same-desired retry, empty-set replacement, invalid inputs and transactional rollback.
-- scripts/test-postgres-work-document-link-concurrency.mjs runs two independent PostgreSQL 17 sessions. It proves a stale conflicting save is rejected after waiting for the parent lock, a refreshed retry succeeds, and concurrent identical saves are idempotent.
+- The test reproduces the old stale-snapshot deletion race, verifies compare-and-swap conflict handling, same-desired retry, empty-set replacement, invalid inputs, unchanged-link metadata preservation and transactional rollback.
+- scripts/test-postgres-work-document-link-concurrency.mjs runs two independent PostgreSQL 17 sessions. It observes the second PostgreSQL backend waiting on the parent-row lock, proves a stale conflicting save is rejected, a refreshed retry succeeds, and concurrent identical saves are idempotent.
 
 ## Dependency and safety
 
