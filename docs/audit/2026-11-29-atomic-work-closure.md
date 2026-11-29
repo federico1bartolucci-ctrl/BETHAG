@@ -28,6 +28,10 @@ It verifies:
 - atomic rollback of the work update if event insertion fails;
 - active Register wiring and test-chain inclusion.
 
+
+
+The PGlite regression exercises atomicity, idempotent retry and post-completion rejection sequentially. It does not open two concurrent database sessions. The SQL row-lock clause is present, but a dedicated two-session PostgreSQL 17 race rehearsal for this new RPC remains pending before migration promotion.
+
 ## Migration boundary
 
 The SQL is under `supabase/rebuild/proposed-forward-migrations/`, not `supabase/migrations/`. It does not alter the frozen canonical migration chain or any shared environment. Promotion requires review, exact SQL hash approval and a new migration freeze.
