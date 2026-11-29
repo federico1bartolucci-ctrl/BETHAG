@@ -159,17 +159,18 @@ const start = source.indexOf("async function saveWorkDocuments()");
 const end = source.indexOf("async function registerProgressPayment", start);
 assert.ok(start >= 0 && end > start, "saveWorkDocuments must exist");
 const fn = source.slice(start, end);
-assert.match(fn, /reconcileWorkDocumentLinks\(/, "the UI must use the tested reconciliation helper");
-assert.match(fn, /loadCurrentIds:async\(\)/, "current link IDs must be re-read before every save/retry");
-assert.match(fn, /return mapWorkDocumentLinkIds\(data\)/, "save-time reads must reject malformed successful responses");
-assert.doesNotMatch(fn, /data\?\?\[\]/, "save-time reads must not coerce null data to an empty link set");
-assert.match(fn, /insertLinks:async\(ids\)/, "new links must be inserted before obsolete links are removed");
-assert.match(fn, /deleteLinks:async\(ids\)/, "only obsolete link IDs may be deleted");
-assert.match(fn, /\.eq\("workspace_id",workspaceId\)[\s\S]*\.eq\("condominium_id",dbId\)[\s\S]*\.eq\("work_id",documentWork\.id\)/, "all link reads and writes must remain workspace/condominium/work scoped");
-assert.match(fn, /\.in\("document_id",ids\)/, "delete must target only the obsolete document IDs");
-assert.ok(!fn.includes('.delete().eq("work_id",documentWork.id).eq("workspace_id",workspaceId)'), "full destructive delete/reinsert must be removed");
+assert.match(fn, /replaceWorkDocumentLinksAtomically\(/, "the UI must use the atomic compare-and-swap helper");
+assert.match(fn, /supabase\.rpc\("replace_condominium_work_documents"/, "the helper must invoke the authenticated PostgreSQL RPC");
+assert.match(fn, /expectedDocumentIds:documentLinkSnapshot/, "the original modal snapshot must be sent for conflict detection");
+assert.match(fn, /desiredDocumentIds:linkedDocumentIds/, "the current selection must be sent as the desired set");
+assert.match(fn, /openWorkDocuments\(documentWork\)/, "ambiguous outcomes must refresh the authoritative link set");
+assert.match(fn, /WORK_DOCUMENT_LINKS_CONCURRENT_CHANGE/, "stale conflicting saves must surface a conflict");
+assert.doesNotMatch(fn, /reconcileWorkDocumentLinks\(/, "the active save path must not use the non-atomic read/diff/write helper");
+assert.doesNotMatch(fn, /\.from\("condominium_work_documents"\)\.(insert|delete)/, "the active save path must not write link rows outside the RPC");
+assert.ok(source.includes("documentLinkSnapshot"), "the modal must retain its original persisted snapshot");
+assert.ok(source.includes("setDocumentLinkSnapshot(ids)"), "opening the modal must capture the authoritative snapshot");
 
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.ok(packageJson.scripts.test.includes("test-work-document-delete-error.mjs"), "the regression must remain in npm test");
 
-console.log("PASS work-document link reconciliation rejects malformed successful reads and preserves existing links on partial failures");
+console.log("PASS work-document link reads fail closed and the active save path uses atomic compare-and-swap replacement");
