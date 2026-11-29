@@ -55,6 +55,12 @@ Coverage:
 - verifies the active backend update reads and writes permissions;
 - verifies local Portal state uses the same policy.
 
+## CI diagnostics
+
+The first Build on superseded head `7e68a76ce513b87384bd179539ec0fed29fbceaa` failed in `scripts/test-member-save-partial-portal-sync.mjs`: its source assertion still expected `select("id")` after the active Portal target lookup was expanded to `select("id, permissions")`. The separate PostgreSQL bootstrap job passed on that superseded head.
+
+The assertion was corrected to require the new projection. The failed result is retained and is not transferred to the current head. The current exact-head Build must complete after this correction.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
