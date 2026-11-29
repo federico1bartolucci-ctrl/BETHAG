@@ -417,6 +417,7 @@ direct_portal_update_result="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP
 BEGIN;
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub = '$OWNER_SYNC_TEST_USER_ID';
+SET LOCAL request.jwt.claim.role = 'authenticated';
 SET LOCAL request.jwt.claims = '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"authenticated"}';
 DO \$portal_rls\$
 DECLARE
@@ -523,16 +524,18 @@ fi
 # Trusted service_role restore operations must still apply the tenant restriction.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
 BEGIN;
--- Set and inspect the signed-role claim as the database owner, which can read
--- the auth schema. The transaction-local claim remains visible after SET ROLE.
+-- Set and inspect the signed-role claim as the database owner. PostgREST
+-- populates the legacy per-claim GUC and the JSON claims GUC from the JWT.
 SELECT set_config('request.jwt.claim.sub', '$OWNER_SYNC_TEST_USER_ID', true);
 SELECT set_config('request.jwt.claim.role', 'service_role', true);
 SELECT set_config('request.jwt.claims', '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"service_role"}', true);
-SELECT 'SERVICE_ROLE_JWT_ROLE=' || coalesce(auth.jwt()->>'role', '<null>');
+SELECT 'SERVICE_ROLE_LEGACY_ROLE=' || coalesce(current_setting('request.jwt.claim.role', true), '<null>');
+SELECT 'SERVICE_ROLE_JSON_ROLE=' || coalesce((current_setting('request.jwt.claims', true)::jsonb)->>'role', '<null>');
 DO \$service_role_claim\$
 BEGIN
-  IF coalesce(auth.jwt()->>'role', '') <> 'service_role' THEN
-    RAISE EXCEPTION 'SERVICE_ROLE_JWT_CLAIM_NOT_VISIBLE: %', coalesce(auth.jwt()::text, '<null>');
+  IF current_setting('request.jwt.claim.role', true) <> 'service_role'
+     OR (current_setting('request.jwt.claims', true)::jsonb)->>'role' <> 'service_role' THEN
+    RAISE EXCEPTION 'SERVICE_ROLE_JWT_CLAIMS_NOT_VISIBLE';
   END IF;
 END
 \$service_role_claim\$;

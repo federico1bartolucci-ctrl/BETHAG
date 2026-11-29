@@ -129,3 +129,10 @@ The new exact-head CI is required before this finding can be closed. Authenticat
 
 - Superseded head 0bcec97cee71e269463db4387ded03c3fef8b252: Build **PASS**; PostgreSQL 17 bootstrap **FAIL** in the diagnostic itself. The script attempted to call auth.jwt() directly after SET ROLE service_role, but that role intentionally lacks USAGE on schema auth. This was a test-observation error, not evidence that the trigger rejected the service-role claim.
 - The diagnostic now sets and reads the transaction-local JWT claims as the database owner before switching to service_role. It then performs the restore update as service_role, while the trigger itself continues to call auth.jwt() inside its existing SECURITY DEFINER context. The next exact-head run must verify the service-role path.
+
+
+## Exact-head claim-context diagnosis and correction
+
+- Head 9ad8e6186da1d69d5a9a6126262b62da403d64ff: Build **PASS**; PostgreSQL 17 bootstrap **FAIL** in the diagnostic. The isolated auth.jwt() helper returned an empty object even though the PostgREST claim GUCs had been set.
+- The proposed trigger now reads the two PostgREST claim representations directly: request.jwt.claim.role and request.jwt.claims ->> role. These are populated by PostgREST from the validated JWT. If both are present but disagree, the trigger fails closed and does not grant the service-role bypass. If only one is present, it is used. The workspace-admin permission check remains the fallback for authenticated users.
+- The PostgreSQL 17 shell regression now sets both claims consistently for the service-role path, verifies them before switching database role, and sets an authenticated claim while using the service_role database role for the negative authorization test. This proves the trigger trusts the signed request claim, not the SQL role alone. The next exact-head run must certify the change.

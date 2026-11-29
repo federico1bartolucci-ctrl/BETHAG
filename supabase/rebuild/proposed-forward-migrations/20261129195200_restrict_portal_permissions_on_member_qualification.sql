@@ -117,6 +117,10 @@ SET search_path TO ''
 AS $function$
 DECLARE
   v_workspace_id uuid;
+  v_legacy_role text;
+  v_claim_role text;
+  v_jwt_role text;
+  v_claims jsonb;
 BEGIN
   IF NEW.legacy_id IS NULL THEN
     RETURN NEW;
@@ -134,7 +138,25 @@ BEGIN
   -- The member edit is authorized by the condominium module. The trigger
   -- narrowly bypasses the separate Portal-module RLS policy only to revoke
   -- permissions; it never grants permissions or changes Portal identity data.
-  IF coalesce(auth.jwt()->>'role', '') <> 'service_role'
+  -- PostgREST sets these claim GUCs from the already-validated JWT.
+  -- Accept either supported representation, but fail closed if both disagree.
+  v_legacy_role := nullif(pg_catalog.current_setting('request.jwt.claim.role', true), '');
+  BEGIN
+    v_claims := nullif(pg_catalog.current_setting('request.jwt.claims', true), '')::jsonb;
+    v_claim_role := v_claims->>'role';
+  EXCEPTION WHEN invalid_text_representation THEN
+    v_claim_role := NULL;
+  END;
+
+  IF v_legacy_role IS NOT NULL
+     AND v_claim_role IS NOT NULL
+     AND v_legacy_role <> v_claim_role THEN
+    v_jwt_role := NULL;
+  ELSE
+    v_jwt_role := coalesce(v_legacy_role, v_claim_role);
+  END IF;
+
+  IF coalesce(v_jwt_role, '') <> 'service_role'
      AND NOT private.can_manage_workspace_module(v_workspace_id, 'condomini') THEN
     RAISE EXCEPTION 'PORTAL_PERMISSION_SYNC_FORBIDDEN';
   END IF;
