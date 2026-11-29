@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { ensureInvoiceLinkedWorkEvent } from "./invoiceWorkEventRecovery.mjs";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
@@ -2605,14 +2606,38 @@ export async function confirmCondominiumInvoice(
       if (error) throw error;
     }
 
-    if (workId && !existingWorkIds.includes(String(workId))) {
-      const { error: eventError } = await supabase.from("condominium_work_events").insert({
-        workspace_id: workspaceId, condominium_id: condominium.id, work_id: workId, event_type: "invoice_linked",
-        event_date: invoiceDate, title: invoiceNumber ? `Fattura ${invoiceNumber} collegata` : "Fattura collegata",
-        description: `Fattura ${supplierName || "fornitore"} registrata in Contabilità per ${amount.toFixed(2)} €.`,
-        amount, data: { documentId: document.id, ledgerEntryId, supplierId },
+    // Event recovery is independent from the work-document link: a previous
+    // attempt may have persisted the link and failed before inserting the event.
+    // The partial unique index arbitrates concurrent sessions; a 23505 loser
+    // re-reads the exact event and treats the operation as idempotent.
+    if (workId) {
+      await ensureInvoiceLinkedWorkEvent({
+        findExisting: async () => {
+          const { data: existingEvent, error: existingEventError } = await supabase
+            .from("condominium_work_events")
+            .select("id")
+            .eq("workspace_id", workspaceId)
+            .eq("work_id", workId)
+            .eq("event_type", "invoice_linked")
+            .contains("data", { documentId: document.id, ledgerEntryId })
+            .maybeSingle();
+          if (existingEventError) throw existingEventError;
+          return existingEvent;
+        },
+        insert: async () => {
+          const { data: insertedEvent, error: eventError } = await supabase
+            .from("condominium_work_events")
+            .insert({
+              workspace_id: workspaceId, condominium_id: condominium.id, work_id: workId, event_type: "invoice_linked",
+              event_date: invoiceDate, title: invoiceNumber ? `Fattura ${invoiceNumber} collegata` : "Fattura collegata",
+              description: `Fattura ${supplierName || "fornitore"} registrata in Contabilità per ${amount.toFixed(2)} €.`,
+              amount, data: { documentId: document.id, ledgerEntryId, supplierId },
+            })
+            .select("id")
+            .maybeSingle();
+          return { data: insertedEvent, error: eventError };
+        },
       });
-      if (eventError) throw eventError;
     }
 
     const currentDocumentData = document.data && typeof document.data === "object" ? document.data : {};
