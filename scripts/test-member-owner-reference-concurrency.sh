@@ -478,7 +478,7 @@ WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid;
 COMMIT;
 SQL
 promotion_permissions_ok="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP=1 \
-  -c "SELECT permissions = '$portal_tenant_permissions'::jsonb FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint")"
+  -c "SELECT permissions @> '$portal_tenant_permissions'::jsonb AND jsonb_array_length(permissions)=3 FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint")"
 if [[ "$promotion_permissions_ok" != "t" ]]; then
   echo "Owner promotion unexpectedly expanded Portal permissions: $promotion_permissions_ok"
   exit 1
