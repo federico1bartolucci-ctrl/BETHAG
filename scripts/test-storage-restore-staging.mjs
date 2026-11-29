@@ -130,6 +130,87 @@ try {
     () => readFile(join(tempRoot, "missing-marker")),
     { code: "ENOENT" },
   );
+
+  // Transient filesystem cleanup failures are retried. The cleanup handle
+  // remains idempotent after a successful removal.
+  let transientAttempts = 0;
+  const retryingRemove = async (directory, options) => {
+    transientAttempts += 1;
+    if (transientAttempts < 3) {
+      const error = new Error("simulated transient cleanup EBUSY");
+      error.code = "EBUSY";
+      throw error;
+    }
+    await rm(directory, options);
+  };
+  const stagedForRetry = await stageVerifiedRestoreObjects({
+    client: sourceClient,
+    bucket: "r2-backups",
+    GetObjectCommand: SourceGetObjectCommand,
+    manifestObjects,
+    tempRoot,
+    removeDirectory: retryingRemove,
+  });
+  await stagedForRetry.cleanup();
+  await stagedForRetry.cleanup();
+  assert.equal(transientAttempts, 3,
+    "cleanup must retry transient filesystem failures and become idempotent after success");
+  assert.deepEqual(await readdir(tempRoot), []);
+
+  // If staging fails and cleanup also fails, both failures must be surfaced;
+  // silently swallowing the cleanup error could leave private documents in /tmp.
+  let failedStagingDirectory;
+  await assert.rejects(
+    () => stageVerifiedRestoreObjects({
+      client: corruptSource,
+      bucket: "r2-backups",
+      GetObjectCommand: SourceGetObjectCommand,
+      manifestObjects,
+      tempRoot,
+      removeDirectory: async (directory) => {
+        failedStagingDirectory = directory;
+        throw new Error("simulated persistent cleanup permission failure");
+      },
+    }),
+    (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.match(error.message, /sensitive staged files may remain/);
+      assert.match(error.errors[0].message, /Blob integrity verification failed/);
+      assert.match(error.errors[1].message, /simulated persistent cleanup permission failure/);
+      assert.equal(error.stagingDirectory, failedStagingDirectory);
+      return true;
+    },
+  );
+  assert.ok((await readdir(failedStagingDirectory)).length > 0,
+    "the regression must prove that the injected cleanup failure leaves staged data for operator recovery");
+  await rm(failedStagingDirectory, { recursive: true, force: true });
+  assert.deepEqual(await readdir(tempRoot), []);
+
+  // A failed success-path cleanup remains retryable by its caller; the
+  // cleaned flag is set only after the directory has actually been removed.
+  let allowCleanup = false;
+  let retryableCleanupAttempts = 0;
+  let retryableDirectory;
+  const retryableStage = await stageVerifiedRestoreObjects({
+    client: sourceClient,
+    bucket: "r2-backups",
+    GetObjectCommand: SourceGetObjectCommand,
+    manifestObjects,
+    tempRoot,
+    removeDirectory: async (directory, options) => {
+      retryableDirectory = directory;
+      retryableCleanupAttempts += 1;
+      if (!allowCleanup) throw new Error("simulated persistent cleanup failure");
+      await rm(directory, options);
+    },
+  });
+  await assert.rejects(retryableStage.cleanup(), /simulated persistent cleanup failure/);
+  assert.ok((await readdir(retryableDirectory)).length > 0);
+  allowCleanup = true;
+  await retryableStage.cleanup();
+  assert.equal(retryableCleanupAttempts, 4,
+    "a failed cleanup must not mark the staging handle as already cleaned");
+  assert.deepEqual(await readdir(tempRoot), []);
 } finally {
   await rm(tempRoot, { recursive: true, force: true });
 }
@@ -137,3 +218,5 @@ try {
 console.log("PASS: R2 restore stages and verifies source blobs sequentially on private disk before target writes.");
 console.log("PASS: target uploads consume one staged file at a time without retaining the full snapshot in memory.");
 console.log("PASS: a corrupt later source blob aborts staging and cleans temporary files before any target write.");
+console.log("PASS: R2 staging cleanup retries transient filesystem errors and remains retryable after failure.");
+console.log("PASS: R2 staging failures surface cleanup errors instead of silently leaving private document files.");

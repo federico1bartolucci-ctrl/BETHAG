@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+const CLEANUP_ATTEMPTS = 3;
+
 function asReadable(body) {
   if (body && typeof body[Symbol.asyncIterator] === "function") return body;
   if (body && typeof body.transformToWebStream === "function") {
@@ -22,19 +24,39 @@ function asReadable(body) {
   throw new Error("R2 restore source object did not contain a readable body");
 }
 
+async function removeStagingDirectory(directory, removeDirectory) {
+  let lastError;
+  for (let attempt = 1; attempt <= CLEANUP_ATTEMPTS; attempt += 1) {
+    try {
+      await removeDirectory(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 2,
+        retryDelay: 100,
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 export async function stageVerifiedRestoreObjects({
   client,
   bucket,
   GetObjectCommand,
   manifestObjects,
   tempRoot = tmpdir(),
+  removeDirectory = rm,
 }) {
   if (!client || typeof client.send !== "function" ||
       typeof bucket !== "string" || !bucket.trim() ||
       typeof GetObjectCommand !== "function" ||
       !Array.isArray(manifestObjects) ||
-      typeof tempRoot !== "string" || !tempRoot.trim()) {
-    throw new TypeError("R2 restore staging requires a client, bucket, GetObject command, manifest and temp directory");
+      typeof tempRoot !== "string" || !tempRoot.trim() ||
+      typeof removeDirectory !== "function") {
+    throw new TypeError("R2 restore staging requires a client, bucket, GetObject command, manifest, temp directory and cleanup function");
   }
 
   let totalBytes = 0;
@@ -89,7 +111,18 @@ export async function stageVerifiedRestoreObjects({
       stagedObjects.push({ item, path });
     }
   } catch (error) {
-    await rm(directory, { recursive: true, force: true }).catch(() => {});
+    try {
+      await removeStagingDirectory(directory, removeDirectory);
+    } catch (cleanupError) {
+      const combined = new AggregateError(
+        [error, cleanupError],
+        "R2 restore staging failed and temporary-directory cleanup also failed after " +
+          CLEANUP_ATTEMPTS + " attempts; sensitive staged files may remain at " + directory,
+        { cause: error },
+      );
+      combined.stagingDirectory = directory;
+      throw combined;
+    }
     throw error;
   }
 
@@ -99,8 +132,8 @@ export async function stageVerifiedRestoreObjects({
     totalBytes,
     cleanup: async () => {
       if (cleaned) return;
+      await removeStagingDirectory(directory, removeDirectory);
       cleaned = true;
-      await rm(directory, { recursive: true, force: true });
     },
   };
 }
