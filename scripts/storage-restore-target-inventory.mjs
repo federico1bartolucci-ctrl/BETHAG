@@ -275,9 +275,15 @@ export async function assertRestoreTargetComplete({
   client,
   bucket,
   ListObjectsV2Command,
+  GetObjectCommand,
+  readBodyBytes,
   manifestObjects,
   maxKeys = DEFAULT_MAX_KEYS,
 }) {
+  if (typeof GetObjectCommand !== "function" || typeof readBodyBytes !== "function") {
+    throw new TypeError("Restore completion verification requires GetObject and body-reader functions");
+  }
+
   const expected = validateManifestObjects(manifestObjects);
   const targetObjects = await listRestoreTargetObjects(client, bucket, ListObjectsV2Command, { maxKeys });
   const targetKeys = new Set(targetObjects.map((item) => item.Key));
@@ -286,5 +292,21 @@ export async function assertRestoreTargetComplete({
       [...expected.keys()].some((key) => !targetKeys.has(key))) {
     throw new Error("Restore target inventory does not exactly match the selected manifest");
   }
+
+  // Re-read every object after all resume/write operations. The earlier preflight
+  // and per-PUT read-after-write checks are not sufficient if another writer
+  // changes an already-verified key before the final completion gate.
+  for (const listed of targetObjects) {
+    const item = expected.get(listed.Key);
+    const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
+    const bytes = await readBodyBytes(response?.Body);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    if (bytes.length !== item.size || digest !== item.sha256) {
+      throw new Error("Restore target completion verification found a content mismatch for " +
+        JSON.stringify(listed.Key));
+    }
+    assertRestoreObjectMetadataMatches(item, response, listed.Key);
+  }
+
   return targetObjects;
 }

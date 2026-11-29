@@ -121,6 +121,15 @@ const verifiedObjects = payloads.map(([key, bytes], index) => ({
   bytes,
 }));
 
+const matchingTargetMetadata = {
+  ContentType: "text/plain",
+  CacheControl: "public, max-age=60",
+  ContentDisposition: "inline",
+  ContentLanguage: "it",
+  Expires: new Date("2026-12-31T23:59:59.000Z"),
+  Metadata: { "x-document-kind": "test" },
+};
+
 // A normal multi-page target listing must consume every continuation token.
 const paginatedClient = createTargetClient({ initial: payloads, pageSize: 1 });
 const paginated = await listRestoreTargetObjects(
@@ -329,6 +338,8 @@ const completed = await assertRestoreTargetComplete({
   client: target,
   bucket: "recovery-bucket",
   ListObjectsV2Command,
+  GetObjectCommand,
+  readBodyBytes,
   manifestObjects,
 });
 assert.deepEqual(completed.map((item) => item.Key).sort(), manifestObjects.map((item) => item.key).sort());
@@ -336,6 +347,94 @@ assert.deepEqual(
   [...target.objects.entries()].map(([key, bytes]) => [key, digest(bytes)]).sort(([a], [b]) => a.localeCompare(b)),
   manifestObjects.map((item) => [item.key, item.sha256]).sort(([a], [b]) => a.localeCompare(b)),
 );
+
+// Reproduce the final-inventory gap: an existing object passes the initial
+// byte/metadata preflight, then changes while the remaining objects are restored.
+// A key-only completion inventory still sees the exact manifest key set and used
+// to accept this partial restore as complete.
+const postPreflightMutationTarget = createTargetClient({
+  initial: [["documents/a.txt", payloads[0][1], { ...matchingTargetMetadata }]],
+});
+const postPreflightState = await inspectExistingRestoreTarget({
+  client: postPreflightMutationTarget,
+  bucket: "recovery-bucket",
+  ListObjectsV2Command,
+  GetObjectCommand,
+  manifestObjects,
+  readBodyBytes,
+});
+assert.deepEqual([...postPreflightState.existingKeys], ["documents/a.txt"]);
+postPreflightMutationTarget.objects.set("documents/a.txt", Buffer.from("tampered after preflight"));
+await restoreMissingObjects({
+  client: postPreflightMutationTarget,
+  bucket: "recovery-bucket",
+  verifiedObjects,
+  existingKeys: postPreflightState.existingKeys,
+  PutObjectCommand,
+  GetObjectCommand,
+  readBodyBytes,
+});
+const keyOnlyInventory = await listRestoreTargetObjects(
+  postPreflightMutationTarget, "recovery-bucket", ListObjectsV2Command,
+);
+assert.deepEqual(
+  keyOnlyInventory.map((item) => item.Key).sort(),
+  manifestObjects.map((item) => item.key).sort(),
+  "the old key-only completion check would accept the unchanged key set",
+);
+await assert.rejects(
+  () => assertRestoreTargetComplete({
+    client: postPreflightMutationTarget,
+    bucket: "recovery-bucket",
+    ListObjectsV2Command,
+    GetObjectCommand,
+    readBodyBytes,
+    manifestObjects,
+  }),
+  /completion verification found a content mismatch/,
+  "final completion must detect bytes changed after the initial preflight",
+);
+
+// Metadata can also change after preflight while all keys and bytes remain
+// unchanged. The final completion pass must re-check manifest-preserved headers.
+const postPreflightMetadataTarget = createTargetClient({
+  initial: [["documents/a.txt", payloads[0][1], { ...matchingTargetMetadata }]],
+});
+const metadataPreflightState = await inspectExistingRestoreTarget({
+  client: postPreflightMetadataTarget,
+  bucket: "recovery-bucket",
+  ListObjectsV2Command,
+  GetObjectCommand,
+  manifestObjects,
+  readBodyBytes,
+});
+postPreflightMetadataTarget.objectMetadata.set("documents/a.txt", {
+  ...matchingTargetMetadata,
+  ContentType: "application/pdf",
+});
+await restoreMissingObjects({
+  client: postPreflightMetadataTarget,
+  bucket: "recovery-bucket",
+  verifiedObjects,
+  existingKeys: metadataPreflightState.existingKeys,
+  PutObjectCommand,
+  GetObjectCommand,
+  readBodyBytes,
+});
+await assert.rejects(
+  () => assertRestoreTargetComplete({
+    client: postPreflightMetadataTarget,
+    bucket: "recovery-bucket",
+    ListObjectsV2Command,
+    GetObjectCommand,
+    readBodyBytes,
+    manifestObjects,
+  }),
+  /metadata does not match the selected snapshot \(ContentType\)/,
+  "final completion must detect metadata changed after the initial preflight",
+);
+
+console.log("PASS: final restore inventory re-verifies SHA-256, size and preserved metadata; post-preflight byte/metadata mutations are rejected.");
 
 // Existing folder markers, unknown keys, and same-key objects with wrong bytes
 // remain hard failures; the resumable path never overwrites or deletes them.

@@ -180,6 +180,8 @@ async function main() {
         client: supabase,
         bucket: targetBucket,
         ListObjectsV2Command,
+        GetObjectCommand,
+        readBodyBytes: bodyBytes,
         manifestObjects: manifest.objects,
       });
       restoreStats = { ...writeStats, targetWasEmpty };
