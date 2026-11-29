@@ -8,7 +8,7 @@ import { loadCondominiumWorkDeletionRows } from "./workDeletionGuardPagination.m
 import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
 import { buildMemberOwnerReferenceSaveArgs } from "./memberOwnerReferenceSync.mjs";
-import { createMemberSavePartialError, runMemberPortalAccessSync } from "./memberSavePortalSyncOutcome.mjs";
+import { createMemberSavePartialError, resolveUniquePortalAccessId, runMemberPortalAccessSync } from "./memberSavePortalSyncOutcome.mjs";
 import { collectCondominiumStoragePaths, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
 
 export type BackendState = Record<string, any[]>;
@@ -1158,49 +1158,79 @@ export async function saveCondominiumMember(
       unit_id: atomicResult.member_unit_id,
     };
 
-    // Manteniamo allineato l'accesso al Portale quando l'anagrafica viene
-    // modificata. L'aggiornamento usa l'e-mail precedente e, quando presente,
-    // anche user_id come chiavi di collegamento. Non crea mai nuovi accessi:
-    // l'accesso viene creato esclusivamente dal flusso di invito/registrazione.
-    const previousEmail = String(previousMemberRow?.email ?? "").trim().toLowerCase();
-    const nextEmail = String(item.email ?? "").trim();
-
     if (previousMemberRow?.id) {
-      let portalQuery = supabase
-        .from("portal_access")
-        .update({
-          name: row.name,
-          email: nextEmail || null,
-          apartment: apartment,
-          condominium_id: condominium.id,
-          active: item.active ?? true,
-          user_id: item.userId ?? previousMemberRow.user_id ?? null,
-        })
+      // Keep Portal access synchronization scoped to exactly one previous row.
+      // A zero-row or ambiguous lookup is a partial save, not a successful sync.
+      const previousEmail = String(previousMemberRow.email ?? "").trim().toLowerCase();
+      const nextEmail = String(item.email ?? "").trim();
+      const previousUserId = previousMemberRow.user_id ?? null;
+      let portalTargetQuery = supabase.from("portal_access").select("id")
         .eq("workspace_id", workspaceId)
         .eq("condominium_id", condominium.id);
 
-      // Per individuare un accesso già esistente usiamo sempre l'identificativo
-      // precedente: se user_id cambia, l'UPDATE deve comunque raggiungere la
-      // vecchia riga e poi sostituirlo con il nuovo valore.
-      const previousUserId = previousMemberRow.user_id ?? null;
-      const effectiveUserId = previousUserId;
-      if (effectiveUserId) {
-        portalQuery = portalQuery.eq("user_id", effectiveUserId);
+      if (previousUserId) {
+        portalTargetQuery = portalTargetQuery.eq("user_id", previousUserId);
       } else if (previousEmail) {
-        // L'e-mail può essere condivisa da più persone della stessa unità:
-        // non è quindi un identificatore sufficiente per l'accesso Portale.
-        portalQuery = portalQuery
+        // Email can be shared by multiple residents; name and apartment are
+        // retained as additional identity filters, then cardinality is checked.
+        portalTargetQuery = portalTargetQuery
           .ilike("email", previousEmail)
           .eq("name", previousMemberRow.name ?? row.name)
           .eq("apartment", String(previousMemberRow.data?.apartment ?? apartment));
       } else {
-        portalQuery = null as any;
+        portalTargetQuery = null as any;
       }
 
-      if (portalQuery) {
-        const portalSyncOutcome = await runMemberPortalAccessSync(() => portalQuery);
-        if (portalSyncOutcome.status !== "completed") {
-          throw createMemberSavePartialError(portalSyncOutcome, data.unit_id);
+      if (portalTargetQuery) {
+        let portalTargetResult;
+        try {
+          portalTargetResult = await portalTargetQuery.limit(2);
+        } catch (portalLookupError) {
+          throw createMemberSavePartialError({ status: "unknown", error: portalLookupError }, data.unit_id);
+        }
+        if (portalTargetResult?.error) {
+          throw createMemberSavePartialError({ status: "failed", error: portalTargetResult.error }, data.unit_id);
+        }
+
+        let portalAccessId;
+        try {
+          portalAccessId = resolveUniquePortalAccessId(portalTargetResult?.data, { allowMissing: !previousUserId });
+        } catch (portalTargetError) {
+          throw createMemberSavePartialError({ status: "failed", error: portalTargetError }, data.unit_id);
+        }
+
+        if (portalAccessId !== null) {
+          const portalSyncOutcome = await runMemberPortalAccessSync(() => {
+            let portalUpdateQuery = supabase.from("portal_access").update({
+              name: row.name,
+              email: nextEmail || null,
+              apartment: apartment,
+              condominium_id: condominium.id,
+              active: item.active ?? true,
+              user_id: item.userId ?? previousUserId ?? null,
+            })
+              .eq("workspace_id", workspaceId)
+              .eq("condominium_id", condominium.id)
+              .eq("id", portalAccessId);
+  
+            // Repeat the old identity predicate at write time. If the Portal row was
+            // reassigned after the lookup, the update must affect zero rows and be
+            // reported as an uncertain partial save instead of overwriting a new owner.
+            if (previousUserId) {
+              portalUpdateQuery = portalUpdateQuery.eq("user_id", previousUserId);
+            } else {
+              portalUpdateQuery = portalUpdateQuery
+                .ilike("email", previousEmail)
+                .eq("name", previousMemberRow.name ?? row.name)
+                .eq("apartment", String(previousMemberRow.data?.apartment ?? apartment));
+            }
+  
+            return portalUpdateQuery.select("id").maybeSingle();
+          });
+  
+          if (portalSyncOutcome.status !== "completed") {
+            throw createMemberSavePartialError(portalSyncOutcome, data.unit_id);
+          }
         }
       }
     }
