@@ -5,6 +5,7 @@ import InsurancePoliciesSection from "./InsurancePoliciesSection";
 import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
+import { restrictPortalPermissionsForMemberQualification } from "./lib/memberPortalPermissionPolicy.mjs";
 import { updateInsurancePolicy, deleteInsurancePolicy } from "./lib/insurancePolicyMutations.mjs";
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
 import { applyInsurancePoliciesLoadFailure, selectVisibleInsurancePolicies } from "./lib/insurancePolicyLoadState.mjs";
@@ -5443,6 +5444,7 @@ function App() {
                 email: persistedData.email,
                 condominiumId: persistedData.condominiumId,
                 apartment: persistedData.apartment,
+                permissions: restrictPortalPermissionsForMemberQualification(portalMember.permissions, persistedData.role),
               }
             : portalMember
         );
