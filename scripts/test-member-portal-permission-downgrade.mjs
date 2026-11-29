@@ -224,11 +224,10 @@ try {
     "the denied direct Portal update must not alter the stored grants",
   );
 
-  const memberUpdate = await asAuthenticated(
-    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2 RETURNING id",
+  await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
     [JSON.stringify({ role: "Inquilino" }), memberOwner],
   );
-  assert.equal(memberUpdate.rows.length, 1, "the authorized condominium member update must commit");
   const updatedMember = await db.query("SELECT data FROM public.condominium_members WHERE id=$1", [memberOwner]);
   assert.equal(updatedMember.rows[0].data.role, "Inquilino", "the member qualification must be updated before checking the Portal trigger");
   assert.deepEqual(
