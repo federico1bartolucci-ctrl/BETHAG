@@ -1,157 +1,268 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { canCloseWork, closeWorkWithHistory } from "../src/lib/workClosure.mjs";
+import { canCloseWork, closeWorkAtomically } from "../src/lib/workClosure.mjs";
 
-const legacyCanCloseWork = status => status !== "Completato";
-assert.equal(legacyCanCloseWork("Annullato"), true, "the old UI condition incorrectly exposed closure for cancelled work");
 assert.equal(canCloseWork("Annullato"), false);
 assert.equal(canCloseWork("Completato"), false);
 assert.equal(canCloseWork("In corso"), true);
 assert.equal(canCloseWork("Sospeso"), true);
 assert.equal(canCloseWork("unknown"), false);
 
+const migrationPath = new URL(
+  "../supabase/rebuild/proposed-forward-migrations/20261129151500_atomic_work_closure_rpc.sql",
+  import.meta.url,
+);
+const migration = await readFile(migrationPath, "utf8");
 const db = new PGlite();
+
 await db.exec(`
-  CREATE TABLE condominium_works (
-    id text PRIMARY KEY,
-    workspace_id text NOT NULL,
-    condominium_id text NOT NULL,
+  CREATE ROLE authenticated NOLOGIN;
+  CREATE ROLE anon NOLOGIN;
+  CREATE ROLE service_role NOLOGIN;
+
+  CREATE SCHEMA auth;
+  CREATE SCHEMA private;
+
+  CREATE FUNCTION auth.uid()
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  AS $$
+    SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid
+  $$;
+
+  CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text)
+  RETURNS boolean
+  LANGUAGE sql
+  STABLE
+  AS $$
+    SELECT auth.uid() IS NOT NULL
+  $$;
+
+  CREATE TABLE public.condominium_works (
+    id uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL,
+    condominium_id uuid NOT NULL,
     status text NOT NULL,
     progress_percent numeric NOT NULL DEFAULT 0,
-    actual_end_date date
+    actual_end_date date,
+    updated_at timestamptz NOT NULL DEFAULT now()
   );
-  CREATE TABLE condominium_work_events (
-    id bigserial PRIMARY KEY,
-    workspace_id text NOT NULL,
-    condominium_id text NOT NULL,
-    work_id text NOT NULL REFERENCES condominium_works(id),
+
+  CREATE TABLE public.condominium_work_events (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id uuid NOT NULL,
+    condominium_id uuid NOT NULL,
+    work_id uuid NOT NULL REFERENCES public.condominium_works(id),
     event_type text NOT NULL,
-    title text NOT NULL,
-    description text NOT NULL,
-    amount numeric NOT NULL DEFAULT 0
+    title text NOT NULL DEFAULT '',
+    description text NOT NULL DEFAULT '',
+    amount numeric NOT NULL DEFAULT 0,
+    data jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
   );
+
+  GRANT USAGE ON SCHEMA public, auth, private TO authenticated;
+  GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated;
+  GRANT EXECUTE ON FUNCTION private.can_manage_workspace_module(uuid, text) TO authenticated;
+  GRANT SELECT, UPDATE ON public.condominium_works TO authenticated;
+  GRANT SELECT, INSERT ON public.condominium_work_events TO authenticated;
+
+  ALTER TABLE public.condominium_works ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.condominium_work_events ENABLE ROW LEVEL SECURITY;
+
+  CREATE POLICY work_manager_all ON public.condominium_works
+    FOR ALL TO authenticated
+    USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
+    WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
+
+  CREATE POLICY work_event_manager_all ON public.condominium_work_events
+    FOR ALL TO authenticated
+    USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
+    WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
+
+  INSERT INTO public.condominium_works(id, workspace_id, condominium_id, status)
+  VALUES
+    ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso'),
+    ('10000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso');
 `);
 
-async function addWork(id, status) {
-  await db.query(
-    "INSERT INTO condominium_works(id, workspace_id, condominium_id, status) VALUES ($1, $2, $3, $4)",
-    [id, "workspace-1", "condominium-1", status],
-  );
-}
+await db.exec(migration);
 
-function databaseCallbacks(workId) {
-  return {
-    insertHistory: async () => {
-      const { rows } = await db.query(
-        `INSERT INTO condominium_work_events(workspace_id, condominium_id, work_id, event_type, title, description)
-         VALUES ('workspace-1', 'condominium-1', $1, 'Chiusura', 'Intervento completato', 'Chiusura verificata')
-         RETURNING id`,
-        [workId],
-      );
-      return { data: rows[0] || null, error: null };
-    },
-    updateWork: async () => {
-      const { rows } = await db.query(
-        `UPDATE condominium_works
-         SET status = 'Completato', progress_percent = 100, actual_end_date = CURRENT_DATE
-         WHERE id = $1
-           AND workspace_id = 'workspace-1'
-           AND condominium_id = 'condominium-1'
-           AND status IN ('Da programmare', 'Approvato', 'In corso', 'Sospeso')
-         RETURNING id`,
-        [workId],
-      );
-      return { data: rows[0] || null, error: null };
-    },
-    deleteHistory: async (eventId) => {
-      const { rows } = await db.query(
-        `DELETE FROM condominium_work_events
-         WHERE id = $1 AND workspace_id = 'workspace-1' AND condominium_id = 'condominium-1'
-         RETURNING id`,
-        [eventId],
-      );
-      return { data: rows[0] || null, error: null };
-    },
-  };
-}
+const privilege = await db.query(`
+  SELECT
+    has_function_privilege(
+      'authenticated',
+      'public.close_condominium_work_with_history(uuid,uuid,uuid,uuid,date)',
+      'EXECUTE'
+    ) AS authenticated_can_execute,
+    has_function_privilege(
+      'anon',
+      'public.close_condominium_work_with_history(uuid,uuid,uuid,uuid,date)',
+      'EXECUTE'
+    ) AS anon_can_execute,
+    p.prosecdef AS security_definer
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public'
+    AND p.proname = 'close_condominium_work_with_history'
+`);
+assert.equal(privilege.rows[0].authenticated_can_execute, true);
+assert.equal(privilege.rows[0].anon_can_execute, false);
+assert.equal(privilege.rows[0].security_definer, false, "the RPC must remain SECURITY INVOKER");
 
-await addWork("cancelled-work", "Annullato");
-await assert.rejects(
-  closeWorkWithHistory(databaseCallbacks("cancelled-work")),
-  error => error.message === "WORK_NOT_CLOSABLE_OR_NOT_FOUND",
-);
-const cancelled = await db.query("SELECT status FROM condominium_works WHERE id = 'cancelled-work'");
-const cancelledEvents = await db.query("SELECT id FROM condominium_work_events WHERE work_id = 'cancelled-work'");
-assert.equal(cancelled.rows[0].status, "Annullato");
-assert.equal(cancelledEvents.rows.length, 0, "a cancelled work must not retain a false closure event after a zero-row update");
-
-await addWork("active-work", "In corso");
-await closeWorkWithHistory(databaseCallbacks("active-work"));
-const active = await db.query("SELECT status, progress_percent FROM condominium_works WHERE id = 'active-work'");
-const activeEvents = await db.query("SELECT id FROM condominium_work_events WHERE work_id = 'active-work'");
-assert.equal(active.rows[0].status, "Completato");
-assert.equal(Number(active.rows[0].progress_percent), 100);
-assert.equal(activeEvents.rows.length, 1, "a successful closure must retain exactly one history event");
-
-await addWork("update-error-work", "In corso");
-let updateErrorRollbackCalls = 0;
-const updateErrorCallbacks = databaseCallbacks("update-error-work");
-const originalDelete = updateErrorCallbacks.deleteHistory;
-updateErrorCallbacks.updateWork = async () => ({ data: null, error: new Error("SIMULATED_UPDATE_FAILURE") });
-updateErrorCallbacks.deleteHistory = async eventId => {
-  updateErrorRollbackCalls += 1;
-  return originalDelete(eventId);
+await db.exec("SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '', false)");
+const args = {
+  p_workspace_id: "20000000-0000-0000-0000-000000000001",
+  p_condominium_id: "30000000-0000-0000-0000-000000000001",
+  p_work_id: "10000000-0000-0000-0000-000000000001",
+  p_closure_request_id: "40000000-0000-0000-0000-000000000001",
+  p_actual_end_date: "2026-11-29",
 };
-await assert.rejects(
-  closeWorkWithHistory(updateErrorCallbacks),
-  error => error.message === "SIMULATED_UPDATE_FAILURE",
-);
-assert.equal(updateErrorRollbackCalls, 1);
-const updateErrorEvents = await db.query("SELECT id FROM condominium_work_events WHERE work_id = 'update-error-work'");
-assert.equal(updateErrorEvents.rows.length, 0);
+const callRpc = async values => {
+  const { rows } = await db.query(
+    `SELECT * FROM public.close_condominium_work_with_history($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date)`,
+    [
+      values.p_workspace_id,
+      values.p_condominium_id,
+      values.p_work_id,
+      values.p_closure_request_id,
+      values.p_actual_end_date,
+    ],
+  );
+  return { data: rows, error: null };
+};
 
 await assert.rejects(
-  closeWorkWithHistory({
-    insertHistory: async () => ({ data: { id: "event-rollback-failure" }, error: null }),
-    updateWork: async () => ({ data: null, error: null }),
-    deleteHistory: async () => ({ data: null, error: new Error("SIMULATED_ROLLBACK_FAILURE") }),
+  callRpc(args),
+  error => error.message.includes("AUTH_REQUIRED"),
+  "the RPC must reject an authenticated database role without an Auth user",
+);
+
+await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", [
+  "50000000-0000-0000-0000-000000000001",
+]);
+
+const invoke = values => callRpc(values);
+const flakyInvoke = async values => {
+  const committed = await invoke(values);
+  throw new Error("SIMULATED_RESPONSE_LOST_AFTER_COMMIT");
+};
+
+await assert.rejects(
+  closeWorkAtomically({ ...args, invoke: flakyInvoke }),
+  error => error.message === "SIMULATED_RESPONSE_LOST_AFTER_COMMIT",
+);
+
+const recovered = await closeWorkAtomically({ ...args, invoke });
+assert.equal(recovered.work_id, args.p_work_id);
+assert.match(recovered.event_id, /^[0-9a-f-]{36}$/i);
+
+const retry = await closeWorkAtomically({ ...args, invoke });
+assert.equal(retry.event_id, recovered.event_id, "retry with the same request ID must return the original event");
+
+const completed = await db.query(
+  "SELECT status, progress_percent, actual_end_date FROM public.condominium_works WHERE id = $1",
+  [args.p_work_id],
+);
+const events = await db.query(
+  "SELECT id, data->>'closure_request_id' AS request_id FROM public.condominium_work_events WHERE work_id = $1 AND event_type = 'Chiusura'",
+  [args.p_work_id],
+);
+assert.equal(completed.rows[0].status, "Completato");
+assert.equal(Number(completed.rows[0].progress_percent), 100);
+assert.equal(completed.rows[0].actual_end_date, "2026-11-29");
+assert.equal(events.rows.length, 1);
+assert.equal(events.rows[0].id, recovered.event_id);
+assert.equal(events.rows[0].request_id, args.p_closure_request_id);
+
+await assert.rejects(
+  invoke({ ...args, p_closure_request_id: "40000000-0000-0000-0000-000000000099" }),
+  error => error.message.includes("WORK_NOT_CLOSABLE"),
+  "a second session with a different request ID must not create a second closure event",
+);
+
+await assert.rejects(
+  invoke({ ...args, p_workspace_id: "20000000-0000-0000-0000-000000000099" }),
+  error => error.message.includes("WORK_NOT_FOUND"),
+  "workspace/condominium scoping must be enforced by the locked row lookup",
+);
+
+await db.exec(`
+  CREATE FUNCTION public.reject_test_work_closure_event()
+  RETURNS trigger
+  LANGUAGE plpgsql
+  AS $$
+  BEGIN
+    IF NEW.work_id = '10000000-0000-0000-0000-000000000002'::uuid THEN
+      RAISE EXCEPTION 'SIMULATED_EVENT_INSERT_FAILURE';
+    END IF;
+    RETURN NEW;
+  END;
+  $$;
+  CREATE TRIGGER reject_test_work_closure_event
+    BEFORE INSERT ON public.condominium_work_events
+    FOR EACH ROW EXECUTE FUNCTION public.reject_test_work_closure_event();
+`);
+
+await assert.rejects(
+  invoke({
+    ...args,
+    p_work_id: "10000000-0000-0000-0000-000000000002",
+    p_closure_request_id: "40000000-0000-0000-0000-000000000002",
   }),
-  error => error.message.includes("Rollback dello storico non confermato") &&
-    error.message.includes("SIMULATED_ROLLBACK_FAILURE"),
+  error => error.message.includes("SIMULATED_EVENT_INSERT_FAILURE"),
 );
 
-let updateAfterInsertFailureCalled = false;
+const rolledBack = await db.query(
+  "SELECT status, progress_percent, actual_end_date FROM public.condominium_works WHERE id = $1",
+  ["10000000-0000-0000-0000-000000000002"],
+);
+const rollbackEvents = await db.query(
+  "SELECT id FROM public.condominium_work_events WHERE work_id = $1 AND event_type = 'Chiusura'",
+  ["10000000-0000-0000-0000-000000000002"],
+);
+assert.equal(rolledBack.rows[0].status, "In corso", "event failure must roll back the work status update");
+assert.equal(Number(rolledBack.rows[0].progress_percent), 0);
+assert.equal(rollbackEvents.rows.length, 0);
+
+await db.exec("RESET ROLE");
+await db.exec("SET ROLE anon");
 await assert.rejects(
-  closeWorkWithHistory({
-    insertHistory: async () => ({ data: null, error: new Error("SIMULATED_HISTORY_INSERT_FAILURE") }),
-    updateWork: async () => {
-      updateAfterInsertFailureCalled = true;
-      return { data: { id: "unexpected" }, error: null };
-    },
-    deleteHistory: async () => ({ data: { id: "unexpected" }, error: null }),
-  }),
-  error => error.message === "SIMULATED_HISTORY_INSERT_FAILURE",
+  db.query(
+    "SELECT * FROM public.close_condominium_work_with_history($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date)",
+    [
+      args.p_workspace_id,
+      args.p_condominium_id,
+      args.p_work_id,
+      args.p_closure_request_id,
+      args.p_actual_end_date,
+    ],
+  ),
+  /permission denied/i,
 );
-assert.equal(updateAfterInsertFailureCalled, false);
-
+await db.exec("RESET ROLE");
 await db.close();
 
 const source = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
-assert.ok(source.includes('import { canCloseWork, closeWorkWithHistory } from "./lib/workClosure.mjs";'));
-assert.ok(source.includes("if(!canCloseWork(w.status))"));
-assert.ok(source.includes('.in("status",["Da programmare","Approvato","In corso","Sospeso"])'));
-assert.ok(/\.select\("id"\)\s*\.maybeSingle\(\)/.test(source));
-assert.ok(source.includes('{canCloseWork(w.status)&&<button className="secondary-button small" onClick={()=>closeWork(w)}>Chiudi lavoro</button>}'));
-
-const activityTest = await readFile(new URL("./test-register-activity-legacy-id.mjs", import.meta.url), "utf8");
-assert.ok(activityTest.includes('await import("./test-work-closure-state-guard.mjs");'));
+assert.ok(source.includes('import { canCloseWork, closeWorkAtomically } from "./lib/workClosure.mjs";'));
+assert.ok(source.includes('supabase.rpc("close_condominium_work_with_history"'));
+assert.ok(source.includes("closureRequestId:crypto.randomUUID()"));
+assert.ok(!source.includes("closeWorkWithHistory("));
 
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.ok(packageJson.scripts.test.includes("test-register-activity-legacy-id.mjs"));
+const activityTest = await readFile(new URL("./test-register-activity-legacy-id.mjs", import.meta.url), "utf8");
+assert.ok(activityTest.includes('await import("./test-work-closure-state-guard.mjs");'));
 
-console.log("PASS: cancelled work cannot be closed or relabelled as completed.");
-console.log("PASS: a zero-row concurrent state transition is detected and its history event is rolled back.");
-console.log("PASS: successful active-work closure retains exactly one history event.");
-console.log("PASS: update failure and rollback failure are reported without false success.");
-console.log("PASS: closure state guard and regression are wired into npm test.");
+assert.ok(migration.includes("FOR UPDATE"));
+assert.ok(migration.includes("condominium_work_events_closure_request_unique"));
+assert.ok(!migrationPath.pathname.includes("/supabase/migrations/"));
+
+console.log("PASS: closure status and history event are committed or rolled back in one invoker RPC transaction.");
+console.log("PASS: a lost RPC response can be retried with the same request ID without duplicating the closure event.");
+console.log("PASS: different concurrent closure attempts cannot close an already completed work or add a second event.");
+console.log("PASS: workspace/condominium scope, Auth requirement and authenticated-only EXECUTE privileges are enforced.");
+console.log("PASS: event insert failure rolls back the work status change.");
+console.log("PASS: atomic closure helper and PostgreSQL regression are wired into npm test.");
