@@ -197,7 +197,7 @@ const events = await db.query(
 );
 assert.equal(completed.rows[0].status, "Completato");
 assert.equal(Number(completed.rows[0].progress_percent), 100);
-assert.equal(completed.rows[0].actual_end_date, "2026-11-29");
+assert.equal(new Date(completed.rows[0].actual_end_date).toISOString().slice(0, 10), "2026-11-29");
 assert.equal(events.rows.length, 1);
 assert.equal(events.rows[0].id, recovered.event_id);
 assert.equal(events.rows[0].request_id, args.p_closure_request_id);
