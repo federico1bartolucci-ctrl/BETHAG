@@ -7,6 +7,7 @@ import {
   restoreMissingObjects,
   assertRestoreTargetComplete,
 } from "./storage-restore-target-inventory.mjs";
+import { readStagedRestoreObjects, stageVerifiedRestoreObjects } from "./storage-restore-staging.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -128,9 +129,7 @@ async function main() {
   try {
     const manifest = await readManifest(r2, sourceBucket, manifestKey);
     const seenKeys = new Set();
-    const verified = [];
     for (const item of manifest.objects) {
-      stage = "R2 blob integrity verification";
       if (!item || typeof item.key !== "string" || !item.key || item.key.startsWith("/") ||
           item.key.includes("\\") || typeof item.blob_key !== "string" ||
           !item.blob_key.startsWith(OBJECT_PREFIX) ||
@@ -142,66 +141,72 @@ async function main() {
       }
       if (seenKeys.has(item.key)) throw new Error("Manifest contains duplicate source object keys");
       seenKeys.add(item.key);
-      const response = await r2.send(new GetObjectCommand({ Bucket: sourceBucket, Key: item.blob_key }));
-      const bytes = await bodyBytes(response.Body);
-      const digest = createHash("sha256").update(bytes).digest("hex");
-      if (bytes.length !== item.size || digest !== item.sha256) {
-        throw new Error("Blob integrity verification failed for source key " + JSON.stringify(item.key));
+    }
+
+    stage = "R2 source blob integrity verification and private disk staging";
+    const staged = await stageVerifiedRestoreObjects({
+      client: r2,
+      bucket: sourceBucket,
+      GetObjectCommand,
+      manifestObjects: manifest.objects,
+    });
+    let output;
+    try {
+      let restoreStats = { written: 0, resumed: 0, targetWasEmpty: null };
+      if (apply) {
+        stage = "Supabase restore target inventory and partial-restore verification";
+        const { existingKeys } = await inspectExistingRestoreTarget({
+          client: supabase,
+          bucket: targetBucket,
+          ListObjectsV2Command,
+          GetObjectCommand,
+          manifestObjects: manifest.objects,
+          readBodyBytes: bodyBytes,
+        });
+        const targetWasEmpty = existingKeys.size === 0;
+
+        stage = "Supabase missing object restore writes and read-after-write verification";
+        const writeStats = await restoreMissingObjects({
+          client: supabase,
+          bucket: targetBucket,
+          verifiedObjects: readStagedRestoreObjects(staged.stagedObjects),
+          existingKeys,
+          PutObjectCommand,
+          GetObjectCommand,
+          readBodyBytes: bodyBytes,
+        });
+
+        stage = "Supabase restore completion inventory verification";
+        await assertRestoreTargetComplete({
+          client: supabase,
+          bucket: targetBucket,
+          ListObjectsV2Command,
+          GetObjectCommand,
+          readBodyBytes: bodyBytes,
+          manifestObjects: manifest.objects,
+        });
+        restoreStats = { ...writeStats, targetWasEmpty };
       }
-      verified.push({ item, bytes });
+
+      output = {
+        status: apply ? "RESTORE_VERIFIED" : "DRY_RUN_PASS",
+        snapshot_id: manifest.snapshot_id,
+        manifest_key: manifestKey,
+        source_object_count: manifest.objects.length,
+        blobs_integrity_verified: staged.stagedObjects.length,
+        target_bucket: targetBucket,
+        writes_performed: apply ? restoreStats.written : 0,
+        objects_resumed: apply ? restoreStats.resumed : 0,
+        target_objects_verified: apply ? manifest.objects.length : 0,
+        target_preflight: apply
+          ? (restoreStats.targetWasEmpty ? "EMPTY_TARGET_VERIFIED" : "MATCHING_PARTIAL_RESTORE_VERIFIED")
+          : "NOT_RUN_DRY_RUN",
+        target_was_empty: apply ? restoreStats.targetWasEmpty : null
+      };
+    } finally {
+      await staged.cleanup();
     }
-
-    let restoreStats = { written: 0, resumed: 0, targetWasEmpty: null };
-    if (apply) {
-      stage = "Supabase restore target inventory and partial-restore verification";
-      const { existingKeys } = await inspectExistingRestoreTarget({
-        client: supabase,
-        bucket: targetBucket,
-        ListObjectsV2Command,
-        GetObjectCommand,
-        manifestObjects: manifest.objects,
-        readBodyBytes: bodyBytes,
-      });
-      const targetWasEmpty = existingKeys.size === 0;
-
-      stage = "Supabase missing object restore writes and read-after-write verification";
-      const writeStats = await restoreMissingObjects({
-        client: supabase,
-        bucket: targetBucket,
-        verifiedObjects: verified,
-        existingKeys,
-        PutObjectCommand,
-        GetObjectCommand,
-        readBodyBytes: bodyBytes,
-      });
-
-      stage = "Supabase restore completion inventory verification";
-      await assertRestoreTargetComplete({
-        client: supabase,
-        bucket: targetBucket,
-        ListObjectsV2Command,
-        GetObjectCommand,
-        readBodyBytes: bodyBytes,
-        manifestObjects: manifest.objects,
-      });
-      restoreStats = { ...writeStats, targetWasEmpty };
-    }
-
-    console.log(JSON.stringify({
-      status: apply ? "RESTORE_VERIFIED" : "DRY_RUN_PASS",
-      snapshot_id: manifest.snapshot_id,
-      manifest_key: manifestKey,
-      source_object_count: manifest.objects.length,
-      blobs_integrity_verified: verified.length,
-      target_bucket: targetBucket,
-      writes_performed: apply ? restoreStats.written : 0,
-      objects_resumed: apply ? restoreStats.resumed : 0,
-      target_objects_verified: apply ? manifest.objects.length : 0,
-      target_preflight: apply
-        ? (restoreStats.targetWasEmpty ? "EMPTY_TARGET_VERIFIED" : "MATCHING_PARTIAL_RESTORE_VERIFIED")
-        : "NOT_RUN_DRY_RUN",
-      target_was_empty: apply ? restoreStats.targetWasEmpty : null
-    }, null, 2));
+    console.log(JSON.stringify(output, null, 2));
   } finally {
     r2.destroy();
     supabase?.destroy();
