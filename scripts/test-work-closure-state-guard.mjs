@@ -63,6 +63,7 @@ await db.exec(`
     workspace_id uuid NOT NULL,
     condominium_id uuid NOT NULL,
     status text NOT NULL,
+    start_date date,
     progress_percent numeric NOT NULL DEFAULT 0,
     actual_end_date date,
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -100,10 +101,12 @@ await db.exec(`
     USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
     WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
 
-  INSERT INTO public.condominium_works(id, workspace_id, condominium_id, status)
+  INSERT INTO public.condominium_works(id, workspace_id, condominium_id, status, start_date)
   VALUES
-    ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso'),
-    ('10000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso');
+    ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso', '2026-11-01'),
+    ('10000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso', '2026-11-01'),
+    ('10000000-0000-0000-0000-000000000003', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'Da programmare', '2026-12-01'),
+    ('10000000-0000-0000-0000-000000000004', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso', NULL);
 `);
 
 await db.exec(migration);
@@ -202,6 +205,36 @@ assert.equal(events.rows.length, 1);
 assert.equal(events.rows[0].id, recovered.event_id);
 assert.equal(events.rows[0].request_id, args.p_closure_request_id);
 
+const futureWorkId = "10000000-0000-0000-0000-000000000003";
+await assert.rejects(
+  invoke({
+    ...args,
+    p_work_id: futureWorkId,
+    p_closure_request_id: "40000000-0000-0000-0000-000000000003",
+  }),
+  error => error.message.includes("WORK_CLOSURE_BEFORE_START_DATE"),
+  "the database must reject closure dates earlier than the recorded work start date",
+);
+const futureWork = await db.query(
+  "SELECT status, actual_end_date FROM public.condominium_works WHERE id = $1",
+  [futureWorkId],
+);
+const futureEvents = await db.query(
+  "SELECT id FROM public.condominium_work_events WHERE work_id = $1 AND event_type = 'Chiusura'",
+  [futureWorkId],
+);
+assert.equal(futureWork.rows[0].status, "Da programmare");
+assert.equal(futureWork.rows[0].actual_end_date, null);
+assert.equal(futureEvents.rows.length, 0, "a rejected early closure must not create history");
+
+const undatedWork = await invoke({
+  ...args,
+  p_work_id: "10000000-0000-0000-0000-000000000004",
+  p_closure_request_id: "40000000-0000-0000-0000-000000000004",
+});
+assert.equal(undatedWork.data?.[0]?.work_id, "10000000-0000-0000-0000-000000000004",
+  "legacy work rows with no start date remain closable");
+
 await assert.rejects(
   invoke({ ...args, p_closure_request_id: "40000000-0000-0000-0000-000000000099" }),
   error => error.message.includes("WORK_NOT_CLOSABLE"),
@@ -275,6 +308,14 @@ await db.close();
 const source = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 assert.ok(source.includes('import { canCloseWork, closeWorkAtomically } from "./lib/workClosure.mjs";'));
 assert.ok(source.includes('supabase.rpc("close_condominium_work_with_history"'));
+const closeStart = source.indexOf("async function closeWork(");
+const closeEnd = source.indexOf("async function saveWork(", closeStart);
+assert.ok(closeStart >= 0 && closeEnd > closeStart, "active closeWork handler must exist");
+const closeHandler = source.slice(closeStart, closeEnd);
+assert.ok(closeHandler.includes("if(w.start_date&&actualEndDate<w.start_date)"),
+  "the Register must block closure before the recorded start date");
+assert.ok(closeHandler.includes("actualEndDate,"),
+  "the validated actual end date must be the date sent to the RPC");
 assert.ok(source.includes("pendingWorkClosureRequestIds=useRef<Record<string,string>>({})"), "the UI must retain an uncertain closure request ID for a retry");
 assert.ok(source.includes("pendingWorkClosureRequestIds.current[requestKey]||crypto.randomUUID()"), "a retry must reuse the original closure request ID");
 assert.ok(source.includes("delete pendingWorkClosureRequestIds.current[requestKey]"), "a confirmed closure must clear its pending request ID");

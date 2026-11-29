@@ -67,7 +67,7 @@ RETURNS boolean LANGUAGE sql STABLE
 AS $$ SELECT auth.uid() IS NOT NULL $$;
 CREATE TABLE public.condominium_works (
   id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL,
-  status text NOT NULL, progress_percent numeric NOT NULL DEFAULT 0,
+  status text NOT NULL, start_date date, progress_percent numeric NOT NULL DEFAULT 0,
   actual_end_date date, updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE public.condominium_work_events (
@@ -92,9 +92,10 @@ CREATE POLICY work_event_manager_all ON public.condominium_work_events
   FOR ALL TO authenticated
   USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
   WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
-INSERT INTO public.condominium_works(id,workspace_id,condominium_id,status) VALUES
-('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','In corso'),
-('10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','In corso');
+INSERT INTO public.condominium_works(id,workspace_id,condominium_id,status,start_date) VALUES
+('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','In corso','2026-11-01'),
+('10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','In corso','2026-11-01'),
+('10000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','Da programmare','2026-12-01');
 `);
 psql(migration);
 
@@ -147,5 +148,21 @@ const eventIds = [sameRequest[0].value, sameRequest[1].value].map(output => {
 assert.equal(eventIds[0], eventIds[1], "concurrent retries with the same request ID must return the same event ID");
 assert.equal(psql(`SELECT count(*) FROM public.condominium_work_events WHERE work_id='${workB}' AND event_type='Chiusura';`), "1");
 
+const futureWork = "10000000-0000-0000-0000-000000000003";
+assert.throws(
+  () => psql(`SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','${user}',false);
+SELECT * FROM public.close_condominium_work_with_history(
+'${workspace}','${condominium}','${futureWork}','40000000-0000-0000-0000-000000000004','${endDate}'
+);`),
+  /WORK_CLOSURE_BEFORE_START_DATE/,
+  "real PostgreSQL must reject a closure date before the recorded start date",
+);
+const futureState = psql(`SELECT status || '|' || COALESCE(actual_end_date::text,'NULL')
+|| '|' || (SELECT count(*) FROM public.condominium_work_events WHERE work_id='${futureWork}' AND event_type='Chiusura')
+FROM public.condominium_works WHERE id='${futureWork}';`);
+assert.equal(futureState, "Da programmare|NULL|0", "rejected early closure must leave work and history unchanged");
+
+console.log("PASS: closure before the recorded start date is rejected on real PostgreSQL 17.");
 console.log("PASS: concurrent distinct closure requests serialize; only one can complete the work.");
 console.log("PASS: concurrent retries with the same request ID return the same event without duplication.");

@@ -22,6 +22,7 @@ SET search_path TO ''
 AS $function$
 DECLARE
   v_status text;
+  v_start_date date;
   v_work_id uuid;
   v_event_id uuid;
 BEGIN
@@ -39,8 +40,8 @@ BEGIN
   END IF;
 
   -- The parent row is the serialization point for concurrent closure attempts.
-  SELECT w.id, w.status
-    INTO v_work_id, v_status
+  SELECT w.id, w.status, w.start_date
+    INTO v_work_id, v_status, v_start_date
   FROM public.condominium_works AS w
   WHERE w.id = p_work_id
     AND w.workspace_id = p_workspace_id
@@ -70,6 +71,10 @@ BEGIN
 
     RETURN QUERY SELECT v_work_id, v_event_id;
     RETURN;
+  END IF;
+
+  IF v_start_date IS NOT NULL AND p_actual_end_date < v_start_date THEN
+    RAISE EXCEPTION 'WORK_CLOSURE_BEFORE_START_DATE';
   END IF;
 
   IF v_status NOT IN ('Da programmare', 'Approvato', 'In corso', 'Sospeso') THEN

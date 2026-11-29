@@ -92,6 +92,11 @@ async function closeWork(w:Work){
     setError("Un intervento annullato, completato o con stato non valido non può essere chiuso.");
     return;
   }
+  const actualEndDate=localISODate();
+  if(w.start_date&&actualEndDate<w.start_date){
+    setError("Impossibile chiudere: la data di inizio dell'intervento è successiva alla data odierna.");
+    return;
+  }
   const ps=progress.filter(x=>x.work_id===w.id);
   const sal=ps.reduce((s,x)=>s+Number(x.amount||0),0);
   const paid=ps.reduce((s,x)=>s+Number(x.paid_amount||0),0);
@@ -115,7 +120,7 @@ async function closeWork(w:Work){
       condominiumId:dbId,
       workId:w.id,
       closureRequestId,
-      actualEndDate:localISODate(),
+      actualEndDate,
     });
     delete pendingWorkClosureRequestIds.current[requestKey];
     await load();
