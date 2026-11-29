@@ -109,7 +109,18 @@ await db.exec(`
     ('10000000-0000-0000-0000-000000000004', '20000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001', 'In corso', NULL);
 `);
 
-await db.exec(migration);
+const legacyMigration = migration
+  .replace("  v_start_date date;\\n", "")
+  .replace(
+    "  SELECT w.id, w.status, w.start_date\\n    INTO v_work_id, v_status, v_start_date",
+    "  SELECT w.id, w.status\\n    INTO v_work_id, v_status",
+  )
+  .replace(
+    "  IF v_start_date IS NOT NULL AND p_actual_end_date < v_start_date THEN\\n    RAISE EXCEPTION 'WORK_CLOSURE_BEFORE_START_DATE';\\n  END IF;\\n\\n",
+    "",
+  );
+assert.notEqual(legacyMigration, migration, "the baseline RPC must omit the new start-date guard");
+await db.exec(legacyMigration);
 
 const privilege = await db.query(`
   SELECT
@@ -206,6 +217,35 @@ assert.equal(events.rows[0].id, recovered.event_id);
 assert.equal(events.rows[0].request_id, args.p_closure_request_id);
 
 const futureWorkId = "10000000-0000-0000-0000-000000000003";
+const legacyFuture = await invoke({
+  ...args,
+  p_work_id: futureWorkId,
+  p_closure_request_id: "40000000-0000-0000-0000-000000000005",
+});
+assert.equal(legacyFuture.data?.[0]?.work_id, futureWorkId);
+const legacyFutureState = await db.query(
+  "SELECT status, actual_end_date FROM public.condominium_works WHERE id = $1",
+  [futureWorkId],
+);
+const legacyFutureEvents = await db.query(
+  "SELECT id FROM public.condominium_work_events WHERE work_id = $1 AND event_type = 'Chiusura'",
+  [futureWorkId],
+);
+assert.equal(legacyFutureState.rows[0].status, "Completato",
+  "the legacy RPC must reproduce the invalid completion before the recorded start date");
+assert.equal(String(legacyFutureState.rows[0].actual_end_date), "2026-11-29");
+assert.equal(legacyFutureEvents.rows.length, 1);
+console.log("PASS baseline reproduction: legacy closure RPC accepted a completion date before the recorded start date.");
+
+await db.exec("RESET ROLE");
+await db.query("DELETE FROM public.condominium_work_events WHERE work_id = $1", [futureWorkId]);
+await db.query(
+  "UPDATE public.condominium_works SET status = 'Da programmare', progress_percent = 0, actual_end_date = NULL WHERE id = $1",
+  [futureWorkId],
+);
+await db.exec(migration);
+await db.exec("SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '50000000-0000-0000-0000-000000000001', false)");
+
 await assert.rejects(
   invoke({
     ...args,
@@ -334,6 +374,7 @@ assert.ok(migration.includes("FOR UPDATE"));
 assert.ok(migration.includes("condominium_work_events_closure_request_unique"));
 assert.ok(!migrationPath.pathname.includes("/supabase/migrations/"));
 
+console.log("PASS corrected guard: closure before the recorded start date is rejected; legacy NULL start dates remain compatible.");
 console.log("PASS: closure status and history event are committed or rolled back in one invoker RPC transaction.");
 console.log("PASS: a lost RPC response can be retried with the same request ID without duplicating the closure event.");
 console.log("PASS: a different request after completion is rejected without adding a second closure event.");

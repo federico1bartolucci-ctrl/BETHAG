@@ -38,6 +38,7 @@ It verifies:
 - one event for a request ID, including retry after a simulated lost response;
 - rejection of a different closure request after the work is completed;
 - atomic rollback of the work update if event insertion fails;
+- baseline reproduction: the previous RPC marked a future-start work `Completato` with an earlier `actual_end_date`;
 - rejection of a closure date earlier than the recorded start date without changing status or history;
 - compatibility for legacy rows with NULL `start_date`;
 - active Register RPC wiring, local-date validation and definitive error handling.
