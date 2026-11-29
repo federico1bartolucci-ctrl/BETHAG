@@ -134,13 +134,19 @@ try {
     "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;",
     "END",
     "$roles$;",
+    "CREATE SCHEMA auth;",
+    "CREATE SCHEMA private;",
+    "CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $function$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $function$;",
+    "CREATE FUNCTION private.can_manage_workspace_module(target_workspace uuid, required_permission text) RETURNS boolean LANGUAGE sql STABLE AS $function$ SELECT auth.uid() IS NOT NULL AND target_workspace = NULLIF(current_setting('request.jwt.claim.workspace_id', true), '')::uuid AND required_permission = 'condomini' $function$;",
     "CREATE TABLE public.condominiums (id uuid PRIMARY KEY, workspace_id uuid NOT NULL);",
     "CREATE TABLE public.condominium_members (id uuid PRIMARY KEY, condominium_id uuid NOT NULL REFERENCES public.condominiums(id), legacy_id bigint, active boolean NOT NULL DEFAULT true, data jsonb NOT NULL DEFAULT '{}'::jsonb);",
     "CREATE TABLE public.portal_access (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, legacy_id bigint, permissions jsonb);",
     "INSERT INTO public.condominiums(id, workspace_id) VALUES ('" + condominium + "','" + workspace + "'),('" + otherCondominium + "','" + otherWorkspace + "');",
     "INSERT INTO public.condominium_members(id, condominium_id, legacy_id, data) VALUES ('" + memberOwner + "','" + condominium + "',17,'{\"role\":\"Proprietario\"}'),('" + memberUnknown + "','" + condominium + "',18,'{\"role\":\"Proprietario\"}'),('" + memberMalformed + "','" + condominium + "',19,'{\"role\":\"Proprietario\"}'),('" + memberWithoutPortal + "','" + condominium + "',20,'{\"role\":\"Proprietario\"}');",
     "INSERT INTO public.portal_access(id, workspace_id, condominium_id, legacy_id, permissions) VALUES ('" + portalOwner + "','" + workspace + "','" + condominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherWorkspace + "','" + otherWorkspace + "','" + otherCondominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherMember + "','" + workspace + "','" + condominium + "',18,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalMalformed + "','" + workspace + "','" + condominium + "',19,'{\"documenti\":true}'::jsonb);",
-    "GRANT USAGE ON SCHEMA public TO authenticated;",
+    "GRANT USAGE ON SCHEMA public, auth, private TO authenticated;",
+    "GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated;",
+    "GRANT EXECUTE ON FUNCTION private.can_manage_workspace_module(uuid, text) TO authenticated;",
     "GRANT SELECT ON public.condominiums TO authenticated;",
     "GRANT SELECT, UPDATE ON public.condominium_members TO authenticated;",
     "GRANT SELECT, UPDATE ON public.portal_access TO authenticated;",
@@ -148,17 +154,17 @@ try {
     "ALTER TABLE public.condominium_members ENABLE ROW LEVEL SECURITY;",
     "ALTER TABLE public.portal_access ENABLE ROW LEVEL SECURITY;",
     "CREATE POLICY condominium_read ON public.condominiums FOR SELECT TO authenticated USING (true);",
-    "CREATE POLICY member_update ON public.condominium_members FOR UPDATE TO authenticated USING (true) WITH CHECK (true);",
-    "CREATE POLICY portal_workspace_update ON public.portal_access FOR UPDATE TO authenticated USING (workspace_id = current_setting('request.jwt.claim.workspace_id', true)::uuid) WITH CHECK (workspace_id = current_setting('request.jwt.claim.workspace_id', true)::uuid);",
+    "CREATE POLICY member_update ON public.condominium_members FOR UPDATE TO authenticated USING (EXISTS (SELECT 1 FROM public.condominiums c WHERE c.id = condominium_members.condominium_id AND private.can_manage_workspace_module(c.workspace_id, 'condomini'))) WITH CHECK (EXISTS (SELECT 1 FROM public.condominiums c WHERE c.id = condominium_members.condominium_id AND private.can_manage_workspace_module(c.workspace_id, 'condomini')));",
+    "CREATE POLICY portal_portale_update ON public.portal_access FOR UPDATE TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'portale')) WITH CHECK (private.can_manage_workspace_module(workspace_id, 'portale'));",
   ].join("\n"));
   await db.exec(migration);
 
   const security = await db.query(
-    "SELECT prosecdef FROM pg_proc WHERE oid='public.restrict_portal_permissions_on_member_qualification()'::regprocedure",
+    "SELECT prosecdef FROM pg_proc WHERE oid='private.restrict_portal_permissions_on_member_qualification()'::regprocedure",
   );
-  assert.equal(security.rows[0].prosecdef, false, "the trigger function must remain SECURITY INVOKER");
+  assert.equal(security.rows[0].prosecdef, true, "the private trigger function must use a narrowly authorized SECURITY DEFINER context");
   const privileges = await db.query(
-    "SELECT has_function_privilege('anon', 'public.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS anon_execute, has_function_privilege('authenticated', 'public.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS authenticated_execute",
+    "SELECT has_function_privilege('anon', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS anon_execute, has_function_privilege('authenticated', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS authenticated_execute",
   );
   assert.equal(privileges.rows[0].anon_execute, false);
   assert.equal(privileges.rows[0].authenticated_execute, true);
@@ -167,6 +173,7 @@ try {
     await db.exec("SET ROLE authenticated");
     try {
       await db.query("SELECT set_config('request.jwt.claim.workspace_id', $1, false)", [workspace]);
+      await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", ["50000000-0000-4000-8000-000000000001"]);
       return await db.query(sql, params);
     } finally {
       await db.exec("RESET ROLE");
