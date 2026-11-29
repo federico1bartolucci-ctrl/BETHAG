@@ -5,6 +5,7 @@ import { isWorkspaceMemberLegacyIdConflict } from "../_shared/workspace-member-l
 import { buildCollaboratorInviteFailureState } from "../_shared/collaborator-invite-failure-state.js";
 import { createSupabaseAdminClientOptions } from "../_shared/supabase-admin-client-options.js";
 import { parseCollaboratorLegacyId } from "../_shared/collaborator-legacy-id.mjs";
+import { getCollaboratorInviteRoleConflict } from "../_shared/collaborator-invite-role-guard.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -112,13 +113,10 @@ Deno.serve(async (req: Request) => {
 
     if (existingError) throw existingError;
 
-    // A collaborator invite must not rewrite an existing workspace administrator's role.
-    if (existing?.role === "admin") {
-      return json({
-        error: "L'account è già amministratore del workspace e non può essere convertito in collaboratore tramite invito.",
-        code: "COLLABORATOR_INVITE_ADMIN_DOWNGRADE_BLOCKED",
-      }, 409);
-    }
+    // A collaborator invite may reuse only an existing collaborator identity.
+    // Resident/council memberships must not be silently promoted to workspace collaborator.
+    const roleConflict = getCollaboratorInviteRoleConflict(existing?.role);
+    if (roleConflict) return json(roleConflict, 409);
 
     let targetUserId = existing?.user_id || null;
 
