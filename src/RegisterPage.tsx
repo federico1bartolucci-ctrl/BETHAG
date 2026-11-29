@@ -4,7 +4,7 @@ import { localISODate, localISODateAfterDays } from "./lib/local-date";
 import { deleteCondominiumWork } from "./lib/bethagBackend";
 import { deleteRegisterRecordSafely } from "./lib/registerRecordDeletion.mjs";
 import { mapRegisterDocumentRows } from "./lib/registerDocumentRows.mjs";
-import { mapWorkDocumentLinkIds, reconcileWorkDocumentLinks } from "./lib/workDocumentLinks.mjs";
+import { mapWorkDocumentLinkIds, replaceWorkDocumentLinksAtomically } from "./lib/workDocumentLinks.mjs";
 import { canCloseWork, closeWorkWithHistory } from "./lib/workClosure.mjs";
 import { insertActivityWithUniqueLegacyId } from "./lib/activityLegacyId.mjs";
 import { compensateSalPaymentAfterEventFailure } from "./lib/salPaymentCompensation.mjs";
@@ -17,7 +17,7 @@ type Work={id:string;condominium_id:string;title:string;category:string;descript
 
 export default function RegisterPage({workspaceId,condominiums,isAdministrator=false}:{workspaceId:string;condominiums:Condominium[];isAdministrator?:boolean}){
  const [selected,setSelected]=useState<number|"all">(condominiums[0]?.id??"all");
- const [dbId,setDbId]=useState<string|null>(null); const [items,setItems]=useState<RegisterItem[]>([]); const [suppliers,setSuppliers]=useState<Supplier[]>([]); const [works,setWorks]=useState<Work[]>([]); const [progress,setProgress]=useState<WorkProgress[]>([]); const [funds,setFunds]=useState<Fund[]>([]); const [documents,setDocuments]=useState<DocumentItem[]>([]); const [showDocuments,setShowDocuments]=useState(false); const [documentWork,setDocumentWork]=useState<Work|null>(null); const [linkedDocumentIds,setLinkedDocumentIds]=useState<number[]>([]); const [showExpense,setShowExpense]=useState(false); const [showProgress,setShowProgress]=useState(false); const [showPayment,setShowPayment]=useState(false); const [showHistory,setShowHistory]=useState(false); const [historyWork,setHistoryWork]=useState<Work|null>(null); const [historyEvents,setHistoryEvents]=useState<any[]>([]); const [paymentProgress,setPaymentProgress]=useState<WorkProgress|null>(null); const [paymentWork,setPaymentWork]=useState<Work|null>(null); const [paymentForm,setPaymentForm]=useState({entry_date:"",amount:0,notes:""}); const [progressWork,setProgressWork]=useState<Work|null>(null); const [progressForm,setProgressForm]=useState({progress_no:1,progress_date:"",title:"",status:"Presentato",percentage:0,amount:0,paid_amount:0,notes:""}); const [expenseWork,setExpenseWork]=useState<Work|null>(null); const [expenseForm,setExpenseForm]=useState({entry_date:"",due_date:"",category:"Manutenzione",description:"",amount:0,payment_status:"Da pagare",notes:""});
+ const [dbId,setDbId]=useState<string|null>(null); const [items,setItems]=useState<RegisterItem[]>([]); const [suppliers,setSuppliers]=useState<Supplier[]>([]); const [works,setWorks]=useState<Work[]>([]); const [progress,setProgress]=useState<WorkProgress[]>([]); const [funds,setFunds]=useState<Fund[]>([]); const [documents,setDocuments]=useState<DocumentItem[]>([]); const [showDocuments,setShowDocuments]=useState(false); const [documentWork,setDocumentWork]=useState<Work|null>(null); const [linkedDocumentIds,setLinkedDocumentIds]=useState<number[]>([]); const [documentLinkSnapshot,setDocumentLinkSnapshot]=useState<number[]>([]); const [showExpense,setShowExpense]=useState(false); const [showProgress,setShowProgress]=useState(false); const [showPayment,setShowPayment]=useState(false); const [showHistory,setShowHistory]=useState(false); const [historyWork,setHistoryWork]=useState<Work|null>(null); const [historyEvents,setHistoryEvents]=useState<any[]>([]); const [paymentProgress,setPaymentProgress]=useState<WorkProgress|null>(null); const [paymentWork,setPaymentWork]=useState<Work|null>(null); const [paymentForm,setPaymentForm]=useState({entry_date:"",amount:0,notes:""}); const [progressWork,setProgressWork]=useState<Work|null>(null); const [progressForm,setProgressForm]=useState({progress_no:1,progress_date:"",title:"",status:"Presentato",percentage:0,amount:0,paid_amount:0,notes:""}); const [expenseWork,setExpenseWork]=useState<Work|null>(null); const [expenseForm,setExpenseForm]=useState({entry_date:"",due_date:"",category:"Manutenzione",description:"",amount:0,payment_status:"Da pagare",notes:""});
  const [tab,setTab]=useState<"registro"|"fornitori"|"lavori">("registro"); const [loading,setLoading]=useState(true); const [saving,setSaving]=useState(false); const [error,setError]=useState("");
  const [form,setForm]=useState({item_type:"Sicurezza",category:"Impianti",title:"",location:"",responsible:"",expiry_date:"",status:"Attivo",notes:"",supplier_id:"",estimated_amount:0});
  const [supplierForm,setSupplierForm]=useState({business_name:"",contact_name:"",fiscal_code:"",vat_number:"",email:"",phone:"",category:"",contract_start:"",contract_end:"",notes:""});
@@ -44,54 +44,36 @@ export default function RegisterPage({workspaceId,condominiums,isAdministrator=f
     const ids=mapWorkDocumentLinkIds(data);
     setDocumentWork(w);
     setLinkedDocumentIds(ids);
+    setDocumentLinkSnapshot(ids);
     setShowDocuments(true);
   }catch(e:any){
-    setError("Impossibile caricare i documenti collegati: "+(e?.message||"risposta non valida."));
-  }
-}
-async function saveWorkDocuments(){
+    setError("Impossibile caricare i documenti collegati: "+(e?.messageasync function saveWorkDocuments(){
     if(!supabase||!dbId||!documentWork)return;
     setSaving(true);
     setError("");
     try{
-      await reconcileWorkDocumentLinks({
-        desiredIds:linkedDocumentIds,
-        loadCurrentIds:async()=>{
-          const {data,error}=await supabase.from("condominium_work_documents")
-            .select("document_id")
-            .eq("workspace_id",workspaceId)
-            .eq("condominium_id",dbId)
-            .eq("work_id",documentWork.id);
-          if(error)throw error;
-          return mapWorkDocumentLinkIds(data);
-        },
-        insertLinks:async(ids)=>{
-          const rows=ids.map(id=>({
-            workspace_id:workspaceId,
-            condominium_id:dbId,
-            work_id:documentWork.id,
-            document_id:id,
-            title:documents.find(d=>d.id===id)?.name||"",
-            notes:"",
-          }));
-          const {error}=await supabase.from("condominium_work_documents").insert(rows);
-          if(error)throw error;
-        },
-        deleteLinks:async(ids)=>{
-          const {error}=await supabase.from("condominium_work_documents")
-            .delete()
-            .eq("workspace_id",workspaceId)
-            .eq("condominium_id",dbId)
-            .eq("work_id",documentWork.id)
-            .in("document_id",ids);
-          if(error)throw error;
-        },
+      await replaceWorkDocumentLinksAtomically({
+        invoke:args=>supabase.rpc("replace_condominium_work_documents",args as any),
+        workspaceId,
+        condominiumId:dbId,
+        workId:documentWork.id,
+        expectedDocumentIds:documentLinkSnapshot,
+        desiredDocumentIds:linkedDocumentIds,
       });
       setShowDocuments(false);
       setDocumentWork(null);
+      setDocumentLinkSnapshot([]);
       await load();
     }catch(e:any){
-      setError(e?.message||"Impossibile aggiornare i documenti collegati. Le associazioni esistenti sono state preservate; riprova.");
+      const message=typeof e?.message==="string"?e.message:"";
+      try{
+        await openWorkDocuments(documentWork);
+      }catch{}
+      if(message.includes("WORK_DOCUMENT_LINKS_CONCURRENT_CHANGE")){
+        setError("Un altro amministratore ha modificato i collegamenti durante la selezione. Ho ricaricato l'elenco: verifica la nuova selezione prima di salvare.");
+      }else{
+        setError("Salvataggio non confermato. Ho ricaricato i collegamenti: verifica lo stato prima di riprovare. "+message);
+      }
     }finally{
       setSaving(false);
     }
