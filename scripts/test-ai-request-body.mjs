@@ -67,7 +67,7 @@ for (const path of [
   const entitlementCheck = source.indexOf("checkWorkspacePlanEntitlement(");
   const fileValidation = source.indexOf("validateAiDocumentRequestFiles(files, workspaceId)");
   const storageDownload = source.indexOf('.storage.from("bethag-documents").download(');
-  const openAiUpload = source.indexOf('fetch("https://api.openai.com/v1/files"');
+  const openAiUpload = source.search(/requestAiProviderJson\(\s*fetch\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 
   assert.ok(bodyParse >= 0, path + " must use the tested JSON request parser");
   assert.ok(bodyGuard > bodyParse, path + " must reject malformed JSON with HTTP 400");
