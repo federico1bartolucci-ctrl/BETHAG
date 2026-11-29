@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { canSendCommunication } from "../_shared/communication-send-guards.js";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
+import { parseCommunicationLegacyId } from "../_shared/communication-legacy-id.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -9,7 +10,7 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-type Body = { communicationId: number | string; workspaceId: string };
+type Body = { communicationId?: unknown; workspaceId?: unknown };
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 }
@@ -30,16 +31,17 @@ Deno.serve(async (req: Request) => {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) return json({ error: "Sessione non valida." }, 401);
 
-    const payload = (await req.json()) as Body;
-    const legacyCommunicationId = Number(payload.communicationId);
-    if (!payload.workspaceId || !Number.isSafeInteger(legacyCommunicationId) || legacyCommunicationId <= 0) {
+    const payload = (await req.json()) as Body | null;
+    const legacyCommunicationId = parseCommunicationLegacyId(payload?.communicationId);
+    const workspaceId = typeof payload?.workspaceId === "string" ? payload.workspaceId.trim() : "";
+    if (!workspaceId || legacyCommunicationId === null) {
       return json({ error: "workspaceId e communicationId validi sono obbligatori." }, 400);
     }
 
     const { data: communication, error: commError } = await supabase.from("communications")
       .select("id,workspace_id,condominium_id,title,body,email_status")
       .eq("legacy_id", legacyCommunicationId)
-      .eq("workspace_id", payload.workspaceId).maybeSingle();
+      .eq("workspace_id", workspaceId).maybeSingle();
     if (commError) throw commError;
     if (!communication) return json({ error: "Comunicazione non trovata." }, 404);
     // Email delivery is a Plus feature; Portal publication is a separate Portal-only action.
