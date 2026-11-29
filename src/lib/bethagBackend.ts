@@ -6,6 +6,7 @@ import { loadCondominiumWorkReconciliationRows } from "./workReconciliationPagin
 import { parseInvoiceAmount } from "./invoiceAmount.mjs";
 import { loadCondominiumWorkDeletionRows } from "./workDeletionGuardPagination.mjs";
 import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
+import { validateWorkProgressSequence } from "./workProgressSequence.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
 import { collectCondominiumStoragePaths, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
 
@@ -1683,21 +1684,11 @@ export async function saveCondominiumWorkProgress(workspaceId: string, workId: s
 if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1) {
       throw new Error("Il numero del SAL deve essere un intero maggiore o uguale a 1.");
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.progressDate || ""))) {
-      throw new Error("La data del SAL non è valida.");
-    }
     const startDate = work.start_date ? String(work.start_date).slice(0, 10) : "";
     const expectedEndDate = work.expected_end_date ? String(work.expected_end_date).slice(0, 10) : "";
-    if (startDate && String(input.progressDate) < startDate) {
-      throw new Error("La data del SAL non può essere precedente alla data di inizio del lavoro.");
-    }
-    if (expectedEndDate && String(input.progressDate) > expectedEndDate) {
-      throw new Error("La data del SAL supera la data di fine prevista del lavoro. Verifica la data prima di confermare.");
-    }
 
     const amount = Math.max(0, Number(input.amount) || 0);
     const paidAmount = Math.max(0, Number(input.paidAmount) || 0);
-    const percentage = Math.max(0, Math.min(100, Number(input.percentage) || 0));
     if (paidAmount > amount + 0.000001) {
       throw new Error("L'importo pagato non può essere superiore all'importo del SAL.");
     }
@@ -1727,35 +1718,24 @@ if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1)
       .order("progress_no", { ascending: true });
     if (neighbouringProgressError) throw neighbouringProgressError;
 
-    const previousProgress = (neighbouringProgress ?? [])
-      .filter((row: any) => Number(row.progress_no) < Number(input.progressNo))
-      .sort((a: any, b: any) => Number(b.progress_no) - Number(a.progress_no))[0];
-    const nextProgress = (neighbouringProgress ?? [])
-      .filter((row: any) => Number(row.progress_no) > Number(input.progressNo))
-      .sort((a: any, b: any) => Number(a.progress_no) - Number(b.progress_no))[0];
-
-    if (!existingProgress && previousProgress && Number(input.progressNo) !== Number(previousProgress.progress_no) + 1) {
-      throw new Error("La numerazione dei SAL deve essere progressiva. Inserisci prima il SAL n. " + (Number(previousProgress.progress_no) + 1) + ".");
-    }
-    if (previousProgress?.progress_date && String(input.progressDate) < String(previousProgress.progress_date).slice(0, 10)) {
-      throw new Error("La data del SAL non può essere precedente a quella del SAL precedente.");
-    }
-    if (nextProgress?.progress_date && String(input.progressDate) > String(nextProgress.progress_date).slice(0, 10)) {
-      throw new Error("La data del SAL non può essere successiva a quella del SAL seguente.");
-    }
-    if (previousProgress && Number(input.percentage) + 0.000001 < Number(previousProgress.percentage || 0)) {
-      throw new Error("La percentuale del SAL non può essere inferiore a quella del SAL precedente.");
-    }
-    if (nextProgress && Number(input.percentage) - 0.000001 > Number(nextProgress.percentage || 0)) {
-      throw new Error("La percentuale del SAL non può essere superiore a quella del SAL seguente.");
-    }
+    const validatedSequence = validateWorkProgressSequence({
+      rows: neighbouringProgress ?? [],
+      progressNo: input.progressNo,
+      progressDate: input.progressDate,
+      percentage: input.percentage,
+      workStartDate: startDate,
+      expectedEndDate,
+      isNew: !existingProgress,
+    });
+    const progressDate = validatedSequence.progressDate;
+    const validatedPercentage = validatedSequence.percentage;
 
     let ledgerEntryId: string | null = existingProgress?.ledger_entry_id ?? null;
     if (existingProgress?.ledger_entry_id && !input.registerAccounting) {
       const accountingFieldsChanged =
         Math.abs(Number(existingProgress.amount || 0) - amount) > 0.000001 ||
         Math.abs(Number(existingProgress.paid_amount || 0) - paidAmount) > 0.000001 ||
-        String(existingProgress.progress_date || "").slice(0, 10) !== String(input.progressDate) ||
+        String(existingProgress.progress_date || "").slice(0, 10) !== String(progressDate) ||
         String(existingProgress.title || "") !== String(input.title || ("SAL " + input.progressNo)) ||
         String(existingProgress.notes || "") !== String(input.notes || "");
       if (accountingFieldsChanged) {
@@ -1780,8 +1760,8 @@ if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1)
           .select("id,status")
           .eq("workspace_id", workspaceId)
           .eq("condominium_id", work.condominium_id)
-          .lte("start_date", input.progressDate)
-          .gte("end_date", input.progressDate)
+          .lte("start_date", progressDate)
+          .gte("end_date", progressDate)
           .maybeSingle();
         if (fiscalYearError) throw fiscalYearError;
         if (!fiscalYear?.id) throw new Error("La data del SAL non ricade in alcun esercizio contabile del condominio.");
@@ -1794,7 +1774,7 @@ if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1)
         ledgerEntryId = existingProgress.ledger_entry_id;
         const { data: updatedLedger, error: ledgerUpdateError } = await supabase.from("condominium_ledger_entries").update({
           amount,
-          entry_date: input.progressDate,
+          entry_date: progressDate,
           payment_status: paidAmount >= amount ? "Pagato" : paidAmount > 0 ? "Parzialmente pagato" : "Da pagare",
           description: (work.title || "Lavoro condominiale") + " — " + (input.title || "SAL " + input.progressNo),
           notes: input.notes || null
@@ -1808,14 +1788,14 @@ if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1)
           .eq("workspace_id", workspaceId)
           .eq("condominium_id", work.condominium_id)
           .eq("status", "Aperto")
-          .lte("start_date", input.progressDate)
-          .gte("end_date", input.progressDate)
+          .lte("start_date", progressDate)
+          .gte("end_date", progressDate)
           .maybeSingle();
         if (fiscalYearError) throw fiscalYearError;
         if (!fiscalYear?.id) throw new Error("Non esiste un esercizio contabile aperto che comprenda la data del SAL. Apri l'esercizio corretto prima di registrare il SAL.");
         const { data: ledger, error: ledgerError } = await supabase.from("condominium_ledger_entries").insert({
           workspace_id: workspaceId, condominium_id: work.condominium_id, fiscal_year_id: fiscalYear.id,
-          entry_date: input.progressDate, direction: "Uscita", category: work.category || "Lavori e manutenzioni",
+          entry_date: progressDate, direction: "Uscita", category: work.category || "Lavori e manutenzioni",
           description: (work.title || "Lavoro condominiale") + " — " + (input.title || "SAL " + input.progressNo),
           amount, payment_status: paidAmount >= amount ? "Pagato" : paidAmount > 0 ? "Parzialmente pagato" : "Da pagare",
           supplier_id: ledgerSupplierId, notes: input.notes || null,
@@ -1833,8 +1813,8 @@ if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1)
 
     const { data: progress, error: progressError } = await supabase.from("condominium_work_progress").upsert({
       workspace_id: workspaceId, condominium_id: work.condominium_id, work_id: work.id,
-      progress_no: input.progressNo, progress_date: input.progressDate, title: input.title || ("SAL " + input.progressNo),
-      status: input.status, percentage: Math.max(0, Math.min(100, percentage)), amount: Math.max(0, amount),
+      progress_no: input.progressNo, progress_date: progressDate, title: input.title || ("SAL " + input.progressNo),
+      status: input.status, percentage: validatedPercentage, amount: Math.max(0, amount),
       paid_amount: Math.max(0, paidAmount), notes: input.notes || null, ledger_entry_id: ledgerEntryId
     }, { onConflict: "work_id,progress_no" }).select("*").single();
     if (progressError) throw progressError;
@@ -1859,14 +1839,14 @@ if (!Number.isInteger(Number(input.progressNo)) || Number(input.progressNo) < 1)
       : null;
 
     const { error: workUpdateError } = await supabase.from("condominium_works").update({
-      status: Number(percentage) >= 100
+      status: validatedPercentage >= 100
         ? "Completato"
-        : Number(percentage) > 0
+        : validatedPercentage > 0
           ? "In corso"
           : work.status === "Completato"
             ? "In corso"
             : work.status,
-      actual_end_date: Number(percentage) >= 100 ? input.progressDate : null
+      actual_end_date: validatedPercentage >= 100 ? progressDate : null
     }).eq("workspace_id", workspaceId).eq("id", workId);
     if (workUpdateError) throw workUpdateError;
     return { ...progress, cumulativeActualAmount, budgetWarning };
