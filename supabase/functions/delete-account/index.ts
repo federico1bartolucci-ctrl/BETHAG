@@ -1,5 +1,8 @@
 import { withSupabase } from "npm:@supabase/server@^1";
-import { createDeleteAccountFailureResponse } from "../_shared/delete-account-error-response.js";
+import {
+  createDeleteAccountFailureResponse,
+  createDeleteAccountInternalErrorResponse,
+} from "../_shared/delete-account-error-response.js";
 import { hasLastActiveWorkspaceAdmin } from "../_shared/last-admin-precheck.js";
 import { parseDeleteAccountRequestBody } from "../_shared/delete-account-request-body.js";
 
@@ -32,7 +35,8 @@ export default {
       .maybeSingle();
 
     if (securityError) {
-      return Response.json({ error: securityError.message }, { status: 500 });
+      console.error("delete-account security settings lookup failed", securityError);
+      return createDeleteAccountInternalErrorResponse();
     }
 
     if (security?.personal_code_enabled) {
@@ -48,7 +52,7 @@ export default {
 
       if (verifyError) {
         console.error("delete-account personal security code verification failed", verifyError);
-        return Response.json({ error: "Errore durante la verifica del codice di sicurezza." }, { status: 500 });
+        return createDeleteAccountInternalErrorResponse();
       }
       if (valid !== true) {
         return Response.json({ error: "Codice personale di sicurezza non valido." }, { status: 403 });
@@ -59,10 +63,8 @@ export default {
     try {
       lastActiveWorkspaceAdmin = await hasLastActiveWorkspaceAdmin(ctx.supabaseAdmin, userId);
     } catch (error) {
-      const message = error instanceof Error
-        ? error.message
-        : "Impossibile verificare le appartenenze amministrative.";
-      return Response.json({ error: message }, { status: 500 });
+      console.error("delete-account last-admin precheck failed", error);
+      return createDeleteAccountInternalErrorResponse();
     }
 
     if (lastActiveWorkspaceAdmin) {
@@ -80,12 +82,13 @@ export default {
       // GoTrue may return a generic database error when the authoritative
       // workspace_members trigger rejects a concurrent last-admin removal.
       // Re-evaluate with one fresh SQL statement snapshot for HTTP 409 mapping.
+      console.error("delete-account Auth user deletion failed", deleteError);
       let lastActiveWorkspaceAdmin = false;
       try {
         lastActiveWorkspaceAdmin = await hasLastActiveWorkspaceAdmin(ctx.supabaseAdmin, userId);
-      } catch {
-        // Preserve the original Auth deletion error as HTTP 500 if the
-        // diagnostic snapshot cannot be established.
+      } catch (error) {
+        console.error("delete-account post-failure last-admin diagnostic failed", error);
+        // Preserve a generic HTTP 500 if the diagnostic snapshot cannot be established.
       }
 
       return createDeleteAccountFailureResponse(deleteError, {
