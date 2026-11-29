@@ -8,6 +8,7 @@ import { loadCondominiumWorkDeletionRows } from "./workDeletionGuardPagination.m
 import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
 import { buildMemberOwnerReferenceSaveArgs } from "./memberOwnerReferenceSync.mjs";
+import { createMemberSavePartialError, runMemberPortalAccessSync } from "./memberSavePortalSyncOutcome.mjs";
 import { collectCondominiumStoragePaths, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
 
 export type BackendState = Record<string, any[]>;
@@ -1197,8 +1198,10 @@ export async function saveCondominiumMember(
       }
 
       if (portalQuery) {
-        const { error: portalSyncError } = await portalQuery;
-        if (portalSyncError) throw portalSyncError;
+        const portalSyncOutcome = await runMemberPortalAccessSync(() => portalQuery);
+        if (portalSyncOutcome.status !== "completed") {
+          throw createMemberSavePartialError(portalSyncOutcome, data.unit_id);
+        }
       }
     }
 

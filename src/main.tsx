@@ -5370,9 +5370,12 @@ function App() {
       email: condominiumMemberForm.email.trim(),
     };
 
+    let partialPortalSyncMessage: string | null = null;
+
     if (selectedCondominiumMember) {
       const previousMember = selectedCondominiumMember;
       let persistedData = { ...data };
+      let portalSyncFailed = false;
 
       if (supabaseConfigured && supabase && profile.workspaceId) {
         try {
@@ -5383,12 +5386,25 @@ function App() {
           };
         } catch (syncError) {
           console.error("BETHAG condominium member update sync failed", syncError);
-          alert(
-            syncError instanceof Error
-              ? `Condòmino modificato localmente, ma il salvataggio sul server non è riuscito: ${syncError.message}`
-              : "Condòmino modificato localmente, ma il salvataggio sul server non è riuscito."
-          );
-          return;
+          const partialSave = typeof syncError === "object" && syncError !== null &&
+            (syncError as any).code === "CONDOMINIUM_MEMBER_PARTIAL_SAVE";
+          if (partialSave) {
+            portalSyncFailed = true;
+            persistedData = {
+              ...data,
+              unitId: (syncError as any).savedUnitId ?? data.unitId ?? "",
+            };
+            partialPortalSyncMessage = syncError instanceof Error
+              ? syncError.message
+              : "Il condòmino è stato salvato, ma l'esito dell'allineamento al Portale è incerto. Ricarica i dati e verifica l'accesso prima di ripetere l'operazione.";
+          } else {
+            alert(
+              syncError instanceof Error
+                ? `Condòmino modificato localmente, ma il salvataggio sul server non è riuscito: ${syncError.message}`
+                : "Condòmino modificato localmente, ma il salvataggio sul server non è riuscito."
+            );
+            return;
+          }
         }
       }
 
@@ -5400,6 +5416,7 @@ function App() {
         )
       );
 
+      if (!portalSyncFailed) {
       setPortalMembers((current) => {
         const previousEmail = previousMember.email.trim().toLowerCase();
         const previousUserId = previousMember.userId ?? "";
@@ -5430,6 +5447,7 @@ function App() {
             : portalMember
         );
       });
+      }
     } else {
       let newMember = { ...data, id: makeId() };
 
@@ -5552,6 +5570,7 @@ function App() {
     });
     setSelectedCondominiumMember(null);
     closeModal();
+    if (partialPortalSyncMessage) alert(partialPortalSyncMessage);
   };
 
   const editCondominiumMember = (member: CondominiumMember) => {
