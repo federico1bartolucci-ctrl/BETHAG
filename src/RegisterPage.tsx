@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import { localISODate, localISODateAfterDays } from "./lib/local-date";
 import { deleteCondominiumWork } from "./lib/bethagBackend";
@@ -19,6 +19,7 @@ export default function RegisterPage({workspaceId,condominiums,isAdministrator=f
  const [selected,setSelected]=useState<number|"all">(condominiums[0]?.id??"all");
  const [dbId,setDbId]=useState<string|null>(null); const [items,setItems]=useState<RegisterItem[]>([]); const [suppliers,setSuppliers]=useState<Supplier[]>([]); const [works,setWorks]=useState<Work[]>([]); const [progress,setProgress]=useState<WorkProgress[]>([]); const [funds,setFunds]=useState<Fund[]>([]); const [documents,setDocuments]=useState<DocumentItem[]>([]); const [showDocuments,setShowDocuments]=useState(false); const [documentWork,setDocumentWork]=useState<Work|null>(null); const [linkedDocumentIds,setLinkedDocumentIds]=useState<number[]>([]); const [showExpense,setShowExpense]=useState(false); const [showProgress,setShowProgress]=useState(false); const [showPayment,setShowPayment]=useState(false); const [showHistory,setShowHistory]=useState(false); const [historyWork,setHistoryWork]=useState<Work|null>(null); const [historyEvents,setHistoryEvents]=useState<any[]>([]); const [paymentProgress,setPaymentProgress]=useState<WorkProgress|null>(null); const [paymentWork,setPaymentWork]=useState<Work|null>(null); const [paymentForm,setPaymentForm]=useState({entry_date:"",amount:0,notes:""}); const [progressWork,setProgressWork]=useState<Work|null>(null); const [progressForm,setProgressForm]=useState({progress_no:1,progress_date:"",title:"",status:"Presentato",percentage:0,amount:0,paid_amount:0,notes:""}); const [expenseWork,setExpenseWork]=useState<Work|null>(null); const [expenseForm,setExpenseForm]=useState({entry_date:"",due_date:"",category:"Manutenzione",description:"",amount:0,payment_status:"Da pagare",notes:""});
  const [tab,setTab]=useState<"registro"|"fornitori"|"lavori">("registro"); const [loading,setLoading]=useState(true); const [saving,setSaving]=useState(false); const [error,setError]=useState("");
+ const pendingWorkClosureRequestIds=useRef<Record<string,string>>({});
  const [form,setForm]=useState({item_type:"Sicurezza",category:"Impianti",title:"",location:"",responsible:"",expiry_date:"",status:"Attivo",notes:"",supplier_id:"",estimated_amount:0});
  const [supplierForm,setSupplierForm]=useState({business_name:"",contact_name:"",fiscal_code:"",vat_number:"",email:"",phone:"",category:"",contract_start:"",contract_end:"",notes:""});
  const [editing,setEditing]=useState<string|null>(null); const [editingItemScope,setEditingItemScope]=useState<{id:string;workspaceId:string;condominiumId:string;selectedCondominium:number|"all"}|null>(null); const [editingSupplier,setEditingSupplier]=useState<string|null>(null); const [showWorkForm,setShowWorkForm]=useState(false); const [editingWork,setEditingWork]=useState<string|null>(null); const [workForm,setWorkForm]=useState({title:"",category:"Manutenzione",description:"",status:"Da programmare",priority:"Media",supplier_id:"",register_item_id:"",fund_id:"",start_date:"",expected_end_date:"",actual_end_date:"",estimated_amount:0,approved_amount:0,actual_amount:0,progress_percent:0,notes:""}); const [showItemForm,setShowItemForm]=useState(false); const [showSupplierForm,setShowSupplierForm]=useState(false);
@@ -105,21 +106,25 @@ async function closeWork(w:Work){
   if(!window.confirm("Confermi la chiusura definitiva dell'intervento?"))return;
   setSaving(true);
   try{
+    const requestKey=`${workspaceId}:${dbId}:${w.id}`;
+    const closureRequestId=pendingWorkClosureRequestIds.current[requestKey]||crypto.randomUUID();
+    pendingWorkClosureRequestIds.current[requestKey]=closureRequestId;
     await closeWorkAtomically({
       invoke:args=>supabase.rpc("close_condominium_work_with_history",args as any),
       workspaceId,
       condominiumId:dbId,
       workId:w.id,
-      closureRequestId:crypto.randomUUID(),
+      closureRequestId,
       actualEndDate:localISODate(),
     });
+    delete pendingWorkClosureRequestIds.current[requestKey];
     await load();
   }catch(e:any){
     try{await load();}catch{}
     const code=String(e?.message||"");
-    if(code.includes("WORK_NOT_CLOSABLE"))setError("L'intervento è già stato modificato o chiuso da un'altra sessione. Il registro è stato aggiornato.");
-    else if(code.includes("WORK_NOT_FOUND"))setError("Intervento non trovato nel workspace o condominio selezionato.");
-    else if(code.includes("AUTH_REQUIRED"))setError("Sessione non valida. Accedi nuovamente.");
+    if(code.includes("WORK_NOT_CLOSABLE")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("L'intervento è già stato modificato o chiuso da un'altra sessione. Il registro è stato aggiornato.");}
+    else if(code.includes("WORK_NOT_FOUND")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("Intervento non trovato nel workspace o condominio selezionato.");}
+    else if(code.includes("AUTH_REQUIRED")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("Sessione non valida. Accedi nuovamente.");}
     else setError("Esito della chiusura non confermato. Il registro è stato ricaricato: verifica lo stato dell'intervento prima di riprovare.");
   }finally{
     setSaving(false);
