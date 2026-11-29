@@ -200,6 +200,18 @@ try {
     return result.rows[0]?.permissions;
   }
 
+  const triggerCount = await db.query(
+    "SELECT count(*)::int AS count FROM pg_trigger WHERE tgname='restrict_portal_permissions_on_member_qualification' AND NOT tgisinternal",
+  );
+  assert.equal(triggerCount.rows[0].count, 1, "the proposed qualification trigger must be installed");
+
+  const callerAuthorization = await asAuthenticated(
+    "SELECT auth.uid()::text AS uid, private.can_manage_workspace_module($1::uuid, 'condomini') AS can_manage",
+    [workspace],
+  );
+  assert.equal(callerAuthorization.rows[0].uid, "50000000-0000-4000-8000-000000000001");
+  assert.equal(callerAuthorization.rows[0].can_manage, true, "the test caller must have condominium-module permission");
+
   // The collaborator can manage condominium members but does not have the
   // Portal module permission. Direct Portal writes must remain blocked by RLS.
   await asAuthenticated(
@@ -212,10 +224,13 @@ try {
     "the denied direct Portal update must not alter the stored grants",
   );
 
-  await asAuthenticated(
-    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+  const memberUpdate = await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2 RETURNING id",
     [JSON.stringify({ role: "Inquilino" }), memberOwner],
   );
+  assert.equal(memberUpdate.rows.length, 1, "the authorized condominium member update must commit");
+  const updatedMember = await db.query("SELECT data FROM public.condominium_members WHERE id=$1", [memberOwner]);
+  assert.equal(updatedMember.rows[0].data.role, "Inquilino", "the member qualification must be updated before checking the Portal trigger");
   assert.deepEqual(
     [...(await portalPermissions(portalOwner))].sort(),
     [...tenantPermissions].sort(),
