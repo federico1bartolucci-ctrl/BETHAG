@@ -4,6 +4,7 @@ import { findAuthUserByEmail } from "../_shared/auth-user-directory.js";
 import { isWorkspaceMemberLegacyIdConflict } from "../_shared/workspace-member-legacy-id-conflict.js";
 import { buildCollaboratorInviteFailureState } from "../_shared/collaborator-invite-failure-state.js";
 import { createSupabaseAdminClientOptions } from "../_shared/supabase-admin-client-options.js";
+import { parseCollaboratorLegacyId } from "../_shared/collaborator-legacy-id.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -65,7 +66,7 @@ Deno.serve(async (req: Request) => {
 
     const body = await req.json();
     const workspaceId = String(body.workspaceId || "");
-    const legacyId = Number(body.legacyId || 0);
+    const legacyId = parseCollaboratorLegacyId(body.legacyId);
     const name = String(body.name || "").trim();
     const email = String(body.email || "").trim().toLowerCase();
     const allowedPermissions = new Set([
@@ -83,8 +84,8 @@ Deno.serve(async (req: Request) => {
       ? [...new Set(body.permissions.map((value: unknown) => String(value)).filter((value: string) => allowedPermissions.has(value)))]
       : [];
 
-    if (!workspaceId || !legacyId || !name || !email) {
-      return json({ error: "Dati collaboratore incompleti." }, 400);
+    if (!workspaceId || legacyId === null || !name || !email) {
+      return json({ error: "Dati collaboratore incompleti o identificativo legacy non valido." }, 400);
     }
     if (permissions.length === 0) {
       return json({ error: "È necessario assegnare almeno un permesso valido al collaboratore." }, 400);
