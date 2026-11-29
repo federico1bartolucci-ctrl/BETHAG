@@ -21,7 +21,13 @@ assert.match(shell, /both concurrent owners retained/);
 assert.match(shell, /pg_stat_activity/);
 assert.match(portalPermissionMigration, /SECURITY DEFINER/);
 assert.match(portalPermissionMigration, /private\.can_manage_workspace_module\(v_workspace_id, 'condomini'\)/);
-assert.match(portalPermissionMigration, /auth\.jwt\(\)->>'role'/);
+assert.match(portalPermissionMigration, /current_setting\('request\.jwt\.claim\.role', true\)/);
+assert.match(portalPermissionMigration, /current_setting\('request\.jwt\.claims', true\)/);
+assert.match(
+  portalPermissionMigration,
+  /v_legacy_role IS NOT NULL[\s\S]*v_claim_role IS NOT NULL[\s\S]*v_legacy_role <> v_claim_role/,
+  "conflicting PostgREST role-claim representations must fail closed",
+);
 assert.match(portalPermissionMigration, /TO authenticated, service_role/);
 assert.match(portalPermissionMigration, /AFTER UPDATE OF data, legacy_id, condominium_id/);
 assert.match(shell, /PORTAL PERMISSION DOWNGRADE VERIFIED/);

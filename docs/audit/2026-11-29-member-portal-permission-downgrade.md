@@ -136,3 +136,9 @@ The new exact-head CI is required before this finding can be closed. Authenticat
 - Head 9ad8e6186da1d69d5a9a6126262b62da403d64ff: Build **PASS**; PostgreSQL 17 bootstrap **FAIL** in the diagnostic. The isolated auth.jwt() helper returned an empty object even though the PostgREST claim GUCs had been set.
 - The proposed trigger now reads the two PostgREST claim representations directly: request.jwt.claim.role and request.jwt.claims ->> role. These are populated by PostgREST from the validated JWT. If both are present but disagree, the trigger fails closed and does not grant the service-role bypass. If only one is present, it is used. The workspace-admin permission check remains the fallback for authenticated users.
 - The PostgreSQL 17 shell regression now sets both claims consistently for the service-role path, verifies them before switching database role, and sets an authenticated claim while using the service_role database role for the negative authorization test. This proves the trigger trusts the signed request claim, not the SQL role alone. The next exact-head run must certify the change.
+
+
+## Exact-head static regression correction
+
+- Head f1322ec291c8ab81db014b9c8c9877b3d696a010: the Build job failed in the PostgreSQL owner-reference test's static source assertion, which still required the superseded auth.jwt()->>'role' expression. The migration had intentionally moved to the two PostgREST claim GUCs and consistency check. This was an obsolete test expectation, not a SQL runtime failure.
+- Updated the static regression to require both request.jwt.claim.role and request.jwt.claims and to verify that conflicting representations fail closed. The exact-head PostgreSQL 17 run remains independently required.
