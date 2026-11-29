@@ -58,9 +58,13 @@ DO $ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
 END $;
 CREATE SCHEMA auth;
+CREATE SCHEMA private;
 CREATE FUNCTION auth.uid()
 RETURNS uuid LANGUAGE sql STABLE
-AS $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+AS $ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $;
+CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text)
+RETURNS boolean LANGUAGE sql STABLE
+AS $ SELECT auth.uid() IS NOT NULL $;
 CREATE TABLE public.condominium_works (
   id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL,
   status text NOT NULL, progress_percent numeric NOT NULL DEFAULT 0,
@@ -73,12 +77,21 @@ CREATE TABLE public.condominium_work_events (
   amount numeric NOT NULL DEFAULT 0, data jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-GRANT USAGE ON SCHEMA public, auth TO authenticated;
+GRANT USAGE ON SCHEMA public, auth, private TO authenticated;
 GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.can_manage_workspace_module(uuid, text) TO authenticated;
 GRANT SELECT, UPDATE ON public.condominium_works TO authenticated;
 GRANT SELECT, INSERT ON public.condominium_work_events TO authenticated;
 ALTER TABLE public.condominium_works ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.condominium_work_events ENABLE ROW LEVEL SECURITY;
+CREATE POLICY work_manager_all ON public.condominium_works
+  FOR ALL TO authenticated
+  USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
+  WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
+CREATE POLICY work_event_manager_all ON public.condominium_work_events
+  FOR ALL TO authenticated
+  USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
+  WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
 CREATE POLICY work_manager_all ON public.condominium_works
   FOR ALL TO authenticated USING (true) WITH CHECK (true);
 CREATE POLICY work_event_manager_all ON public.condominium_work_events
@@ -131,7 +144,7 @@ const sameRequest = await runConcurrent(
 assert.equal(sameRequest[0].status, "fulfilled", "the first same-key closure must commit");
 assert.equal(sameRequest[1].status, "fulfilled", "a concurrent retry with the same request ID must return idempotent success");
 const eventIds = [sameRequest[0].value, sameRequest[1].value].map(output => {
-  const match = output.match(/10000000-0000-0000-0000-000000000002\\|([0-9a-f-]{36})/i);
+  const match = output.match(/10000000-0000-0000-0000-000000000002\|([0-9a-f-]{36})/i);
   assert.ok(match, "each successful concurrent request must return its work and event IDs");
   return match[1];
 });
