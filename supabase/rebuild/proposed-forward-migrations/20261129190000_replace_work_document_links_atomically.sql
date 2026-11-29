@@ -104,10 +104,16 @@ BEGIN
     RAISE EXCEPTION 'WORK_DOCUMENT_LINKS_CONCURRENT_CHANGE';
   END IF;
 
+  -- Preserve unchanged link rows (including their title/notes/created_at),
+  -- remove only obsolete IDs, and insert only missing IDs.
   DELETE FROM public.condominium_work_documents AS l
   WHERE l.workspace_id = p_workspace_id
     AND l.condominium_id = p_condominium_id
-    AND l.work_id = p_work_id;
+    AND l.work_id = p_work_id
+    AND (
+      l.document_id IS NULL
+      OR NOT (l.document_id = ANY(v_desired_ids))
+    );
 
   INSERT INTO public.condominium_work_documents (
     workspace_id,
@@ -131,14 +137,33 @@ BEGIN
       LIMIT 1
     ), ''),
     ''
-  FROM unnest(v_desired_ids) AS ids(document_id);
+  FROM unnest(v_desired_ids) AS ids(document_id)
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM public.condominium_work_documents AS existing
+    WHERE existing.workspace_id = p_workspace_id
+      AND existing.condominium_id = p_condominium_id
+      AND existing.work_id = p_work_id
+      AND existing.document_id = ids.document_id
+  );
 
   GET DIAGNOSTICS v_inserted = ROW_COUNT;
-  IF v_inserted <> cardinality(v_desired_ids) THEN
+
+  SELECT COALESCE(
+    array_agg(l.document_id ORDER BY l.document_id),
+    ARRAY[]::bigint[]
+  )
+    INTO v_current_ids
+  FROM public.condominium_work_documents AS l
+  WHERE l.workspace_id = p_workspace_id
+    AND l.condominium_id = p_condominium_id
+    AND l.work_id = p_work_id;
+
+  IF v_current_ids IS DISTINCT FROM v_desired_ids THEN
     RAISE EXCEPTION 'WORK_DOCUMENT_LINKS_REPLACEMENT_INCOMPLETE';
   END IF;
 
-  RETURN QUERY SELECT v_work_id, v_inserted, true;
+  RETURN QUERY SELECT v_work_id, cardinality(v_current_ids)::integer, true;
 END;
 $function$;
 
