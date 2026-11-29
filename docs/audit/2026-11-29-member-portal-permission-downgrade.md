@@ -80,6 +80,8 @@ The existing `test:member-owner-reference-concurrency` PostgreSQL 17 entry point
 
 The script refuses any database URL other than the dedicated local PostgreSQL 17 clean-install test database, refuses fixture collisions, and removes the fixture and proposed trigger/function on exit. No workflow definition was changed; the existing PostgreSQL 17 CI step invokes this script.
 
+The Build on superseded head `e9b3deeaf3fe72de56cf88c181b59d8dc015c22d` still found that the PGlite member UPDATE affected no row. The fixture had an UPDATE policy but no SELECT policy; PostgreSQL applies row visibility when an UPDATE identifies rows. Added explicit SELECT policies to the fixture while retaining a Portal UPDATE policy that denies the collaborator's direct write. The production RLS policies are unchanged. The exact-head rerun must now exercise the trigger after a visible, authorized member update.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
