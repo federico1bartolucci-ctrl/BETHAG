@@ -53,6 +53,47 @@ async function linkedIds(workId = work) {
   return result.rows.map((row) => Number(row.document_id));
 }
 
+{
+  let received;
+  const result = await replaceWorkDocumentLinksAtomically({
+    invoke: async (args) => {
+      received = args;
+      return { data: [{ work_id: work, linked_count: 2, changed: true }], error: null };
+    },
+    workspaceId: workspace,
+    condominiumId: condominium,
+    workId: work,
+    expectedDocumentIds: [102, 101, 101],
+    desiredDocumentIds: [103, 102],
+  });
+  assert.deepEqual(received.p_expected_document_ids, [101, 102]);
+  assert.deepEqual(received.p_document_ids, [102, 103]);
+  assert.deepEqual(result, { workId: work, linkedCount: 2, changed: true });
+  await assert.rejects(
+    () => replaceWorkDocumentLinksAtomically({
+      invoke: async () => ({ data: null, error: null }),
+      workspaceId: workspace,
+      condominiumId: condominium,
+      workId: work,
+      expectedDocumentIds: [],
+      desiredDocumentIds: [],
+    }),
+    /WORK_DOCUMENT_LINKS_RESPONSE_UNCONFIRMED/,
+  );
+  const rpcError = new Error("rpc transport rejected");
+  await assert.rejects(
+    () => replaceWorkDocumentLinksAtomically({
+      invoke: async () => ({ data: null, error: rpcError }),
+      workspaceId: workspace,
+      condominiumId: condominium,
+      workId: work,
+      expectedDocumentIds: [],
+      desiredDocumentIds: [],
+    }),
+    rpcError,
+  );
+}
+
 try {
   const setup = [
     "DO $roles$",
@@ -84,7 +125,7 @@ try {
     "CREATE POLICY work_document_manager_all ON public.condominium_work_documents FOR ALL TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'attivita')) WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));",
     "INSERT INTO public.condominium_works(id,workspace_id,condominium_id,title) VALUES ('" + work + "','" + workspace + "','" + condominium + "','Intervento principale'),('30000000-0000-4000-8000-000000000002','" + otherWorkspace + "','" + condominium + "','Altro workspace');",
     "INSERT INTO public.documents(workspace_id,condominium_id,legacy_id,title) VALUES ('" + workspace + "','" + condominium + "',101,'Documento 101'),('" + workspace + "','" + condominium + "',102,'Documento 102'),('" + workspace + "','" + condominium + "',103,'Documento 103');",
-    "INSERT INTO public.condominium_work_documents(workspace_id,condominium_id,work_id,document_id,title) VALUES ('" + workspace + "','" + condominium + "','" + work + "',101,'Documento 101'),('" + workspace + "','" + condominium + "','" + work + "',102,'Documento 102');",
+    "INSERT INTO public.condominium_work_documents(workspace_id,condominium_id,work_id,document_id,title,notes) VALUES ('" + workspace + "','" + condominium + "','" + work + "',101,'Documento 101',''),('" + workspace + "','" + condominium + "','" + work + "',102,'Documento 102','keep-note');",
   ].join("\n");
   await db.exec(setup);
   await db.exec(migration);
