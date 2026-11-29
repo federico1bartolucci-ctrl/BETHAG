@@ -9,6 +9,7 @@ import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
 import { buildMemberOwnerReferenceSaveArgs } from "./memberOwnerReferenceSync.mjs";
 import { createMemberSavePartialError, resolveUniquePortalAccessId, runMemberPortalAccessSync } from "./memberSavePortalSyncOutcome.mjs";
+import { restrictPortalPermissionsForMemberQualification } from "./memberPortalPermissionPolicy.mjs";
 import { collectCondominiumStoragePaths, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
 
 export type BackendState = Record<string, any[]>;
@@ -1164,7 +1165,7 @@ export async function saveCondominiumMember(
       const previousEmail = String(previousMemberRow.email ?? "").trim().toLowerCase();
       const nextEmail = String(item.email ?? "").trim();
       const previousUserId = previousMemberRow.user_id ?? null;
-      let portalTargetQuery = supabase.from("portal_access").select("id")
+      let portalTargetQuery = supabase.from("portal_access").select("id, permissions")
         .eq("workspace_id", workspaceId)
         .eq("condominium_id", condominium.id);
 
@@ -1200,6 +1201,10 @@ export async function saveCondominiumMember(
         }
 
         if (portalAccessId !== null) {
+          const nextPortalPermissions = restrictPortalPermissionsForMemberQualification(
+            portalTargetResult.data[0]?.permissions,
+            item.role,
+          );
           const portalSyncOutcome = await runMemberPortalAccessSync(() => {
             let portalUpdateQuery = supabase.from("portal_access").update({
               name: row.name,
@@ -1208,6 +1213,7 @@ export async function saveCondominiumMember(
               condominium_id: condominium.id,
               active: item.active ?? true,
               user_id: item.userId ?? previousUserId ?? null,
+              permissions: nextPortalPermissions,
             })
               .eq("workspace_id", workspaceId)
               .eq("condominium_id", condominium.id)
