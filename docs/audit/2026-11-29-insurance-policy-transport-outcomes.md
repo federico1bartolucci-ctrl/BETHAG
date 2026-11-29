@@ -28,3 +28,24 @@ The delete handler had the same uncaught-rejection gap in its preliminary condom
 - No schema or migration changes.
 - No QA or Production access/writes.
 - No main changes, merge, deploy, reset or manual workflow dispatch.
+
+## Follow-up finding — update/delete response loss
+
+The #710 correction wrapped the active condominium lookups and policy INSERT, but the active edit and delete branches still awaited `updateInsurancePolicy()` and `deleteInsurancePolicy()` directly. Those helpers throw on a rejected Supabase thenable. The surrounding catch displayed the raw exception as an ordinary failure, even though a lost response does not prove that an UPDATE or DELETE did not commit.
+
+## Follow-up correction
+
+- Add `runInsurancePolicyMutation()` to classify a mutation as completed only when the helper returns a non-empty policy ID.
+- Treat rejected transport and malformed/empty mutation results as `unknown`, not as a definite rollback.
+- Wrap the active UPDATE and DELETE calls.
+- On an uncertain UPDATE, close the stale edit form and reload the authoritative policy list.
+- On an uncertain DELETE, reload the authoritative list before the administrator can attempt another action.
+- Show operation-specific messages that require checking the refreshed list before retrying.
+
+## Regression
+
+The existing `scripts/test-insurance-policy-mutation-transport-outcomes.mjs` was extended; it remains registered exactly once in `npm test`. It covers rejected update/delete promises, successful returned IDs, malformed mutation results, operation-specific messages, active component wiring, and refresh behavior after uncertain outcomes.
+
+## Safety
+
+Follow-up branch is stacked on PR #710 exact head `6bdb14500a5d80b5c526bb1f52da38d470fb71c1`. No schema changes, no QA/Production access or writes, no main changes, merge, deploy, reset, or manual workflow dispatch.

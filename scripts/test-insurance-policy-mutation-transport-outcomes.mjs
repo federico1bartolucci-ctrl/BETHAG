@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   getInsurancePolicyRequestFailureMessage,
+  runInsurancePolicyMutation,
   runInsurancePolicyRequest,
 } from "../src/lib/insurancePolicyMutationRequest.mjs";
 
@@ -45,6 +46,25 @@ assert.equal(successfulLookup.data.id, "condominium-db-id");
 const malformedResponse = await runInsurancePolicyRequest(() => Promise.resolve({ data: null }));
 assert.equal(malformedResponse.status, "unknown", "a malformed successful-shaped response must not be treated as completed");
 
+const rejectedUpdate = await runInsurancePolicyMutation(() => Promise.reject(transportError));
+assert.equal(rejectedUpdate.status, "unknown");
+assert.equal(rejectedUpdate.error, transportError);
+assert.match(getInsurancePolicyRequestFailureMessage(rejectedUpdate, "update"), /Esito della modifica non verificabile/);
+assert.match(getInsurancePolicyRequestFailureMessage(rejectedUpdate, "update"), /Ricarica l'elenco delle polizze e verifica il risultato prima di riprovare/);
+
+const rejectedDelete = await runInsurancePolicyMutation(() => Promise.reject(transportError));
+assert.equal(rejectedDelete.status, "unknown");
+assert.equal(rejectedDelete.error, transportError);
+assert.match(getInsurancePolicyRequestFailureMessage(rejectedDelete, "delete"), /Esito dell'eliminazione non verificabile/);
+assert.match(getInsurancePolicyRequestFailureMessage(rejectedDelete, "delete"), /Ricarica l'elenco delle polizze e verifica il risultato prima di riprovare/);
+
+const successfulUpdate = await runInsurancePolicyMutation(() => Promise.resolve("policy-1"));
+assert.equal(successfulUpdate.status, "completed");
+assert.equal(successfulUpdate.value, "policy-1");
+
+const malformedMutation = await runInsurancePolicyMutation(() => Promise.resolve(null));
+assert.equal(malformedMutation.status, "unknown", "a mutation without a confirmed policy ID must not be treated as completed");
+
 const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
 const componentStart = main.lastIndexOf("function InsurancePoliciesSection(");
 const componentEnd = main.indexOf("\nconst styles =", componentStart);
@@ -56,7 +76,7 @@ assert.ok(saveStart >= 0 && deleteStart > saveStart, "save and delete handlers m
 const save = component.slice(saveStart, deleteStart);
 const deletion = component.slice(deleteStart);
 
-assert.match(main, /import \{ getInsurancePolicyRequestFailureMessage, runInsurancePolicyRequest \} from ["']\.\/lib\/insurancePolicyMutationRequest\.mjs["']/);
+assert.match(main, /import \{ getInsurancePolicyRequestFailureMessage, runInsurancePolicyMutation, runInsurancePolicyRequest \} from ["']\.\/lib\/insurancePolicyMutationRequest\.mjs["']/);
 assert.match(save, /const condominiumOutcome = await runInsurancePolicyRequest\(\(\) => supabase[\s\S]*?\.maybeSingle\(\)\)/);
 assert.match(save, /getInsurancePolicyRequestFailureMessage\(condominiumOutcome, "lookup"\)/);
 assert.match(save, /const insertOutcome = await runInsurancePolicyRequest\(\(\) => supabase[\s\S]*?\.insert\(payload\)\)/);
@@ -67,6 +87,23 @@ assert.match(deletion, /getInsurancePolicyRequestFailureMessage\(condominiumOutc
 assert.doesNotMatch(save, /const \{ error: insertError \} = await supabase[\s\S]*?\.insert\(payload\)/);
 assert.doesNotMatch(save, /const \{ data: condominium, error: condominiumError \} = await supabase[\s\S]*?\.maybeSingle\(\)/);
 
+assert.match(save, /const updateOutcome = await runInsurancePolicyMutation\(\(\) => updateInsurancePolicy\(/);
+assert.match(save, /getInsurancePolicyRequestFailureMessage\(updateOutcome, "update"\)/);
+const updateUnknownStart = save.indexOf('if (updateOutcome.status !== "completed") {');
+const updateUnknownEnd = save.indexOf("\n      }\n    } else {", updateUnknownStart);
+assert.ok(updateUnknownStart >= 0 && updateUnknownEnd > updateUnknownStart, "uncertain update branch must exist");
+const updateUnknownBlock = save.slice(updateUnknownStart, updateUnknownEnd);
+assert.match(updateUnknownBlock, /resetForm\(\)/, "uncertain updates must close the stale edit form");
+assert.match(updateUnknownBlock, /await loadPolicies\(\)/, "uncertain updates must reload authoritative policy state");
+assert.match(deletion, /const deleteOutcome = await runInsurancePolicyMutation\(\(\) => deleteInsurancePolicy\(/);
+assert.match(deletion, /getInsurancePolicyRequestFailureMessage\(deleteOutcome, "delete"\)/);
+const deleteUnknownStart = deletion.indexOf('if (deleteOutcome.status !== "completed") {');
+const deleteUnknownEnd = deletion.indexOf("\n    }\n    await loadPolicies();", deleteUnknownStart);
+assert.ok(deleteUnknownStart >= 0 && deleteUnknownEnd > deleteUnknownStart, "uncertain delete branch must exist");
+const deleteUnknownBlock = deletion.slice(deleteUnknownStart, deleteUnknownEnd);
+assert.match(deleteUnknownBlock, /await loadPolicies\(\)/, "uncertain deletes must reload authoritative policy state before retry");
+assert.doesNotMatch(save, /try\s*\{\s*await updateInsurancePolicy\(/, "update helper must not remain an unclassified awaited mutation");
+assert.doesNotMatch(deletion, /try\s*\{\s*await deleteInsurancePolicy\(/, "delete helper must not remain an unclassified awaited mutation");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.equal(
   (packageJson.scripts.test.match(/test-insurance-policy-mutation-transport-outcomes\.mjs/g) || []).length,
@@ -74,4 +111,4 @@ assert.equal(
   "transport-outcome regression must be registered exactly once in npm test",
 );
 
-console.log("Insurance policy rejected-transport and uncertain-insert runtime regression: PASS");
+console.log("Insurance policy rejected-transport and uncertain create/update/delete mutation outcomes runtime regression: PASS");

@@ -8,7 +8,7 @@ import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { updateInsurancePolicy, deleteInsurancePolicy } from "./lib/insurancePolicyMutations.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
 import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
-import { getInsurancePolicyRequestFailureMessage, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
+import { getInsurancePolicyRequestFailureMessage, runInsurancePolicyMutation, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
 import { applyInsurancePoliciesLoadFailure } from "./lib/insurancePolicyLoadState.mjs";
 import { createAuthSessionRevision } from "./lib/auth-session-revision.mjs";
@@ -17456,16 +17456,21 @@ function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator 
     };
     // "new" is the UI sentinel for insert mode, never a database UUID.
     if (editing && editing !== "new") {
-      try {
-        await updateInsurancePolicy({
-          supabase,
-          policyId: editing,
-          workspaceId,
-          condominiumId: condominium.id,
-          payload,
-        });
-      } catch (error) {
-        alert(error instanceof Error ? error.message : "Polizza non aggiornata.");
+      const updateOutcome = await runInsurancePolicyMutation(() => updateInsurancePolicy({
+        supabase,
+        policyId: editing,
+        workspaceId,
+        condominiumId: condominium.id,
+        payload,
+      }));
+      if (!isCurrentContext()) return;
+      if (updateOutcome.status !== "completed") {
+        console.error("BETHAG insurance policy update outcome unknown", updateOutcome.error);
+        // The server may have committed before the transport failed. Close the
+        // stale form and reload the authoritative list before another attempt.
+        resetForm();
+        await loadPolicies();
+        alert(getInsurancePolicyRequestFailureMessage(updateOutcome, "update"));
         return;
       }
     } else {
@@ -17525,18 +17530,21 @@ function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator 
       alert("Impossibile individuare il condominio.");
       return;
     }
-    try {
-      await deleteInsurancePolicy({
-        supabase,
-        policyId: policy.id,
-        workspaceId,
-        condominiumId: condominium.id,
-      });
-    } catch (error) {
-      alert(error instanceof Error ? error.message : "Polizza non eliminata.");
+    const deleteOutcome = await runInsurancePolicyMutation(() => deleteInsurancePolicy({
+      supabase,
+      policyId: policy.id,
+      workspaceId,
+      condominiumId: condominium.id,
+    }));
+    if (!isCurrentContext()) return;
+    if (deleteOutcome.status !== "completed") {
+      console.error("BETHAG insurance policy delete outcome unknown", deleteOutcome.error);
+      // A lost response does not prove the DELETE rolled back. Refresh the list
+      // so the administrator can inspect the authoritative state before retrying.
+      await loadPolicies();
+      alert(getInsurancePolicyRequestFailureMessage(deleteOutcome, "delete"));
       return;
     }
-    if (!isCurrentContext()) return;
     await loadPolicies();
   };
 
