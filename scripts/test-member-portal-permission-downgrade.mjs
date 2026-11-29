@@ -185,6 +185,19 @@ try {
     return result.rows[0]?.permissions;
   }
 
+  // The collaborator can manage condominium members but does not have the
+  // Portal module permission. Direct Portal writes must remain blocked by RLS.
+  const directPortalUpdate = await asAuthenticated(
+    "UPDATE public.portal_access SET permissions='[]'::jsonb WHERE id=$1 RETURNING id",
+    [portalOwner],
+  );
+  assert.equal(directPortalUpdate.rows.length, 0, "the caller must not gain direct Portal-module write access");
+  assert.deepEqual(
+    [...(await portalPermissions(portalOwner))].sort(),
+    [...ownerPermissions].sort(),
+    "the denied direct Portal update must not alter the stored grants",
+  );
+
   await asAuthenticated(
     "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
     [JSON.stringify({ role: "Inquilino" }), memberOwner],
