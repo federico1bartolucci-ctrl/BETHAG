@@ -61,6 +61,8 @@ The first Build on superseded head `7e68a76ce513b87384bd179539ec0fed29fbceaa` fa
 
 The assertion was corrected to require the new projection. The failed result is retained and is not transferred to the current head. The current exact-head Build must complete after this correction.
 
+The next exact-head Build on `c139e41d71b18fd490431f2a95e09c44555f62ce` reached the new regression and failed only because the test compared JSON permission-array order literally. The actual tenant permission set was correct; PostgreSQL JSON aggregation returned the same allowed values in a different order. The assertion now compares sorted sets on a new commit. The PostgreSQL bootstrap job on that superseded run was still in progress at the time of diagnosis; no final result is transferred to the new head.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
