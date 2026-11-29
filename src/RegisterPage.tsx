@@ -130,6 +130,7 @@ async function closeWork(w:Work){
     if(code.includes("WORK_NOT_CLOSABLE")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("L'intervento è già stato modificato o chiuso da un'altra sessione. Il registro è stato aggiornato.");}
     else if(code.includes("WORK_NOT_FOUND")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("Intervento non trovato nel workspace o condominio selezionato.");}
     else if(code.includes("AUTH_REQUIRED")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("Sessione non valida. Accedi nuovamente.");}
+    else if(code.includes("WORK_CLOSURE_BEFORE_START_DATE")){delete pendingWorkClosureRequestIds.current[`${workspaceId}:${dbId}:${w.id}`];setError("Impossibile chiudere: la data di inizio dell'intervento è successiva alla data odierna.");}
     else setError("Esito della chiusura non confermato. Il registro è stato ricaricato: verifica lo stato dell'intervento prima di riprovare.");
   }finally{
     setSaving(false);

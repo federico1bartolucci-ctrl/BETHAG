@@ -316,6 +316,10 @@ assert.ok(closeHandler.includes("if(w.start_date&&actualEndDate<w.start_date)"),
   "the Register must block closure before the recorded start date");
 assert.ok(closeHandler.includes("actualEndDate,"),
   "the validated actual end date must be the date sent to the RPC");
+assert.ok(closeHandler.includes('code.includes("WORK_CLOSURE_BEFORE_START_DATE")'),
+  "a database date-guard rejection must be shown as a definitive validation error");
+assert.ok(closeHandler.includes("delete pendingWorkClosureRequestIds.current"),
+  "a definitive date-guard rejection must clear the pending request key");
 assert.ok(source.includes("pendingWorkClosureRequestIds=useRef<Record<string,string>>({})"), "the UI must retain an uncertain closure request ID for a retry");
 assert.ok(source.includes("pendingWorkClosureRequestIds.current[requestKey]||crypto.randomUUID()"), "a retry must reuse the original closure request ID");
 assert.ok(source.includes("delete pendingWorkClosureRequestIds.current[requestKey]"), "a confirmed closure must clear its pending request ID");
