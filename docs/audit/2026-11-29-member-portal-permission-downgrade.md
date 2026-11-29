@@ -33,6 +33,8 @@ The new runtime regression executes that previous payload against a fixture and 
 - Preserve existing owner grants when the qualification is Proprietario; do not silently expand a previously restricted account when a tenant becomes an owner.
 - Normalize the legacy `pagamenti` permission to `pagamenti_ordinari`.
 - Treat unknown qualifications and malformed permission payloads as no permissions (fail closed).
+- Add a proposed PostgreSQL AFTER INSERT/UPDATE trigger on condominium member qualification changes. The trigger runs SECURITY INVOKER in the member-write transaction and restricts the matching workspace/condominium/legacy Portal row before the member save commits.
+- On tenant downgrade, the trigger intersects existing grants with the explicit tenant allow-list. Unknown/missing qualifications and malformed permission arrays clear grants. Owner promotion never auto-adds permissions.
 - Apply the same policy to the administrator's local Portal state so it cannot display stale owner-only grants after a successful member edit.
 
 The policy is monotonic: this change can revoke disallowed permissions but never silently grant a new permission.
@@ -43,6 +45,9 @@ Added `scripts/test-member-portal-permission-downgrade.mjs` and registered it ex
 
 Coverage:
 - reproduces the old owner-to-tenant stale-grant behavior;
+- executes the proposed trigger in PGlite under an authenticated role with RLS enabled;
+- verifies the permission restriction occurs in the same member UPDATE transaction;
+- verifies workspace and member scoping, malformed stored grants, unknown qualification, and no-existing-Portal-row behavior;
 - restricts tenant permissions to the allow-list;
 - normalizes the legacy ordinary-payments alias;
 - does not auto-grant permissions on tenant-to-owner promotion;
@@ -55,5 +60,7 @@ Coverage:
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
 
 No QA or Production access/writes. No canonical migration changes. No main changes. No merge, deploy, reset or manual workflow dispatch.
+
+Migration: `supabase/rebuild/proposed-forward-migrations/20261129195200_restrict_portal_permissions_on_member_qualification.sql`. It is not in `supabase/migrations/` and does not change the canonical chain.
 
 The new exact-head CI is required before this finding can be closed. Authenticated Final QA APP-01..APP-15 remains a separate release gate.
