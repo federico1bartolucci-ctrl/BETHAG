@@ -32,6 +32,10 @@ It verifies:
 
 The PGlite regression exercises atomicity, idempotent retry and post-completion rejection sequentially. It does not open two concurrent database sessions. The SQL row-lock clause is present, but a dedicated two-session PostgreSQL 17 race rehearsal for this new RPC remains pending before migration promotion.
 
+## Client retry identity
+
+The Register retains the closure request UUID per workspace/condominium/work while the RPC outcome is uncertain. A retry in the same mounted page reuses that UUID; confirmed success and definitive scope/auth/state rejections clear it. Ambiguous transport or unconfirmed-response errors retain it so the server can return the already-committed event instead of treating the retry as a different closure request. The request ID is held in component memory, not durable browser storage; a full page reload discards it, so after reload the user must inspect the refreshed work state rather than assume a retry will reuse the old ID.
+
 ## Migration boundary
 
 The SQL is under `supabase/rebuild/proposed-forward-migrations/`, not `supabase/migrations/`. It does not alter the frozen canonical migration chain or any shared environment. Promotion requires review, exact SQL hash approval and a new migration freeze.
