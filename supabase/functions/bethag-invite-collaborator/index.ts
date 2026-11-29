@@ -191,16 +191,18 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
     if (existingProfileError) throw existingProfileError;
 
-    const preservedRole = existingProfile?.role === "admin" ? "admin" : "collaborator";
+    // profiles is keyed by Auth user ID and has no workspace_id. An administrator
+    // may manage this workspace membership, but must not rewrite the shared identity
+    // record used by the same person in other workspaces.
     const profilePayload = {
       id: targetUserId,
       full_name: name,
       email,
-      role: preservedRole,
+      role: "collaborator",
       active: true,
     };
-    // Preserve an existing profile until the workspace legacy ID is claimed.
-    // A new Auth invite still needs its profile before the membership FK insert.
+    // Create a profile only for a new Auth identity. Existing profiles remain
+    // user-managed and are never overwritten by a workspace-scoped invitation.
     if (!existingProfile) {
       failureStage = "profile_insert";
       const { error: profileInsertError } = await adminClient
@@ -360,15 +362,6 @@ Deno.serve(async (req: Request) => {
     }
 
     workspaceMemberLinked = true;
-
-    if (existingProfile) {
-      failureStage = "profile_update";
-      const { error: profileUpdateError } = await adminClient
-        .from("profiles")
-        .update(profilePayload)
-        .eq("id", targetUserId);
-      if (profileUpdateError) throw profileUpdateError;
-    }
 
     failureStage = "complete";
     return json({ success: true, userId: targetUserId, invited });
