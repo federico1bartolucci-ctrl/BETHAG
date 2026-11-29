@@ -69,6 +69,17 @@ The Build on superseded head `aedd0da2519c109fd0445037d845c0f2ba633d54` reached 
 
 The Build on superseded head `8ceded497e8b02f73dfbca319b58bbbc6b16dbf4` showed the fixture's member UPDATE policy returned zero rows even though the standalone condominium-module authorization helper returned true. The trigger therefore had not been reached. The PGlite fixture now allows the member UPDATE and tests the trigger's own authorization guard explicitly: a matching condominium claim succeeds, while a mismatched workspace claim must raise `PORTAL_PERMISSION_SYNC_FORBIDDEN` and roll back. This is a test-fixture correction; the production member-table RLS policy is unchanged.
 
+## PostgreSQL 17 integration regression
+
+The existing `test:member-owner-reference-concurrency` PostgreSQL 17 entry point now also applies the proposed permission trigger to the dedicated `bethag_clean_install_test` database and creates an isolated third member/Portal fixture. It verifies:
+- a collaborator with `condomini` but not `portale` cannot directly update the Portal row under RLS;
+- the authenticated member downgrade still removes owner-only grants through the private trigger in the same PostgreSQL transaction;
+- tenant-to-owner promotion does not restore permissions automatically;
+- an authenticated JWT without the condominium module grant is rejected by the trigger and the member update rolls back;
+- trusted `service_role` restore updates still enforce the tenant allow-list.
+
+The script refuses any database URL other than the dedicated local PostgreSQL 17 clean-install test database, refuses fixture collisions, and removes the fixture and proposed trigger/function on exit. No workflow definition was changed; the existing PostgreSQL 17 CI step invokes this script.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
