@@ -25,8 +25,8 @@ console.log("PASS legacy member edit reproduced stale owner-only Portal permissi
 
 // A tenant may retain only the explicit tenant allow-list.
 assert.deepEqual(
-  restrictPortalPermissionsForMemberQualification(ownerPermissions, "Inquilino"),
-  tenantPermissions,
+  [...restrictPortalPermissionsForMemberQualification(ownerPermissions, "Inquilino")].sort(),
+  [...tenantPermissions].sort(),
 );
 assert.deepEqual(
   restrictPortalPermissionsForMemberQualification(
