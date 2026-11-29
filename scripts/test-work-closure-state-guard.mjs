@@ -110,13 +110,13 @@ await db.exec(`
 `);
 
 const legacyMigration = migration
-  .replace("  v_start_date date;\\n", "")
+  .replace("  v_start_date date;\n", "")
   .replace(
-    "  SELECT w.id, w.status, w.start_date\\n    INTO v_work_id, v_status, v_start_date",
-    "  SELECT w.id, w.status\\n    INTO v_work_id, v_status",
+    "  SELECT w.id, w.status, w.start_date\n    INTO v_work_id, v_status, v_start_date",
+    "  SELECT w.id, w.status\n    INTO v_work_id, v_status",
   )
   .replace(
-    "  IF v_start_date IS NOT NULL AND p_actual_end_date < v_start_date THEN\\n    RAISE EXCEPTION 'WORK_CLOSURE_BEFORE_START_DATE';\\n  END IF;\\n\\n",
+    "  IF v_start_date IS NOT NULL AND p_actual_end_date < v_start_date THEN\n    RAISE EXCEPTION 'WORK_CLOSURE_BEFORE_START_DATE';\n  END IF;\n\n",
     "",
   );
 assert.notEqual(legacyMigration, migration, "the baseline RPC must omit the new start-date guard");
