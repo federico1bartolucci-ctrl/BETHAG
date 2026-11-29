@@ -45,13 +45,13 @@ try {
   );
   assert.deepEqual(legacyConflictRows.rows[0], { auth_count: 1, profile_count: 1 });
   const legacyConflictState = buildCollaboratorInviteFailureState({
-    failureStage: "workspace_member_upsert",
+    failureStage: "workspace_member_insert",
     invited: true,
     profileCreated: true,
     workspaceMemberLinked: false,
   });
   assert.deepEqual(legacyConflictState, {
-    failureStage: "workspace_member_upsert",
+    failureStage: "workspace_member_insert",
     invitationSent: true,
     profileCreated: true,
     workspaceMemberLinked: false,
@@ -73,13 +73,13 @@ try {
   );
   assert.deepEqual(genericFailureRows.rows[0], { auth_count: 1, profile_count: 1 });
   const genericFailureState = buildCollaboratorInviteFailureState({
-    failureStage: "workspace_member_upsert",
+    failureStage: "workspace_member_insert",
     invited: true,
     profileCreated: true,
     workspaceMemberLinked: false,
   });
   assert.deepEqual(genericFailureState, {
-    failureStage: "workspace_member_upsert",
+    failureStage: "workspace_member_insert",
     invitationSent: true,
     profileCreated: true,
     workspaceMemberLinked: false,
@@ -142,11 +142,21 @@ const catchBlock = edgeSource.slice(catchStart);
 assert.match(catchBlock, /buildCollaboratorInviteFailureState/);
 assert.doesNotMatch(catchBlock, /deleteUser|\.delete\(/, "generic failure must not delete a global Auth user or profile");
 
-const conflictStart = edgeSource.indexOf("if (isWorkspaceMemberLegacyIdConflict(upsertError))");
+const updateConflictStart = edgeSource.indexOf("if (isWorkspaceMemberLegacyIdConflict(updateError))");
+const insertConflictStart = edgeSource.indexOf("if (isWorkspaceMemberLegacyIdConflict(insertError))");
 const successStart = edgeSource.indexOf("return json({ success: true, userId: targetUserId, invited })");
-assert.ok(conflictStart >= 0 && successStart > conflictStart, "the unique conflict must be handled before success is returned");
-const conflictBlock = edgeSource.slice(conflictStart, successStart);
-assert.match(conflictBlock, /buildCollaboratorInviteFailureState/);
-assert.doesNotMatch(conflictBlock, /deleteUser|\.delete\(/, "legacy conflict must not delete a potentially shared Auth identity");
+assert.ok(updateConflictStart >= 0, "existing collaborator update must handle a legacy-ID conflict");
+assert.ok(insertConflictStart > updateConflictStart && successStart > insertConflictStart, "new membership insert must handle the unique conflict before success is returned");
+const updateConflictEnd = edgeSource.indexOf("if (!updatedMembership?.user_id)", updateConflictStart);
+const insertConflictEnd = edgeSource.indexOf('if (String(insertError.code || "") === "23505")', insertConflictStart);
+const conflictBlocks = [
+  edgeSource.slice(updateConflictStart, updateConflictEnd),
+  edgeSource.slice(insertConflictStart, insertConflictEnd),
+];
+for (const conflictBlock of conflictBlocks) {
+  assert.match(conflictBlock, /buildCollaboratorInviteFailureState/);
+  assert.doesNotMatch(conflictBlock, /deleteUser|\.delete\(/, "legacy conflict must not delete a potentially shared Auth identity");
+}
+assert.doesNotMatch(edgeSource, /\.from\("workspace_members"\)\s*\.upsert\(/, "legacy conflict handling must not rely on an upsert that can overwrite an existing role");
 
 console.log("PASS collaborator invitation runtime: generic and unique failures preserve global Auth identities, expose partial state, and require reconciliation.");

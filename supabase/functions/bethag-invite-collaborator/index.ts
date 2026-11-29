@@ -157,6 +157,32 @@ Deno.serve(async (req: Request) => {
 
     if (!targetUserId) throw new Error("Impossibile determinare l'utente invitato.");
 
+    // The legacy-ID lookup above cannot detect a membership for the same Auth user
+    // when that membership has a different legacy ID. Check the unique workspace/user
+    // identity as well, before touching the profile or membership.
+    failureStage = "workspace_member_role_lookup";
+    const { data: targetMembership, error: targetMembershipError } = await adminClient
+      .from("workspace_members")
+      .select("role, legacy_id")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", targetUserId)
+      .maybeSingle();
+
+    if (targetMembershipError) throw targetMembershipError;
+
+    const targetRoleConflict = getCollaboratorInviteRoleConflict(targetMembership?.role);
+    if (targetRoleConflict) {
+      return json({
+        ...targetRoleConflict,
+        ...buildCollaboratorInviteFailureState({
+          failureStage,
+          invited,
+          profileCreated,
+          workspaceMemberLinked: false,
+        }),
+      }, 409);
+    }
+
     failureStage = "profile_lookup";
     const { data: existingProfile, error: existingProfileError } = await adminClient
       .from("profiles")
@@ -184,29 +210,75 @@ Deno.serve(async (req: Request) => {
       profileCreated = true;
     }
 
-    failureStage = "workspace_member_upsert";
-    const { error: upsertError } = await adminClient
-      .from("workspace_members")
-      .upsert({
-        workspace_id: workspaceId,
-        user_id: targetUserId,
-        role: "collaborator",
-        active: true,
-        permissions,
-        legacy_id: legacyId,
-      }, { onConflict: "workspace_id,user_id" });
+    const workspaceMemberPayload = {
+      workspace_id: workspaceId,
+      user_id: targetUserId,
+      role: "collaborator",
+      active: true,
+      permissions,
+      legacy_id: legacyId,
+    };
 
-    if (upsertError) {
-      if (isWorkspaceMemberLegacyIdConflict(upsertError)) {
-        console.error("Collaborator invitation lost a legacy identity race", {
-          workspaceId,
-          legacyId,
-          invitationSent: invited,
-          profileCreated,
-        });
+    if (targetMembership) {
+      // Update only while the row is still a collaborator. If its role changed
+      // after the read, the predicate returns no row instead of promoting it.
+      failureStage = "workspace_member_update";
+      const { data: updatedMembership, error: updateError } = await adminClient
+        .from("workspace_members")
+        .update(workspaceMemberPayload)
+        .eq("workspace_id", workspaceId)
+        .eq("user_id", targetUserId)
+        .eq("role", "collaborator")
+        .select("user_id")
+        .maybeSingle();
+
+      if (updateError) {
+        if (isWorkspaceMemberLegacyIdConflict(updateError)) {
+          console.error("Collaborator invitation lost a legacy identity race", {
+            workspaceId,
+            legacyId,
+            invitationSent: invited,
+            profileCreated,
+          });
+          return json({
+            error: "Il codice collaboratore è già stato assegnato a un altro account. L'invito e-mail potrebbe essere già stato inviato; nessun collegamento duplicato è stato creato. Verifica l'account prima di riprovare.",
+            code: "COLLABORATOR_LEGACY_ID_ALREADY_ASSIGNED",
+            ...buildCollaboratorInviteFailureState({
+              failureStage,
+              invited,
+              profileCreated,
+              workspaceMemberLinked: false,
+            }),
+          }, 409);
+        }
+        throw updateError;
+      }
+
+      if (!updatedMembership?.user_id) {
+        const { data: currentMembership, error: currentMembershipError } = await adminClient
+          .from("workspace_members")
+          .select("role")
+          .eq("workspace_id", workspaceId)
+          .eq("user_id", targetUserId)
+          .maybeSingle();
+        if (currentMembershipError) throw currentMembershipError;
+
+        const currentRoleConflict = getCollaboratorInviteRoleConflict(currentMembership?.role);
+        if (currentRoleConflict) {
+          return json({
+            ...currentRoleConflict,
+            ...buildCollaboratorInviteFailureState({
+              failureStage,
+              invited,
+              profileCreated,
+              workspaceMemberLinked: false,
+            }),
+          }, 409);
+        }
+
         return json({
-          error: "Il codice collaboratore è già stato assegnato a un altro account. L'invito e-mail potrebbe essere già stato inviato; nessun collegamento duplicato è stato creato. Verifica l'account prima di riprovare.",
-          code: "COLLABORATOR_LEGACY_ID_ALREADY_ASSIGNED",
+          error: "La membership del workspace è cambiata durante l'invito. Aggiorna i dati e riprova.",
+          code: "COLLABORATOR_INVITE_MEMBERSHIP_CONFLICT",
           ...buildCollaboratorInviteFailureState({
             failureStage,
             invited,
@@ -215,7 +287,76 @@ Deno.serve(async (req: Request) => {
           }),
         }, 409);
       }
-      throw upsertError;
+    } else {
+      // Insert rather than upsert: a concurrent membership creation must never
+      // overwrite a resident/council role on the (workspace_id, user_id) key.
+      failureStage = "workspace_member_insert";
+      const { data: insertedMembership, error: insertError } = await adminClient
+        .from("workspace_members")
+        .insert(workspaceMemberPayload)
+        .select("user_id")
+        .maybeSingle();
+
+      if (insertError) {
+        if (isWorkspaceMemberLegacyIdConflict(insertError)) {
+          console.error("Collaborator invitation lost a legacy identity race", {
+            workspaceId,
+            legacyId,
+            invitationSent: invited,
+            profileCreated,
+          });
+          return json({
+            error: "Il codice collaboratore è già stato assegnato a un altro account. L'invito e-mail potrebbe essere già stato inviato; nessun collegamento duplicato è stato creato. Verifica l'account prima di riprovare.",
+            code: "COLLABORATOR_LEGACY_ID_ALREADY_ASSIGNED",
+            ...buildCollaboratorInviteFailureState({
+              failureStage,
+              invited,
+              profileCreated,
+              workspaceMemberLinked: false,
+            }),
+          }, 409);
+        }
+
+        if (String(insertError.code || "") === "23505") {
+          const { data: concurrentMembership, error: concurrentMembershipError } = await adminClient
+            .from("workspace_members")
+            .select("role")
+            .eq("workspace_id", workspaceId)
+            .eq("user_id", targetUserId)
+            .maybeSingle();
+          if (concurrentMembershipError) throw concurrentMembershipError;
+
+          const concurrentRoleConflict = getCollaboratorInviteRoleConflict(concurrentMembership?.role);
+          if (concurrentRoleConflict) {
+            return json({
+              ...concurrentRoleConflict,
+              ...buildCollaboratorInviteFailureState({
+                failureStage,
+                invited,
+                profileCreated,
+                workspaceMemberLinked: false,
+              }),
+            }, 409);
+          }
+
+          return json({
+            error: "Una membership è stata creata contemporaneamente per questo account. Verifica il collaboratore e riprova.",
+            code: "COLLABORATOR_INVITE_MEMBERSHIP_CONFLICT",
+            ...buildCollaboratorInviteFailureState({
+              failureStage,
+              invited,
+              profileCreated,
+              workspaceMemberLinked: false,
+            }),
+          }, 409);
+        }
+
+        throw insertError;
+      }
+
+      if (!insertedMembership?.user_id) {
+        throw new Error("Inserimento membership collaboratore non confermato.");
+      }
     }
 
     workspaceMemberLinked = true;

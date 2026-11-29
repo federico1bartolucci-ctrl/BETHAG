@@ -55,11 +55,18 @@ const validationPosition = edgeSource.indexOf("legacyId === null");
 const membershipLookupPosition = edgeSource.indexOf('.from("workspace_members")');
 const invitationPosition = edgeSource.indexOf("inviteUserByEmail");
 const profileInsertPosition = edgeSource.indexOf('.from("profiles")');
-const upsertPosition = edgeSource.indexOf(".upsert({");
+const membershipUpdatePosition = edgeSource.indexOf(".update(workspaceMemberPayload)");
+const membershipInsertPosition = edgeSource.indexOf(".insert(workspaceMemberPayload)");
 assert.ok(validationPosition >= 0, "invalid legacy IDs must be rejected explicitly");
 assert.ok(membershipLookupPosition > validationPosition, "validation must precede membership lookup");
 assert.ok(invitationPosition > validationPosition, "validation must precede Auth invitation");
 assert.ok(profileInsertPosition > validationPosition, "validation must precede profile writes");
-assert.ok(upsertPosition > validationPosition, "validation must precede membership upsert");
+assert.ok(membershipUpdatePosition > validationPosition, "validation must precede conditional membership updates");
+assert.ok(membershipInsertPosition > validationPosition, "validation must precede membership inserts");
+assert.doesNotMatch(
+  edgeSource,
+  /\.from\("workspace_members"\)\s*\.upsert\(/,
+  "legacy ID validation must not lead into a role-overwriting workspace membership upsert",
+);
 
-console.log("Collaborator invite positive safe-integer legacy ID runtime regression: PASS");
+console.log("Collaborator invite positive safe-integer legacy ID runtime regression: PASS; validation precedes conditional update and insert, with no role-overwriting upsert.");

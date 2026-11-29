@@ -49,7 +49,9 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.pathname === "/rest/v1/workspace_members" && method === "POST") {
     membershipPayload = JSON.parse(requestBody || "null");
-    return new Response(null, { status: 201 });
+    // The Edge Function now requires a confirmed returned user_id from its
+    // insert/select before reporting the workspace membership as linked.
+    return json({ user_id: membershipPayload.user_id }, 201);
   }
   throw new Error("Unexpected mocked Supabase request: " + method + " " + url.pathname + url.search);
 };
