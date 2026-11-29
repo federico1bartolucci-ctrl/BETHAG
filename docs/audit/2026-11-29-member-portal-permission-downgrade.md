@@ -67,6 +67,8 @@ The Build on superseded head `1784dc74adada71baac21cc6e29c0ecfb44bcd09` then fai
 
 The Build on superseded head `aedd0da2519c109fd0445037d845c0f2ba633d54` reached the new RLS preconditions. The authorization helper returned true, but the test asserted a row from `UPDATE ... RETURNING` without defining a SELECT policy on the member fixture; the returned row count was therefore not a valid commit assertion. The test now performs the authorized UPDATE without RETURNING and reads the persisted member row as the fixture owner before checking Portal grants. The current exact-head run must establish whether the trigger itself updates the Portal row.
 
+The Build on superseded head `8ceded497e8b02f73dfbca319b58bbbc6b16dbf4` showed the fixture's member UPDATE policy returned zero rows even though the standalone condominium-module authorization helper returned true. The trigger therefore had not been reached. The PGlite fixture now allows the member UPDATE and tests the trigger's own authorization guard explicitly: a matching condominium claim succeeds, while a mismatched workspace claim must raise `PORTAL_PERMISSION_SYNC_FORBIDDEN` and roll back. This is a test-fixture correction; the production member-table RLS policy is unchanged.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
