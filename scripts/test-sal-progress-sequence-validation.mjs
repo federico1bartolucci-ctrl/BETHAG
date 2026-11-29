@@ -23,6 +23,42 @@ assert.deepEqual(
   "a valid SAL inserted between existing milestones must be accepted"
 );
 
+const validBoundaryPercentages = [0, 100];
+for (const percentage of validBoundaryPercentages) {
+  assert.equal(
+    validateWorkProgressSequence({ rows: [], progressNo: 1, progressDate: "2026-02-10", percentage }).percentage,
+    percentage,
+    `boundary percentage ${percentage} must be accepted`,
+  );
+}
+assert.equal(
+  validateWorkProgressSequence({ rows: [], progressNo: 1, progressDate: "2026-02-10", percentage: "50" }).percentage,
+  50,
+  "a numeric percentage string remains supported",
+);
+
+const invalidPercentages = [-0.01, 100.01, NaN, Infinity, -Infinity, "abc", "", "   ", null, undefined, true];
+for (const percentage of invalidPercentages) {
+  assert.throws(
+    () => validateWorkProgressSequence({ rows: [], progressNo: 1, progressDate: "2026-02-10", percentage }),
+    /percentuale del SAL deve essere un numero compreso tra 0 e 100/,
+    `invalid percentage ${String(percentage)} must be rejected rather than clamped to a valid value`,
+  );
+}
+
+for (const percentage of [-0.01, 100.01, NaN, "invalid", null, undefined]) {
+  assert.throws(
+    () => validateWorkProgressSequence({
+      rows: [{ progress_no: 1, progress_date: "2026-01-10", percentage }],
+      progressNo: 2,
+      progressDate: "2026-02-10",
+      percentage: 50,
+    }),
+    /percentuale di un SAL esistente/,
+    `malformed stored percentage ${String(percentage)} must fail closed`,
+  );
+}
+
 assert.throws(
   () => validateWorkProgressSequence({ rows, progressNo: 2, progressDate: "2026-02-10", percentage: 20 }),
   /percentuale del SAL non può essere inferiore/,
@@ -81,7 +117,15 @@ const start = registerSource.indexOf("async function saveProgress(");
 const end = registerSource.indexOf("async function saveWorkExpense", start);
 assert.ok(start >= 0 && end > start, "active Register SAL handler must exist");
 assert.match(registerSource.slice(start, end), /validateWorkProgressSequence\(/, "active Register SAL insert must validate date and cumulative sequence");
+assert.match(registerSource.slice(start, end), /const percentage=progressForm\.percentage;/, "active Register must pass the uncoerced percentage input to the shared range validator");
+assert.match(registerSource, /percentage:e\.target\.value/, "active Register must preserve an empty percentage input instead of coercing it to zero");
+assert.doesNotMatch(registerSource, /percentage:Number\(e\.target\.value\)/, "active Register must not coerce a blank percentage field to zero before validation");
+assert.doesNotMatch(registerSource.slice(start, end), /Math\.min\(100,\s*Math\.max\(0,/, "active Register must not silently clamp out-of-range percentages");
 assert.match(backendSource, /validateWorkProgressSequence\(/, "backend SAL save must use the same sequence validator");
+const backendStart = backendSource.indexOf("export async function saveCondominiumWorkProgress(");
+const backendEnd = backendSource.indexOf("\nexport async function ", backendStart + 1);
+assert.ok(backendStart >= 0 && backendEnd > backendStart, "backend SAL save boundaries exist");
+assert.match(backendSource.slice(backendStart, backendEnd), /percentage:\s*input\.percentage/, "backend must pass the unmodified percentage into the shared validator");
 assert.equal(packageJson.scripts.test.split(testName).length - 1, 1, "SAL sequence regression must be registered exactly once in npm test");
 
 console.log("PASS: active Register and backend SAL flows enforce real dates, chronological order and cumulative percentage invariants.");
