@@ -33,7 +33,7 @@ The new runtime regression executes that previous payload against a fixture and 
 - Preserve existing owner grants when the qualification is Proprietario; do not silently expand a previously restricted account when a tenant becomes an owner.
 - Normalize the legacy `pagamenti` permission to `pagamenti_ordinari`.
 - Treat unknown qualifications and malformed permission payloads as no permissions (fail closed).
-- Add a proposed PostgreSQL AFTER UPDATE trigger on condominium member qualification changes. The trigger runs in the member-write transaction. It uses a private SECURITY DEFINER function with an empty search_path and an explicit `private.can_manage_workspace_module(workspace_id, 'condomini')` authorization check. It bypasses the separate Portal-module RLS policy only to remove grants; it never changes Portal identity fields or adds permissions.
+- Add a proposed PostgreSQL AFTER UPDATE trigger on condominium member qualification changes. The trigger runs in the member-write transaction. It uses a private SECURITY DEFINER function with an empty search_path. Authenticated callers must pass `private.can_manage_workspace_module(workspace_id, 'condomini')`; trusted `service_role` restore operations are recognized through the JWT role claim. It bypasses the separate Portal-module RLS policy only to remove grants; it never changes Portal identity fields or adds permissions.
 - On tenant downgrade, the trigger intersects existing grants with the explicit tenant allow-list. Unknown/missing qualifications and malformed permission arrays clear grants. Owner promotion never auto-adds permissions.
 - Apply the same policy to the administrator's local Portal state so it cannot display stale owner-only grants after a successful member edit.
 
