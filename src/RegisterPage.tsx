@@ -5,7 +5,7 @@ import { deleteCondominiumWork } from "./lib/bethagBackend";
 import { deleteRegisterRecordSafely } from "./lib/registerRecordDeletion.mjs";
 import { mapRegisterDocumentRows } from "./lib/registerDocumentRows.mjs";
 import { reconcileWorkDocumentLinks } from "./lib/workDocumentLinks.mjs";
-import { canCloseWork, closeWorkWithHistory } from "./lib/workClosure.mjs";
+import { canCloseWork, closeWorkAtomically } from "./lib/workClosure.mjs";
 import { insertActivityWithUniqueLegacyId } from "./lib/activityLegacyId.mjs";
 import { compensateSalPaymentAfterEventFailure } from "./lib/salPaymentCompensation.mjs";
 import { updateRegisterItemWithinScope } from "./lib/registerItemUpdateScope.mjs";
@@ -105,47 +105,22 @@ async function closeWork(w:Work){
   if(!window.confirm("Confermi la chiusura definitiva dell'intervento?"))return;
   setSaving(true);
   try{
-    await closeWorkWithHistory({
-      insertHistory:async()=>{
-        const {data,error}=await supabase.from("condominium_work_events").insert({
-          workspace_id:workspaceId,
-          condominium_id:dbId,
-          work_id:w.id,
-          event_type:"Chiusura",
-          title:"Intervento completato",
-          description:"Intervento chiuso dopo verifica economica e documentale.",
-          amount:0,
-          data:{source:"BETHAG"},
-        }).select("id").single();
-        return {data,error};
-      },
-      updateWork:async()=>{
-        const {data,error}=await supabase.from("condominium_works").update({
-          status:"Completato",
-          progress_percent:100,
-          actual_end_date:localISODate(),
-        })
-          .eq("id",w.id)
-          .eq("workspace_id",workspaceId)
-          .eq("condominium_id",dbId)
-          .in("status",["Da programmare","Approvato","In corso","Sospeso"])
-          .select("id")
-          .maybeSingle();
-        return {data,error};
-      },
-      deleteHistory:async(eventId)=>{
-        const {data,error}=await supabase.from("condominium_work_events").delete()
-          .eq("id",eventId)
-          .eq("workspace_id",workspaceId)
-          .eq("condominium_id",dbId)
-          .select("id")
-          .maybeSingle();
-        return {data,error};
-      },
+    await closeWorkAtomically({
+      invoke:args=>supabase.rpc("close_condominium_work_with_history",args as any),
+      workspaceId,
+      condominiumId:dbId,
+      workId:w.id,
+      closureRequestId:crypto.randomUUID(),
+      actualEndDate:localISODate(),
     });
     await load();
   }catch(e:any){
-    setError(e?.message||"Impossibile chiudere l'intervento.");
+    try{await load();}catch{}
+    const code=String(e?.message||"");
+    if(code.includes("WORK_NOT_CLOSABLE"))setError("L'intervento è già stato modificato o chiuso da un'altra sessione. Il registro è stato aggiornato.");
+    else if(code.includes("WORK_NOT_FOUND"))setError("Intervento non trovato nel workspace o condominio selezionato.");
+    else if(code.includes("AUTH_REQUIRED"))setError("Sessione non valida. Accedi nuovamente.");
+    else setError("Esito della chiusura non confermato. Il registro è stato ricaricato: verifica lo stato dell'intervento prima di riprovare.");
   }finally{
     setSaving(false);
   }
