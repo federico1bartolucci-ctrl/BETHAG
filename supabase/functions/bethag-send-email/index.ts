@@ -3,6 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { canSendCommunication } from "../_shared/communication-send-guards.js";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { parseCommunicationLegacyId } from "../_shared/communication-legacy-id.mjs";
+import { parseCommunicationRequestBody } from "../_shared/communication-request-body.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -31,8 +32,10 @@ Deno.serve(async (req: Request) => {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) return json({ error: "Sessione non valida." }, 401);
 
-    const payload = (await req.json()) as Body | null;
-    const legacyCommunicationId = parseCommunicationLegacyId(payload?.communicationId);
+    const parsedBody = parseCommunicationRequestBody(await req.text());
+    if (!parsedBody.ok) return json({ error: "Corpo JSON non valido." }, 400);
+    const payload = parsedBody.value as Body;
+    const legacyCommunicationId = parseCommunicationLegacyId(payload.communicationId);
     const workspaceId = typeof payload?.workspaceId === "string" ? payload.workspaceId.trim() : "";
     if (!workspaceId || legacyCommunicationId === null) {
       return json({ error: "workspaceId e communicationId validi sono obbligatori." }, 400);
