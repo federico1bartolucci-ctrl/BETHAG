@@ -13,6 +13,7 @@ import { calculateLedgerExpensePaid } from "./lib/accountingExpensePaidSummary.j
 import { calculateRendicontoUnitBalances } from "./lib/accountingRendicontoUnitBalance.js";
 import { millesimalTableScopeMatchesUnit } from "./lib/millesimalTableScope.mjs";
 import { persistFiscalYearRecord } from "./lib/fiscalYearSave.mjs";
+import { validateAiAllocationProposalRows } from "./lib/aiAllocationProposalValidation.mjs";
 
 type Condominium = {
   id: number;
@@ -1374,13 +1375,20 @@ function AccountingPage({
     }).filter((r:any) => r.unit_id && scopedUnits.some(u => u.id === r.unit_id)) : scopedUnits
       .map(u => ({ unit_id:u.id, millesimi:Number(scopedMillesimalValues.find(v=>v.table_id===table.id && v.unit_id===u.id)?.value || 0), amount:0 }));
 
-    const totalMillesimi = sourceRows.reduce((sum:any,r:any)=>sum + Math.max(0, Number(r.millesimi || 0)), 0);
+    if (sourceRows.some((row:any) => !Number.isFinite(row.millesimi) || row.millesimi < 0 || !Number.isFinite(row.amount) || row.amount < 0)) {
+      setError("Il documento AI contiene millesimi o importi non validi. Verifica i dati estratti prima di generare la proposta.");
+      return;
+    }
+    const totalMillesimi = sourceRows.reduce((sum:any,r:any)=>sum + Number(r.millesimi || 0), 0);
     const scopeMismatch = extractedTotalMillesimi > 0 && Math.abs(extractedTotalMillesimi - totalMillesimi) > 0.01;
     if (!totalMillesimi) { setError("Non risultano millesimi disponibili per costruire la proposta."); return; }
     const validationNote = scopeMismatch
       ? `Attenzione: il documento indica ${extractedTotalMillesimi} millesimi, mentre l'ambito della tabella selezionata ne comprende ${totalMillesimi}. Verificare tabella e unità partecipanti.`
       : extractedScope ? `Ambito rilevato dal documento: ${extractedScope}.` : "Ambito determinato dalla tabella millesimale selezionata.";
-    const expenseAmount = Number(extracted?.expense_amount ?? extracted?.amount ?? expense.amount ?? 0);
+    const extractedExpenseAmount = [extracted?.expense_amount, extracted?.amount].find(
+      value => value !== null && value !== undefined && String(value).trim() !== ""
+    );
+    const expenseAmount = Number(extractedExpenseAmount === undefined ? expense.amount : extractedExpenseAmount);
     const rows = sourceRows.map((r:any) => ({
       unit_id:r.unit_id,
       millesimi:Number(r.millesimi || 0),
@@ -1389,6 +1397,11 @@ function AccountingPage({
     const roundedTotal = rows.reduce((sum:any,r:any)=>sum + r.amount, 0);
     const difference = Number((expenseAmount - roundedTotal).toFixed(2));
     if (rows.length && Math.abs(difference) >= 0.01) rows[rows.length - 1].amount = Number((rows[rows.length - 1].amount + difference).toFixed(2));
+    const proposalValidation = validateAiAllocationProposalRows({ expenseAmount, rows });
+    if (!proposalValidation.ok) {
+      setError("La proposta AI contiene importi o millesimi non validi o non quadrati. Verifica il documento e la spesa selezionata.");
+      return;
+    }
 
     setAllocationIntakeForm(current => ({
       ...current,
@@ -1406,6 +1419,16 @@ function AccountingPage({
     if (!allocationIntakeForm.title.trim()) { setError("Inserisci un titolo per l'acquisizione."); return; }
     if (!allocationIntakeForm.ledger_entry_id) { setError("Collega una spesa del registro contabile."); return; }
     if (allocationIntakeForm.source === "Manuale" && allocationIntakeForm.rows.length === 0) { setError("Inserisci almeno una quota."); return; }
+    if (allocationIntakeForm.source === "AI") {
+      const proposalValidation = validateAiAllocationProposalRows({
+        expenseAmount: allocationIntakeForm.expense_amount,
+        rows: allocationIntakeForm.rows,
+      });
+      if (!proposalValidation.ok) {
+        setError("La proposta AI contiene importi o millesimi non validi o non quadrati. Rigenera o correggi la proposta prima di salvarla.");
+        return;
+      }
+    }
     const total = allocationIntakeForm.rows.reduce((s,r)=>s+Number(r.amount||0),0);
     if (allocationIntakeForm.source === "Manuale" && Math.abs(total-Number(allocationIntakeForm.expense_amount||0))>0.005) { setError("La somma delle quote manuali deve coincidere con l'importo della spesa."); return; }
     setSaving(true); setError("");
