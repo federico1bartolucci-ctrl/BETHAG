@@ -147,7 +147,7 @@ try {
     "INSERT INTO public.condominiums(id, workspace_id) VALUES ('" + condominium + "','" + workspace + "'),('" + otherCondominium + "','" + otherWorkspace + "');",
     "INSERT INTO public.condominium_members(id, condominium_id, legacy_id, data) VALUES ('" + memberOwner + "','" + condominium + "',17,'{\"role\":\"Proprietario\"}'),('" + memberUnknown + "','" + condominium + "',18,'{\"role\":\"Proprietario\"}'),('" + memberMalformed + "','" + condominium + "',19,'{\"role\":\"Proprietario\"}'),('" + memberWithoutPortal + "','" + condominium + "',20,'{\"role\":\"Proprietario\"}'),('" + memberServiceRole + "','" + condominium + "',21,'{\"role\":\"Proprietario\"}');",
     "INSERT INTO public.portal_access(id, workspace_id, condominium_id, legacy_id, permissions) VALUES ('" + portalOwner + "','" + workspace + "','" + condominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherWorkspace + "','" + otherWorkspace + "','" + otherCondominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherMember + "','" + workspace + "','" + condominium + "',18,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalMalformed + "','" + workspace + "','" + condominium + "',19,'{\"documenti\":true}'::jsonb),('" + portalServiceRole + "','" + workspace + "','" + condominium + "',21,'" + JSON.stringify(ownerPermissions) + "'::jsonb);",
-    "GRANT USAGE ON SCHEMA public, auth, private TO authenticated;",
+    "GRANT USAGE ON SCHEMA public, auth, private TO authenticated, service_role;",
     "GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated, service_role;",
     "GRANT EXECUTE ON FUNCTION auth.jwt() TO authenticated, service_role;",
     "GRANT EXECUTE ON FUNCTION private.can_manage_workspace_module(uuid, text) TO authenticated;",
@@ -168,10 +168,11 @@ try {
   );
   assert.equal(security.rows[0].prosecdef, true, "the private trigger function must use a narrowly authorized SECURITY DEFINER context");
   const privileges = await db.query(
-    "SELECT has_function_privilege('anon', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS anon_execute, has_function_privilege('authenticated', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS authenticated_execute",
+    "SELECT has_function_privilege('anon', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS anon_execute, has_function_privilege('authenticated', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS authenticated_execute, has_function_privilege('service_role', 'private.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS service_role_execute",
   );
   assert.equal(privileges.rows[0].anon_execute, false);
   assert.equal(privileges.rows[0].authenticated_execute, true);
+  assert.equal(privileges.rows[0].service_role_execute, true);
 
   async function asAuthenticated(sql, params = []) {
     await db.exec("SET ROLE authenticated");
