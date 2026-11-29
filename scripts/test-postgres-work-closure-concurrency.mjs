@@ -52,19 +52,19 @@ const migration = await readFile(
 );
 
 psql(`
-DO $ BEGIN
+DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
-END $;
+END $$;
 CREATE SCHEMA auth;
 CREATE SCHEMA private;
 CREATE FUNCTION auth.uid()
 RETURNS uuid LANGUAGE sql STABLE
-AS $ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $;
+AS $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text)
 RETURNS boolean LANGUAGE sql STABLE
-AS $ SELECT auth.uid() IS NOT NULL $;
+AS $$ SELECT auth.uid() IS NOT NULL $$;
 CREATE TABLE public.condominium_works (
   id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL,
   status text NOT NULL, progress_percent numeric NOT NULL DEFAULT 0,
@@ -92,10 +92,6 @@ CREATE POLICY work_event_manager_all ON public.condominium_work_events
   FOR ALL TO authenticated
   USING (private.can_manage_workspace_module(workspace_id, 'attivita'))
   WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));
-CREATE POLICY work_manager_all ON public.condominium_works
-  FOR ALL TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY work_event_manager_all ON public.condominium_work_events
-  FOR ALL TO authenticated USING (true) WITH CHECK (true);
 INSERT INTO public.condominium_works(id,workspace_id,condominium_id,status) VALUES
 ('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','In corso'),
 ('10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','In corso');
