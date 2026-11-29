@@ -33,11 +33,16 @@ for (const [path, expectedEffect] of [
   assert.match(source, /createLatestRequestGuard/);
   assert.match(source, /const loadGuardRef = useRef\(createLatestRequestGuard\(\)\)/);
   assert.match(source, /const currentCondominiumIdRef = useRef\(condominiumId\)/);
-  assert.match(source, expectedEffect, `${path} must invalidate in-flight loads when condominium context changes`);
-  assert.match(source, /const isCurrent = \(\) =>[\s\S]*request\.isCurrent\(\)[\s\S]*currentCondominiumIdRef\.current === condominiumId/);
-  if (path === "../src/InsurancePoliciesSection.tsx") {
-    assert.match(source, /currentWorkspaceIdRef\.current === workspaceId/, "insurance policy loads must also be scoped to the current workspace");
-    assert.match(source, /\}, \[workspaceId, condominiumId\]\);/, "workspace changes must invalidate insurance policy loads");
+  assert.match(source, expectedEffect, `${path} must invalidate in-flight loads when its context changes`);
+  if (path === "../src/main.tsx") {
+    assert.match(source, /const currentWorkspaceIdRef = useRef\(workspaceId\)/);
+    assert.match(source, /const isCurrentContext = \(\) =>[\s\S]*currentWorkspaceIdRef\.current === workspaceId[\s\S]*currentCondominiumIdRef\.current === condominiumId/);
+    assert.match(source, /const isCurrent = \(\) => request\.isCurrent\(\) && isCurrentContext\(\)/);
+    assert.match(source, /\}, \[workspaceId, condominiumId\]\);/);
+  } else {
+    assert.match(source, /const isCurrent = \(\) =>[\s\S]*request\.isCurrent\(\)[\s\S]*currentCondominiumIdRef\.current === condominiumId/);
+    assert.match(source, /currentWorkspaceIdRef\.current === workspaceId/);
+    assert.match(source, /\}, \[workspaceId, condominiumId\]\);/);
   }
   assert.match(source, /if \(!isCurrent\(\)\) return;/, "stale responses must be discarded before state writes");
 }

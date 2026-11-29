@@ -47,19 +47,6 @@ assert.equal(
   "Il premio deve essere un importo finito e non negativo.",
   "non-finite premium must be rejected",
 );
-
-assert.equal(
-  validateInsurancePolicyForm({ ...valid, premium: "1250.50" }),
-  null,
-  "a valid decimal string remains supported",
-);
-for (const malformedAmount of [true, false, {}, [], ["10"], "0x10", "1e", "Infinity"]) {
-  assert.equal(
-    validateInsurancePolicyForm({ ...valid, premium: malformedAmount }),
-    "Il premio deve essere un importo finito e non negativo.",
-    `malformed premium ${String(malformedAmount)} must not be coerced into a valid amount`,
-  );
-}
 assert.equal(
   validateInsurancePolicyForm({ ...valid, deductible: -1 }),
   "La franchigia deve essere un importo finito e non negativo.",

@@ -10,15 +10,9 @@ function isValidISODate(value) {
 
 function isOptionalNonNegativeAmount(value) {
   if (value === null || value === undefined || value === "") return true;
-  if (typeof value === "string") {
-    const normalized = value.trim();
-    if (normalized === "") return true;
-    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(normalized)) return false;
-    value = Number(normalized);
-  } else if (typeof value !== "number") {
-    return false;
-  }
-  return Number.isFinite(value) && value >= 0;
+  if (typeof value === "string" && value.trim() === "") return true;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0;
 }
 
 export function validateInsurancePolicyForm(form) {

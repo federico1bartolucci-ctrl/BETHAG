@@ -6,8 +6,10 @@ import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { updateInsurancePolicy, deleteInsurancePolicy } from "./lib/insurancePolicyMutations.mjs";
+import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
+import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
-import { applyInsurancePoliciesLoadFailure, selectVisibleInsurancePolicies } from "./lib/insurancePolicyLoadState.mjs";
+import { applyInsurancePoliciesLoadFailure } from "./lib/insurancePolicyLoadState.mjs";
 import { createAuthSessionRevision } from "./lib/auth-session-revision.mjs";
 import { applyCapLookupResponse } from "./lib/capLookup.mjs";
 import { filterCondominiumMembersToWorkspace, loadPaginatedRowsByInFilter, loadPaginatedWorkspaceRows } from "./lib/paginatedWorkspaceRows";
@@ -17282,15 +17284,24 @@ type CondominiumInsurancePolicy = {
   active: boolean;
 };
 
-function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condominiumId: number; isAdministrator: boolean }) {
+function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator }: { workspaceId: string | null; condominiumId: number; isAdministrator: boolean }) {
   const [policies, setPolicies] = useState<CondominiumInsurancePolicy[]>([]);
   const [policiesCondominiumId, setPoliciesCondominiumId] = useState<number | null>(null);
+  const [policiesWorkspaceId, setPoliciesWorkspaceId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadErrorCondominiumId, setLoadErrorCondominiumId] = useState<number | null>(null);
-  const visiblePolicies = selectVisibleInsurancePolicies({ policies, policiesCondominiumId, condominiumId });
-  const visibleLoadError = loadErrorCondominiumId === condominiumId ? loadError : null;
+  const [loadErrorWorkspaceId, setLoadErrorWorkspaceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const [editingWorkspaceId, setEditingWorkspaceId] = useState<string | null>(null);
+  const [editingCondominiumId, setEditingCondominiumId] = useState<number | null>(null);
+  const visiblePolicies = selectVisibleInsurancePoliciesForContext({ policies, policiesWorkspaceId, policiesCondominiumId, workspaceId, condominiumId });
+  const visibleLoadError = loadErrorWorkspaceId === workspaceId && loadErrorCondominiumId === condominiumId ? loadError : null;
+  const isEditingCurrentContext = isInsurancePolicyContextCurrent(
+    { workspaceId: editingWorkspaceId, condominiumId: editingCondominiumId },
+    { workspaceId, condominiumId },
+  );
+  const visibleEditing = isEditingCurrentContext ? editing : null;
   const emptyForm = {
     company_name: "", policy_number: "", policy_type: "Globale fabbricati", coverage: "",
     start_date: "", end_date: "", premium: "0", deductible: "0",
@@ -17299,14 +17310,26 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
   const [form, setForm] = useState(emptyForm);
 
   const loadGuardRef = useRef(createLatestRequestGuard());
+  const currentWorkspaceIdRef = useRef(workspaceId);
   const currentCondominiumIdRef = useRef(condominiumId);
+  currentWorkspaceIdRef.current = workspaceId;
   currentCondominiumIdRef.current = condominiumId;
+  const isCurrentContext = () =>
+    currentWorkspaceIdRef.current === workspaceId &&
+    currentCondominiumIdRef.current === condominiumId;
 
-  const loadPolicies = async (clearForCondominiumChange = false) => {
-    if (currentCondominiumIdRef.current !== condominiumId) return;
+  const loadPolicies = async (clearForContextChange = false) => {
+    if (!isCurrentContext()) return;
     const request = loadGuardRef.current.begin();
-    const isCurrent = () => request.isCurrent() && currentCondominiumIdRef.current === condominiumId;
-    if (clearForCondominiumChange) setPolicies([]);
+    const isCurrent = () => request.isCurrent() && isCurrentContext();
+    if (clearForContextChange) {
+      setPolicies([]);
+      setPoliciesCondominiumId(null);
+      setPoliciesWorkspaceId(null);
+      setLoadError(null);
+      setLoadErrorCondominiumId(null);
+      setLoadErrorWorkspaceId(null);
+    }
     if (isCurrent()) {
       setLoading(true);
       setLoadError(null);
@@ -17314,9 +17337,8 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
     }
     try {
       if (!supabase || !supabaseConfigured) throw new Error("Servizio polizze assicurative non disponibile.");
-      const workspaceId = await getActiveWorkspaceId();
+      if (!workspaceId) throw new Error("Workspace del condominio non disponibile.");
       if (!isCurrent()) return;
-      if (!workspaceId) throw new Error("Workspace attivo non disponibile.");
       const { data: condominium, error: condominiumError } = await supabase
         .from("condominiums")
         .select("id")
@@ -17337,6 +17359,8 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
       if (!Array.isArray(data)) throw new Error("Risposta polizze non valida.");
       setPolicies((data || []) as CondominiumInsurancePolicy[]);
       setPoliciesCondominiumId(condominiumId);
+      setPoliciesWorkspaceId(workspaceId);
+      setLoadErrorWorkspaceId(null);
     } catch (error) {
       const applied = applyInsurancePoliciesLoadFailure({
         error,
@@ -17347,7 +17371,10 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
         setLoadError,
         setLoadErrorCondominiumId,
       });
-      if (applied) console.error("BETHAG insurance load error", error);
+      if (applied) {
+        setLoadErrorWorkspaceId(workspaceId);
+        console.error("BETHAG insurance load error", error);
+      }
     } finally {
       if (isCurrent()) setLoading(false);
     }
@@ -17355,34 +17382,53 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
 
   useEffect(() => {
     setEditing(null);
+    setEditingWorkspaceId(null);
+    setEditingCondominiumId(null);
     setForm(emptyForm);
     void loadPolicies(true);
     return () => loadGuardRef.current.invalidate();
-  }, [condominiumId]);
+  }, [workspaceId, condominiumId]);
 
   const resetForm = () => {
     setEditing(null);
+    setEditingWorkspaceId(null);
+    setEditingCondominiumId(null);
     setForm(emptyForm);
+  };
+
+  const beginNewPolicy = () => {
+    if (!workspaceId || !isCurrentContext()) {
+      alert("Workspace del condominio non disponibile.");
+      return;
+    }
+    resetForm();
+    setEditingWorkspaceId(workspaceId);
+    setEditingCondominiumId(condominiumId);
+    setEditing("new");
   };
 
   const savePolicy = async () => {
     if (!supabase || !supabaseConfigured) return;
-    if (!form.company_name.trim()) {
-      alert("Inserisci la compagnia assicurativa.");
+    if (!workspaceId || !isCurrentContext() || !isEditingCurrentContext) {
+      alert("Il contesto workspace/condominio è cambiato. Riapri la scheda e riprova.");
       return;
     }
-    if (!form.policy_number.trim()) {
-      alert("Inserisci il numero di polizza.");
+    const validationError = validateInsurancePolicyForm(form);
+    if (validationError) {
+      alert(validationError);
       return;
     }
-    const workspaceId = await getActiveWorkspaceId();
-    if (!workspaceId) return;
-    const { data: condominium } = await supabase
+    const { data: condominium, error: condominiumError } = await supabase
       .from("condominiums")
       .select("id")
       .eq("workspace_id", workspaceId)
       .eq("legacy_id", condominiumId)
       .maybeSingle();
+    if (!isCurrentContext()) return;
+    if (condominiumError) {
+      alert(condominiumError.message);
+      return;
+    }
     if (!condominium?.id) {
       alert("Impossibile individuare il condominio.");
       return;
@@ -17428,11 +17474,15 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
         return;
       }
     }
+    if (!isCurrentContext()) return;
     resetForm();
     await loadPolicies();
   };
 
   const editPolicy = (policy: CondominiumInsurancePolicy) => {
+    if (!workspaceId || !isCurrentContext()) return;
+    setEditingWorkspaceId(workspaceId);
+    setEditingCondominiumId(condominiumId);
     setEditing(policy.id);
     setForm({
       company_name: policy.company_name || "",
@@ -17452,15 +17502,15 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
   };
 
   const deletePolicy = async (policy: CondominiumInsurancePolicy) => {
-    if (!supabase || !supabaseConfigured || !window.confirm("Sei sicuro di voler cancellare questa polizza assicurativa?")) return;
-    const workspaceId = await getActiveWorkspaceId();
-    if (!workspaceId) return;
+    if (!supabase || !supabaseConfigured || !workspaceId || !isCurrentContext() ||
+        !window.confirm("Sei sicuro di voler cancellare questa polizza assicurativa?")) return;
     const { data: condominium, error: condominiumError } = await supabase
       .from("condominiums")
       .select("id")
       .eq("workspace_id", workspaceId)
       .eq("legacy_id", condominiumId)
       .maybeSingle();
+    if (!isCurrentContext()) return;
     if (condominiumError || !condominium?.id) {
       alert(condominiumError?.message || "Impossibile individuare il condominio.");
       return;
@@ -17476,6 +17526,7 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
       alert(error instanceof Error ? error.message : "Polizza non eliminata.");
       return;
     }
+    if (!isCurrentContext()) return;
     await loadPolicies();
   };
 
@@ -17487,10 +17538,10 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
           <h2>Polizze assicurative</h2>
           <p className="section-subtitle">Polizze del fabbricato, coperture, premi, franchigie e scadenze. Le scadenze possono essere controllate direttamente dalla scheda del condominio.</p>
         </div>
-        {isAdministrator && <button className="primary-button" type="button" onClick={() => { resetForm(); setEditing("new"); }}>+ Nuova polizza</button>}
+        {isAdministrator && <button className="primary-button" type="button" onClick={beginNewPolicy}>+ Nuova polizza</button>}
       </div>
 
-      {isAdministrator && editing && (
+      {isAdministrator && visibleEditing && (
         <div className="form-card" style={{ marginBottom: 16 }}>
           <div className="form-grid">
             <label>Compagnia assicurativa<input value={form.company_name} onChange={e => setForm({...form, company_name: normalizeSentence(e.target.value)})} /></label>
@@ -17508,7 +17559,7 @@ function InsurancePoliciesSection({ condominiumId, isAdministrator }: { condomin
           </div>
           <div className="form-actions">
             <button className="secondary-button" type="button" onClick={resetForm}>Annulla</button>
-            <button className="primary-button" type="button" onClick={() => void savePolicy()}>{editing === "new" ? "Salva polizza" : "Salva modifiche"}</button>
+            <button className="primary-button" type="button" onClick={() => void savePolicy()}>{visibleEditing === "new" ? "Salva polizza" : "Salva modifiche"}</button>
           </div>
         </div>
       )}
