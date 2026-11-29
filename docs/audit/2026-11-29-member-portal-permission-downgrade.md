@@ -65,6 +65,8 @@ The next exact-head Build on `c139e41d71b18fd490431f2a95e09c44555f62ce` reached 
 
 The Build on superseded head `1784dc74adada71baac21cc6e29c0ecfb44bcd09` then failed because PGlite's query result did not expose the `rowCount` property used by one RLS-denial assertion. The persisted-permissions assertion already proves the direct update was denied, so the non-portable row-count assertion was removed. The separate PostgreSQL bootstrap was still in progress at diagnosis; no final result is transferred to the current head.
 
+The Build on superseded head `aedd0da2519c109fd0445037d845c0f2ba633d54` reached the new RLS preconditions. The authorization helper returned true, but the test asserted a row from `UPDATE ... RETURNING` without defining a SELECT policy on the member fixture; the returned row count was therefore not a valid commit assertion. The test now performs the authorized UPDATE without RETURNING and reads the persisted member row as the fixture owner before checking Portal grants. The current exact-head run must establish whether the trigger itself updates the Portal row.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
