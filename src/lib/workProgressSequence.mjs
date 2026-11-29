@@ -54,19 +54,41 @@ export function validateWorkProgressSequence({
     throw new Error("Impossibile verificare la sequenza dei SAL: elenco non valido.");
   }
 
-  const requestedPercentage = Number(percentage) || 0;
-  const normalizedPercentage = Math.max(0, Math.min(100, requestedPercentage));
+  if (
+    (typeof percentage !== "number" && typeof percentage !== "string") ||
+    (typeof percentage === "string" && percentage.trim() === "")
+  ) {
+    throw new Error("La percentuale del SAL deve essere un numero compreso tra 0 e 100.");
+  }
+  const requestedPercentage = Number(percentage);
+  if (
+    !Number.isFinite(requestedPercentage) ||
+    requestedPercentage < 0 ||
+    requestedPercentage > 100
+  ) {
+    throw new Error("La percentuale del SAL deve essere un numero compreso tra 0 e 100.");
+  }
+  const normalizedPercentage = requestedPercentage;
   const neighbours = rows
     .filter((row) => Number(row?.progress_no) !== normalizedProgressNo)
-    .map((row) => ({
-      progressNo: Number(row?.progress_no),
-      progressDate: normalizeDate(row?.progress_date, "La data di un SAL esistente non è valida."),
-      percentage: Number(row?.percentage),
-    }))
+    .map((row) => {
+      const storedPercentage = row?.percentage;
+      if (
+        (typeof storedPercentage !== "number" && typeof storedPercentage !== "string") ||
+        (typeof storedPercentage === "string" && storedPercentage.trim() === "")
+      ) {
+        throw new Error("La percentuale di un SAL esistente non è valida.");
+      }
+      return {
+        progressNo: Number(row?.progress_no),
+        progressDate: normalizeDate(row?.progress_date, "La data di un SAL esistente non è valida."),
+        percentage: Number(storedPercentage),
+      };
+    })
     .filter((row) => Number.isInteger(row.progressNo) && row.progressNo > 0)
     .map((row) => {
-      if (!Number.isFinite(row.percentage)) {
-        throw new Error("La percentuale di un SAL esistente non è valida.");
+      if (!Number.isFinite(row.percentage) || row.percentage < 0 || row.percentage > 100) {
+        throw new Error("La percentuale di un SAL esistente deve essere compresa tra 0 e 100.");
       }
       return row;
     })
