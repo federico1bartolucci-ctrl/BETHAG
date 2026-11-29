@@ -82,6 +82,8 @@ The script refuses any database URL other than the dedicated local PostgreSQL 17
 
 The Build on superseded head `e9b3deeaf3fe72de56cf88c181b59d8dc015c22d` still found that the PGlite member UPDATE affected no row. The fixture had an UPDATE policy but no SELECT policy; PostgreSQL applies row visibility when an UPDATE identifies rows. Added explicit SELECT policies to the fixture while retaining a Portal UPDATE policy that denies the collaborator's direct write. The production RLS policies are unchanged. The exact-head rerun must now exercise the trigger after a visible, authorized member update.
 
+The PostgreSQL 17 run on superseded head `c123d5f3bbaad3a0e59bd1d7f... ` reached the new integration fixture and **PASSed the critical authenticated-RLS downgrade**: the collaborator's direct Portal UPDATE was blocked, then the member qualification UPDATE committed and the SECURITY DEFINER trigger removed the owner-only grants. The run then failed in the promotion assertion because it compared JSONB arrays in order; `jsonb_agg(DISTINCT)` does not guarantee order. The assertion now compares containment plus array length. The service-role and explicit authorization-rollback checks remain pending on the next exact head.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
