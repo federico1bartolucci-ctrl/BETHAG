@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
 import { restrictPortalPermissionsForMemberQualification } from "../src/lib/memberPortalPermissionPolicy.mjs";
 
 const ownerPermissions = [
@@ -100,5 +101,140 @@ assert.equal(
   1,
   "Portal permission downgrade regression must be registered exactly once in npm test",
 );
+
+
+const migrationPath = new URL(
+  "../supabase/rebuild/proposed-forward-migrations/20261129195200_restrict_portal_permissions_on_member_qualification.sql",
+  import.meta.url,
+);
+const migration = await readFile(migrationPath, "utf8");
+assert.ok(migrationPath.pathname.includes("/proposed-forward-migrations/"));
+assert.ok(!migrationPath.pathname.includes("/supabase/migrations/"));
+
+const workspace = "10000000-0000-4000-8000-000000000001";
+const otherWorkspace = "10000000-0000-4000-8000-000000000002";
+const condominium = "20000000-0000-4000-8000-000000000001";
+const otherCondominium = "20000000-0000-4000-8000-000000000002";
+const memberOwner = "30000000-0000-4000-8000-000000000001";
+const memberUnknown = "30000000-0000-4000-8000-000000000002";
+const memberMalformed = "30000000-0000-4000-8000-000000000003";
+const memberWithoutPortal = "30000000-0000-4000-8000-000000000004";
+const portalOwner = "40000000-0000-4000-8000-000000000001";
+const portalOtherWorkspace = "40000000-0000-4000-8000-000000000002";
+const portalOtherMember = "40000000-0000-4000-8000-000000000003";
+const portalMalformed = "40000000-0000-4000-8000-000000000004";
+const db = new PGlite();
+
+try {
+  await db.exec([
+    "DO $roles$",
+    "BEGIN",
+    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;",
+    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;",
+    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;",
+    "END",
+    "$roles$;",
+    "CREATE TABLE public.condominiums (id uuid PRIMARY KEY, workspace_id uuid NOT NULL);",
+    "CREATE TABLE public.condominium_members (id uuid PRIMARY KEY, condominium_id uuid NOT NULL REFERENCES public.condominiums(id), legacy_id bigint, active boolean NOT NULL DEFAULT true, data jsonb NOT NULL DEFAULT '{}'::jsonb);",
+    "CREATE TABLE public.portal_access (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, legacy_id bigint, permissions jsonb);",
+    "INSERT INTO public.condominiums(id, workspace_id) VALUES ('" + condominium + "','" + workspace + "'),('" + otherCondominium + "','" + otherWorkspace + "');",
+    "INSERT INTO public.condominium_members(id, condominium_id, legacy_id, data) VALUES ('" + memberOwner + "','" + condominium + "',17,'{\"role\":\"Proprietario\"}'),('" + memberUnknown + "','" + condominium + "',18,'{\"role\":\"Proprietario\"}'),('" + memberMalformed + "','" + condominium + "',19,'{\"role\":\"Proprietario\"}'),('" + memberWithoutPortal + "','" + condominium + "',20,'{\"role\":\"Proprietario\"}');",
+    "INSERT INTO public.portal_access(id, workspace_id, condominium_id, legacy_id, permissions) VALUES ('" + portalOwner + "','" + workspace + "','" + condominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherWorkspace + "','" + otherWorkspace + "','" + otherCondominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherMember + "','" + workspace + "','" + condominium + "',18,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalMalformed + "','" + workspace + "','" + condominium + "',19,'{\"documenti\":true}'::jsonb);",
+    "GRANT USAGE ON SCHEMA public TO authenticated;",
+    "GRANT SELECT ON public.condominiums TO authenticated;",
+    "GRANT SELECT, UPDATE ON public.condominium_members TO authenticated;",
+    "GRANT SELECT, UPDATE ON public.portal_access TO authenticated;",
+    "ALTER TABLE public.condominiums ENABLE ROW LEVEL SECURITY;",
+    "ALTER TABLE public.condominium_members ENABLE ROW LEVEL SECURITY;",
+    "ALTER TABLE public.portal_access ENABLE ROW LEVEL SECURITY;",
+    "CREATE POLICY condominium_read ON public.condominiums FOR SELECT TO authenticated USING (true);",
+    "CREATE POLICY member_update ON public.condominium_members FOR UPDATE TO authenticated USING (true) WITH CHECK (true);",
+    "CREATE POLICY portal_workspace_update ON public.portal_access FOR UPDATE TO authenticated USING (workspace_id = current_setting('request.jwt.claim.workspace_id', true)::uuid) WITH CHECK (workspace_id = current_setting('request.jwt.claim.workspace_id', true)::uuid);",
+  ].join("\n"));
+  await db.exec(migration);
+
+  const security = await db.query(
+    "SELECT prosecdef FROM pg_proc WHERE oid='public.restrict_portal_permissions_on_member_qualification()'::regprocedure",
+  );
+  assert.equal(security.rows[0].prosecdef, false, "the trigger function must remain SECURITY INVOKER");
+  const privileges = await db.query(
+    "SELECT has_function_privilege('anon', 'public.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS anon_execute, has_function_privilege('authenticated', 'public.restrict_portal_permissions_on_member_qualification()', 'EXECUTE') AS authenticated_execute",
+  );
+  assert.equal(privileges.rows[0].anon_execute, false);
+  assert.equal(privileges.rows[0].authenticated_execute, true);
+
+  async function asAuthenticated(sql, params = []) {
+    await db.exec("SET ROLE authenticated");
+    try {
+      await db.query("SELECT set_config('request.jwt.claim.workspace_id', $1, false)", [workspace]);
+      return await db.query(sql, params);
+    } finally {
+      await db.exec("RESET ROLE");
+    }
+  }
+
+  async function portalPermissions(id) {
+    const result = await db.query("SELECT permissions FROM public.portal_access WHERE id=$1", [id]);
+    return result.rows[0]?.permissions;
+  }
+
+  await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+    [JSON.stringify({ role: "Inquilino" }), memberOwner],
+  );
+  assert.deepEqual(
+    [...(await portalPermissions(portalOwner))].sort(),
+    [...tenantPermissions].sort(),
+    "owner-to-tenant downgrade must revoke documents, minutes, assemblies and extraordinary-payment grants in the same member transaction",
+  );
+  assert.deepEqual(
+    [...(await portalPermissions(portalOtherWorkspace))].sort(),
+    [...ownerPermissions].sort(),
+    "same legacy ID in another workspace must remain untouched",
+  );
+  assert.deepEqual(
+    [...(await portalPermissions(portalOtherMember))].sort(),
+    [...ownerPermissions].sort(),
+    "another member in the same condominium must remain untouched",
+  );
+
+  // A tenant-to-owner promotion does not automatically restore owner-only grants.
+  await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+    [JSON.stringify({ role: "Proprietario" }), memberOwner],
+  );
+  assert.deepEqual(
+    [...(await portalPermissions(portalOwner))].sort(),
+    [...tenantPermissions].sort(),
+  );
+
+  // Unknown qualification and malformed stored grants both fail closed.
+  await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+    [JSON.stringify({ role: "Consigliere" }), memberUnknown],
+  );
+  assert.deepEqual(await portalPermissions(portalOtherMember), []);
+
+  await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+    [JSON.stringify({ role: "Inquilino" }), memberMalformed],
+  );
+  assert.deepEqual(await portalPermissions(portalMalformed), []);
+
+  // A member without an existing Portal row can be updated without creating one.
+  await asAuthenticated(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+    [JSON.stringify({ role: "Inquilino" }), memberWithoutPortal],
+  );
+  const missingPortal = await db.query(
+    "SELECT count(*)::int AS count FROM public.portal_access WHERE workspace_id=$1 AND condominium_id=$2 AND legacy_id=20",
+    [workspace, condominium],
+  );
+  assert.equal(missingPortal.rows[0].count, 0);
+
+  console.log("PASS PostgreSQL trigger regression: tenant downgrade atomically restricts Portal grants under authenticated RLS; workspace/member scope, malformed data, unknown qualification and no-row cases are safe.");
+} finally {
+  await db.close();
+}
 
 console.log("PASS member Portal permission downgrade regression: tenant grants are restricted in backend and local state; promotions do not auto-grant permissions.");
