@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
+import { replaceWorkDocumentLinksAtomically } from "../src/lib/workDocumentLinks.mjs";
 
 const migrationPath = new URL(
   "../supabase/rebuild/proposed-forward-migrations/20261129190000_replace_work_document_links_atomically.sql",
@@ -113,6 +114,11 @@ try {
   assert.equal(Number(first.rows[0].linked_count), 2);
   assert.equal(first.rows[0].changed, true);
   assert.deepEqual(await linkedIds(), [102, 103]);
+  const preserved = await db.query(
+    "SELECT title, notes FROM public.condominium_work_documents WHERE work_id=$1 AND document_id=102",
+    [work],
+  );
+  assert.deepEqual(preserved.rows[0], { title: "Documento 102", notes: "keep-note" }, "unchanged link metadata must not be deleted and recreated");
 
   // A retry after a lost response is idempotent even with the old snapshot.
   const retry = await asAuthenticated(callSql({ expected: [101, 102], desired: [102, 103] }));
@@ -182,6 +188,9 @@ try {
   assert.ok(migration.includes("SECURITY INVOKER"));
   assert.ok(helper.includes("replaceWorkDocumentLinksAtomically"));
   assert.ok(source.includes("replaceWorkDocumentLinksAtomically"));
+  assert.ok(source.includes('supabase.rpc("replace_condominium_work_documents"'));
+  assert.ok(source.includes("expectedDocumentIds:documentLinkSnapshot"));
+  assert.match(source, /mapWorkDocumentLinkIds\(data\)/);
   assert.ok(source.includes("documentLinkSnapshot"));
   assert.ok(source.includes("setDocumentLinkSnapshot(ids)"));
   assert.ok(!source.includes("reconcileWorkDocumentLinks({"));
