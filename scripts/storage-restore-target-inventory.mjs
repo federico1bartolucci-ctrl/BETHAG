@@ -229,15 +229,25 @@ export async function restoreMissingObjects({
       typeof PutObjectCommand !== "function" ||
       typeof GetObjectCommand !== "function" ||
       typeof readBodyBytes !== "function" ||
-      !Array.isArray(verifiedObjects) ||
+      !verifiedObjects ||
+      (typeof verifiedObjects[Symbol.asyncIterator] !== "function" &&
+        typeof verifiedObjects[Symbol.iterator] !== "function") ||
       !(existingKeys instanceof Set)) {
     throw new TypeError("Restore resume requires a client, commands, verified objects and existing-key set");
   }
 
   let written = 0;
   let resumed = 0;
-  for (const { item, bytes } of verifiedObjects) {
+  for await (const entry of verifiedObjects) {
+    const item = entry?.item;
+    const bytes = entry?.bytes;
+    const body = entry?.body;
+    if (!item || (bytes === undefined &&
+        (!body || (typeof body.pipe !== "function" && typeof body[Symbol.asyncIterator] !== "function")))) {
+      throw new TypeError("Restore source iterator yielded an invalid verified object");
+    }
     if (existingKeys.has(item.key)) {
+      body?.destroy?.();
       resumed += 1;
       continue;
     }
@@ -245,7 +255,7 @@ export async function restoreMissingObjects({
     await client.send(new PutObjectCommand({
       Bucket: bucket,
       Key: item.key,
-      Body: bytes,
+      Body: body ?? bytes,
       ContentLength: item.size,
       ContentType: item.content_type || "application/octet-stream",
       ...(item.cache_control ? { CacheControl: item.cache_control } : {}),
