@@ -1,6 +1,7 @@
 import { withSupabase } from "npm:@supabase/server@^1";
 import { createDeleteAccountFailureResponse } from "../_shared/delete-account-error-response.js";
 import { hasLastActiveWorkspaceAdmin } from "../_shared/last-admin-precheck.js";
+import { parseDeleteAccountRequestBody } from "../_shared/delete-account-request-body.js";
 
 export default {
   fetch: withSupabase({ auth: "user" }, async (req, ctx) => {
@@ -14,12 +15,11 @@ export default {
       return Response.json({ error: "Sessione non autenticata." }, { status: 401 });
     }
 
-    let body: { confirmation?: string; securityCode?: string } = {};
-    try {
-      body = await req.json();
-    } catch {
+    const parsedBody = await parseDeleteAccountRequestBody(req);
+    if (parsedBody.ok === false) {
       return Response.json({ error: "Richiesta non valida." }, { status: 400 });
     }
+    const body = parsedBody.body;
 
     if (body.confirmation !== "ELIMINA") {
       return Response.json({ error: "Conferma di eliminazione non valida." }, { status: 400 });
