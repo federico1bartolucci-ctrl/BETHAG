@@ -74,7 +74,7 @@ assert.ok(
 );
 const resolvePosition = saveSource.indexOf("resolveUniquePortalAccessId(portalTargetResult?.data");
 const policyPosition = saveSource.indexOf(
-  "restrictPortalPermissionsForMemberQualification(portalTargetResult.data[0]?.permissions,",
+  "const nextPortalPermissions = restrictPortalPermissionsForMemberQualification(",
 );
 const updatePosition = saveSource.indexOf('supabase.from("portal_access").update({');
 const permissionsPosition = saveSource.indexOf("permissions: nextPortalPermissions", updatePosition);
