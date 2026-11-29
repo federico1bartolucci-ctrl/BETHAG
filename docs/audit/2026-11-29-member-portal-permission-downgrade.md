@@ -39,6 +39,22 @@ The new runtime regression executes that previous payload against a fixture and 
 
 The policy is monotonic: this change can revoke disallowed permissions but never silently grant a new permission.
 
+
+## Follow-up diagnosis: canonical Portal trigger interaction
+
+The first PostgreSQL 17 run on exact head eca36afd0c221ca41640b7fa4bdf7eb58b7507a9 passed the authenticated owner-to-tenant downgrade, then failed the tenant-to-owner promotion assertion. This was a real integration gap, not an array-order assertion.
+
+The canonical trigger chain explains the result:
+
+1. trg_sync_portal_after_member_change runs after a member data update and copies NEW.data into portal_access.data.
+2. That Portal UPDATE fires trg_portal_member_permissions before the row is written.
+3. Its canonical private.apply_portal_member_permissions() function unconditionally replaced an owner's permissions with the full owner default list on every qualifying Portal UPDATE.
+4. The proposed downgrade trigger runs before the member-sync trigger alphabetically, so its earlier no-op on owner promotion did not prevent the later Portal trigger from re-granting owner-only permissions.
+
+The proposed migration now replaces private.apply_portal_member_permissions() while preserving its SECURITY DEFINER trigger role and existing INSERT defaults. On UPDATE it intersects the previously persisted grants with the requested grants and the current qualification allow-list. A tenant-to-owner promotion therefore preserves the tenant's existing restricted set; it does not silently expand it. Unknown qualifications and malformed permission arrays fail closed. Explicit permission-only administration remains separate because the canonical trigger is not fired by an UPDATE that changes only permissions.
+
+The PGlite regression now installs the canonical member-to-Portal AFTER trigger and Portal BEFORE trigger before applying the proposed migration. It verifies the complete trigger chain, not only the new downgrade trigger. The PostgreSQL 17 shell regression already exercises the same canonical trigger chain and retains the promotion assertion.
+
 ## Runtime regression
 
 Added `scripts/test-member-portal-permission-downgrade.mjs` and registered it exactly once in `npm test`.
@@ -95,3 +111,9 @@ No QA or Production access/writes. No canonical migration changes. No main chang
 Migration: `supabase/rebuild/proposed-forward-migrations/20261129195200_restrict_portal_permissions_on_member_qualification.sql`. It is not in `supabase/migrations/` and does not change the canonical chain.
 
 The new exact-head CI is required before this finding can be closed. Authenticated Final QA APP-01..APP-15 remains a separate release gate.
+
+
+## Exact-head correction attempt
+
+- Superseded head eca36afd0c221ca41640b7fa4bdf7eb58b7507a9, Build run #46299812101: Build job PASS; PostgreSQL bootstrap FAIL at the tenant-to-owner promotion assertion. The log showed the tenant allow-list was expanded by the canonical Portal permission trigger after the new downgrade trigger ran.
+- The correction replaces the canonical private.apply_portal_member_permissions() update behavior with a monotonic intersection and extends the PGlite fixture to include the existing trg_sync_portal_after_member_change -> trg_portal_member_permissions chain. The next exact-head Build and PostgreSQL 17 run must certify this correction; no result is transferred from the superseded head.

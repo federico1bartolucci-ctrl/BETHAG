@@ -1,3 +1,112 @@
+-- The canonical member-sync trigger updates portal_access.data after the
+-- qualification trigger runs. Its BEFORE trigger historically reset every owner
+-- row to the full default list, silently re-granting owner-only permissions on
+-- tenant-to-owner promotion. Make that synchronization monotonic: INSERT keeps
+-- established role defaults; UPDATE can only retain/revoke permissions already
+-- present in both OLD and NEW, intersected with the role allow-list.
+CREATE OR REPLACE FUNCTION private.apply_portal_member_permissions()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+  member_role text;
+  v_allowed_permissions text[];
+  v_next_permissions jsonb;
+BEGIN
+  SELECT coalesce(cm.data->>'role', cm.role)
+    INTO member_role
+  FROM public.condominium_members cm
+  WHERE cm.id = NEW.member_id
+    AND cm.active = true;
+
+  IF NOT FOUND THEN
+    SELECT coalesce(cm.data->>'role', cm.role)
+      INTO member_role
+    FROM public.condominium_members cm
+    WHERE cm.condominium_id = NEW.condominium_id
+      AND (
+        (NEW.user_id IS NOT NULL AND cm.user_id = NEW.user_id)
+        OR pg_catalog.lower(pg_catalog.btrim(cm.email)) = pg_catalog.lower(pg_catalog.btrim(NEW.email))
+      )
+      AND cm.active = true
+    ORDER BY
+      CASE WHEN NEW.user_id IS NOT NULL AND cm.user_id = NEW.user_id THEN 0 ELSE 1 END,
+      cm.created_at
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+      -- Preserve compatibility for legacy, currently unlinked Portal rows.
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  IF member_role IS NULL THEN
+    NEW.permissions := '[]'::jsonb;
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF member_role = 'Inquilino' THEN
+      NEW.permissions := '["pagamenti_ordinari","comunicazioni","regolamento"]'::jsonb;
+    ELSIF member_role = 'Proprietario' THEN
+      NEW.permissions := '["documenti","verbali","regolamento","pagamenti_ordinari","pagamenti_straordinari","assemblee","comunicazioni"]'::jsonb;
+    ELSE
+      NEW.permissions := '[]'::jsonb;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF member_role = 'Inquilino' THEN
+    v_allowed_permissions := ARRAY['pagamenti_ordinari','comunicazioni','regolamento'];
+  ELSIF member_role = 'Proprietario' THEN
+    v_allowed_permissions := ARRAY[
+      'documenti','verbali','regolamento','pagamenti_ordinari',
+      'pagamenti_straordinari','assemblee','comunicazioni'
+    ];
+  ELSE
+    NEW.permissions := '[]'::jsonb;
+    RETURN NEW;
+  END IF;
+
+  WITH old_grants AS (
+    SELECT DISTINCT
+      CASE WHEN item.permission = 'pagamenti' THEN 'pagamenti_ordinari' ELSE item.permission END AS permission
+    FROM pg_catalog.jsonb_array_elements_text(
+      CASE
+        WHEN pg_catalog.jsonb_typeof(OLD.permissions) = 'array' THEN OLD.permissions
+        ELSE '[]'::jsonb
+      END
+    ) AS item(permission)
+  ),
+  requested_grants AS (
+    SELECT DISTINCT
+      CASE WHEN item.permission = 'pagamenti' THEN 'pagamenti_ordinari' ELSE item.permission END AS permission
+    FROM pg_catalog.jsonb_array_elements_text(
+      CASE
+        WHEN pg_catalog.jsonb_typeof(NEW.permissions) = 'array' THEN NEW.permissions
+        ELSE '[]'::jsonb
+      END
+    ) AS item(permission)
+  )
+  SELECT coalesce(
+    pg_catalog.jsonb_agg(old_grants.permission ORDER BY old_grants.permission),
+    '[]'::jsonb
+  )
+    INTO v_next_permissions
+  FROM old_grants
+  JOIN requested_grants USING (permission)
+  WHERE old_grants.permission = ANY(v_allowed_permissions);
+
+  NEW.permissions := v_next_permissions;
+  RETURN NEW;
+END;
+$function$;
+
+COMMENT ON FUNCTION private.apply_portal_member_permissions() IS
+  'On Portal insert, assign the established role defaults. On Portal updates caused by member synchronization, preserve only the intersection of previously persisted and requested grants under the current member-role allow-list; owner promotion never silently expands permissions. Explicit permission-only administration remains separate.';
+
 -- Restrict existing resident Portal grants when the condominium qualification is downgraded.
 -- Keep this forward proposal outside the frozen canonical migration chain.
 CREATE OR REPLACE FUNCTION private.restrict_portal_permissions_on_member_qualification()

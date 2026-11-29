@@ -142,8 +142,8 @@ try {
     "CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $function$ SELECT jsonb_build_object('role', NULLIF(current_setting('request.jwt.claim.role', true), '')) $function$;",
     "CREATE FUNCTION private.can_manage_workspace_module(target_workspace uuid, required_permission text) RETURNS boolean LANGUAGE sql STABLE AS $function$ SELECT auth.uid() IS NOT NULL AND target_workspace = NULLIF(current_setting('request.jwt.claim.workspace_id', true), '')::uuid AND required_permission = 'condomini' $function$;",
     "CREATE TABLE public.condominiums (id uuid PRIMARY KEY, workspace_id uuid NOT NULL);",
-    "CREATE TABLE public.condominium_members (id uuid PRIMARY KEY, condominium_id uuid NOT NULL REFERENCES public.condominiums(id), legacy_id bigint, active boolean NOT NULL DEFAULT true, data jsonb NOT NULL DEFAULT '{}'::jsonb);",
-    "CREATE TABLE public.portal_access (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, legacy_id bigint, permissions jsonb);",
+    "CREATE TABLE public.condominium_members (id uuid PRIMARY KEY, condominium_id uuid NOT NULL REFERENCES public.condominiums(id), legacy_id bigint, active boolean NOT NULL DEFAULT true, role text, user_id uuid, name text, email text, unit_id uuid, created_at timestamptz NOT NULL DEFAULT now(), data jsonb NOT NULL DEFAULT '{}'::jsonb);",
+    "CREATE TABLE public.portal_access (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, legacy_id bigint, member_id uuid, user_id uuid, name text, email text, apartment text, active boolean NOT NULL DEFAULT true, data jsonb NOT NULL DEFAULT '{}'::jsonb, permissions jsonb);",
     "INSERT INTO public.condominiums(id, workspace_id) VALUES ('" + condominium + "','" + workspace + "'),('" + otherCondominium + "','" + otherWorkspace + "');",
     "INSERT INTO public.condominium_members(id, condominium_id, legacy_id, data) VALUES ('" + memberOwner + "','" + condominium + "',17,'{\"role\":\"Proprietario\"}'),('" + memberUnknown + "','" + condominium + "',18,'{\"role\":\"Proprietario\"}'),('" + memberMalformed + "','" + condominium + "',19,'{\"role\":\"Proprietario\"}'),('" + memberWithoutPortal + "','" + condominium + "',20,'{\"role\":\"Proprietario\"}'),('" + memberServiceRole + "','" + condominium + "',21,'{\"role\":\"Proprietario\"}');",
     "INSERT INTO public.portal_access(id, workspace_id, condominium_id, legacy_id, permissions) VALUES ('" + portalOwner + "','" + workspace + "','" + condominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherWorkspace + "','" + otherWorkspace + "','" + otherCondominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherMember + "','" + workspace + "','" + condominium + "',18,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalMalformed + "','" + workspace + "','" + condominium + "',19,'{\"documenti\":true}'::jsonb),('" + portalServiceRole + "','" + workspace + "','" + condominium + "',21,'" + JSON.stringify(ownerPermissions) + "'::jsonb);",
@@ -163,7 +163,79 @@ try {
     "CREATE POLICY portal_read ON public.portal_access FOR SELECT TO authenticated USING (true);",
     "CREATE POLICY portal_portale_update ON public.portal_access FOR UPDATE TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'portale')) WITH CHECK (private.can_manage_workspace_module(workspace_id, 'portale'));",
   ].join("\n"));
+  // Model the canonical trigger chain from the baseline before applying the proposal.
+  // Member updates sync portal_access.data; that fires the Portal BEFORE trigger.
+  await db.exec(`
+    CREATE FUNCTION private.apply_portal_member_permissions()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path TO 'public', 'pg_catalog'
+    AS $function$
+    DECLARE member_role text;
+    BEGIN
+      SELECT coalesce(cm.data->>'role', cm.role)
+        INTO member_role
+      FROM public.condominium_members cm
+      WHERE cm.id = NEW.member_id AND cm.active = true;
+      IF member_role IS NULL THEN
+        SELECT coalesce(cm.data->>'role', cm.role)
+          INTO member_role
+        FROM public.condominium_members cm
+        WHERE cm.condominium_id = NEW.condominium_id
+          AND ((NEW.user_id IS NOT NULL AND cm.user_id = NEW.user_id)
+            OR lower(trim(cm.email)) = lower(trim(NEW.email)))
+          AND cm.active = true
+        ORDER BY CASE WHEN NEW.user_id IS NOT NULL AND cm.user_id = NEW.user_id THEN 0 ELSE 1 END, cm.created_at
+        LIMIT 1;
+      END IF;
+      IF member_role = 'Inquilino' THEN
+        NEW.permissions := '["pagamenti_ordinari","comunicazioni","regolamento"]'::jsonb;
+      ELSIF member_role = 'Proprietario' THEN
+        NEW.permissions := '["documenti","verbali","regolamento","pagamenti_ordinari","pagamenti_straordinari","assemblee","comunicazioni"]'::jsonb;
+      END IF;
+      RETURN NEW;
+    END;
+    $function$;
+
+    CREATE TRIGGER trg_portal_member_permissions
+    BEFORE INSERT OR UPDATE OF email, user_id, member_id, condominium_id, data
+    ON public.portal_access
+    FOR EACH ROW EXECUTE FUNCTION private.apply_portal_member_permissions();
+
+    CREATE FUNCTION private.sync_portal_after_member_change()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path TO ''
+    AS $function$
+    BEGIN
+      UPDATE public.portal_access p
+      SET user_id = NEW.user_id,
+          name = NEW.name,
+          email = coalesce(NEW.email, p.email),
+          apartment = coalesce(NEW.data->>'apartment', p.apartment),
+          data = coalesce(NEW.data, '{}'::jsonb)
+      WHERE p.member_id = NEW.id
+        AND p.active = true;
+      RETURN NEW;
+    END;
+    $function$;
+
+    CREATE TRIGGER trg_sync_portal_after_member_change
+    AFTER UPDATE OF active, user_id, name, email, data, unit_id, condominium_id
+    ON public.condominium_members
+    FOR EACH ROW EXECUTE FUNCTION private.sync_portal_after_member_change();
+  `);
+
   await db.exec(migration);
+  await db.exec(`
+    UPDATE public.portal_access SET member_id='${memberOwner}'::uuid, data='{"role":"Proprietario"}'::jsonb WHERE id='${portalOwner}'::uuid;
+    UPDATE public.portal_access SET member_id='${memberUnknown}'::uuid, data='{"role":"Proprietario"}'::jsonb WHERE id='${portalOtherMember}'::uuid;
+    UPDATE public.portal_access SET member_id='${memberMalformed}'::uuid, data='{"role":"Proprietario"}'::jsonb WHERE id='${portalMalformed}'::uuid;
+    UPDATE public.portal_access SET member_id='${memberServiceRole}'::uuid, data='{"role":"Proprietario"}'::jsonb WHERE id='${portalServiceRole}'::uuid;
+    UPDATE public.portal_access SET permissions='{"documenti":true}'::jsonb WHERE id='${portalMalformed}'::uuid;
+  `);
 
   const security = await db.query(
     "SELECT prosecdef FROM pg_proc WHERE oid='private.restrict_portal_permissions_on_member_qualification()'::regprocedure",
@@ -206,6 +278,14 @@ try {
     "SELECT count(*)::int AS count FROM pg_trigger WHERE tgname='restrict_portal_permissions_on_member_qualification' AND NOT tgisinternal",
   );
   assert.equal(triggerCount.rows[0].count, 1, "the proposed qualification trigger must be installed");
+  const existingPortalTrigger = await db.query(
+    "SELECT count(*)::int AS count FROM pg_trigger WHERE tgname='trg_portal_member_permissions' AND NOT tgisinternal",
+  );
+  assert.equal(existingPortalTrigger.rows[0].count, 1, "the canonical Portal permission trigger must remain installed");
+  const existingMemberSyncTrigger = await db.query(
+    "SELECT count(*)::int AS count FROM pg_trigger WHERE tgname='trg_sync_portal_after_member_change' AND NOT tgisinternal",
+  );
+  assert.equal(existingMemberSyncTrigger.rows[0].count, 1, "the canonical member-to-Portal data sync trigger must remain installed");
 
   const callerAuthorization = await asAuthenticated(
     "SELECT auth.uid()::text AS uid, private.can_manage_workspace_module($1::uuid, 'condomini') AS can_manage",
