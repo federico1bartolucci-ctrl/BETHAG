@@ -8,6 +8,7 @@ import {
   readStagedRestoreObjects,
   stageVerifiedRestoreObjects,
 } from "./storage-restore-staging.mjs";
+import { readBodyDigest } from "./storage-restore-target-inventory.mjs";
 import { restoreMissingObjects } from "./storage-restore-target-inventory.mjs";
 
 class SourceGetObjectCommand {
@@ -79,7 +80,7 @@ try {
           const key = command.input.Key;
           targetEvents.push("verify:" + key);
           const bytes = targetObjects.get(key);
-          return { ContentType: "application/octet-stream", Body: { async transformToByteArray() { return Buffer.from(bytes); } } };
+          return { ContentType: "application/octet-stream", Body: Readable.from([Buffer.from(bytes)]) };
         }
         throw new Error("Unexpected target command");
       },
@@ -92,7 +93,7 @@ try {
       existingKeys: new Set(),
       PutObjectCommand: TargetPutObjectCommand,
       GetObjectCommand: TargetGetObjectCommand,
-      readBodyBytes: async (body) => Buffer.from(await body.transformToByteArray()),
+      readBodyDigest,
     });
     assert.deepEqual(restored, { written: 3, resumed: 0 });
     assert.deepEqual(targetEvents, payloads.flatMap(([key]) => ["put:" + key, "verify:" + key]),

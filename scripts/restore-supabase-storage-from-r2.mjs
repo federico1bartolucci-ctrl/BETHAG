@@ -6,6 +6,7 @@ import {
   inspectExistingRestoreTarget,
   restoreMissingObjects,
   assertRestoreTargetComplete,
+  readBodyDigest,
 } from "./storage-restore-target-inventory.mjs";
 import { readStagedRestoreObjects, stageVerifiedRestoreObjects } from "./storage-restore-staging.mjs";
 
@@ -161,7 +162,7 @@ async function main() {
           ListObjectsV2Command,
           GetObjectCommand,
           manifestObjects: manifest.objects,
-          readBodyBytes: bodyBytes,
+          readBodyDigest,
         });
         const targetWasEmpty = existingKeys.size === 0;
 
@@ -173,7 +174,7 @@ async function main() {
           existingKeys,
           PutObjectCommand,
           GetObjectCommand,
-          readBodyBytes: bodyBytes,
+          readBodyDigest,
         });
 
         stage = "Supabase restore completion inventory verification";
@@ -182,7 +183,7 @@ async function main() {
           bucket: targetBucket,
           ListObjectsV2Command,
           GetObjectCommand,
-          readBodyBytes: bodyBytes,
+          readBodyDigest,
           manifestObjects: manifest.objects,
         });
         restoreStats = { ...writeStats, targetWasEmpty };

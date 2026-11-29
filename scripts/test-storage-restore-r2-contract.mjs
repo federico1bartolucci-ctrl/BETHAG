@@ -26,6 +26,10 @@ assert.match(script, /restoreMissingObjects/);
 assert.match(script, /assertRestoreTargetComplete/);
 assert.match(targetPreflight, /Restore target bucket is not empty/);
 assert.match(targetInventory, /NextContinuationToken/);
+assert.match(targetInventory, /export async function readBodyDigest/);
+assert.doesNotMatch(targetInventory, /readBodyBytes|transformToByteArray/,
+  "target inventory verification must not buffer complete Storage objects");
+assert.match(script, /readBodyDigest/);
 assert.match(targetInventory, /repeated a continuation token/);
 assert.match(targetInventory, /truncated but omitted its continuation token/);
 assert.match(targetInventory, /duplicate object key/);
@@ -43,6 +47,7 @@ assert.match(sourceStaging, /statfs\(tempRoot\)/);
 assert.match(targetInventory, /for await \(const entry of verifiedObjects\)/);
 assert.match(targetInventory, /Body: body \?\? bytes/);
 assert.equal(packageJson.scripts.test.split("test-storage-restore-staging.mjs").length - 1, 1);
+assert.equal(packageJson.scripts.test.split("test-storage-restore-resume.mjs").length - 1, 1);
 assert.match(script, /item\.blob_key\.slice\(OBJECT_PREFIX\.length\)\.split\("\/"\)\[0\] !== item\.sha256/);
 assert.match(script, /PutObjectCommand/);
 assert.match(targetInventory, /new PutObjectCommand/);

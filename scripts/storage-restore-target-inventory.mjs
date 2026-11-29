@@ -3,6 +3,42 @@ import { createHash } from "node:crypto";
 const DEFAULT_MAX_KEYS = 1000;
 const MAX_LIST_PAGES = 10000;
 
+export async function readBodyDigest(body) {
+  let stream = body;
+  if (typeof stream?.[Symbol.asyncIterator] !== "function" &&
+      typeof stream?.transformToWebStream === "function") {
+    stream = stream.transformToWebStream();
+  }
+  if (typeof stream?.[Symbol.asyncIterator] !== "function") {
+    throw new Error("Storage object response did not contain a streaming body");
+  }
+
+  const hash = createHash("sha256");
+  let size = 0;
+  try {
+    for await (const chunk of stream) {
+      let bytes;
+      if (Buffer.isBuffer(chunk)) bytes = chunk;
+      else if (typeof chunk === "string") bytes = Buffer.from(chunk);
+      else if (ArrayBuffer.isView(chunk)) {
+        bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      } else if (chunk instanceof ArrayBuffer) bytes = Buffer.from(chunk);
+      else throw new TypeError("Storage object stream emitted a non-byte chunk");
+
+      size += bytes.length;
+      if (!Number.isSafeInteger(size)) {
+        throw new Error("Storage object stream exceeds the safe byte-count range");
+      }
+      hash.update(bytes);
+    }
+  } catch (error) {
+    stream?.destroy?.();
+    throw error;
+  }
+
+  return { size, sha256: hash.digest("hex") };
+}
+
 function validateClient(client, bucket, ListObjectsV2Command) {
   if (!client || typeof client.send !== "function") {
     throw new TypeError("Restore target inventory requires an S3-compatible client");
@@ -185,10 +221,10 @@ export async function inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
   maxKeys = DEFAULT_MAX_KEYS,
 }) {
-  if (typeof GetObjectCommand !== "function" || typeof readBodyBytes !== "function") {
+  if (typeof GetObjectCommand !== "function" || typeof readBodyDigest !== "function") {
     throw new TypeError("Restore target verification requires GetObject and body-reader functions");
   }
   const expected = validateManifestObjects(manifestObjects);
@@ -203,9 +239,8 @@ export async function inspectExistingRestoreTarget({
     }
 
     const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
-    const bytes = await readBodyBytes(response?.Body);
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    if (bytes.length !== item.size || digest !== item.sha256) {
+    const actual = await readBodyDigest(response?.Body);
+    if (actual.size !== item.size || actual.sha256 !== item.sha256) {
       throw new Error("Existing restore target object does not match the selected snapshot: " +
         JSON.stringify(listed.Key));
     }
@@ -223,12 +258,12 @@ export async function restoreMissingObjects({
   existingKeys,
   PutObjectCommand,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
 }) {
   if (!client || typeof client.send !== "function" ||
       typeof PutObjectCommand !== "function" ||
       typeof GetObjectCommand !== "function" ||
-      typeof readBodyBytes !== "function" ||
+      typeof readBodyDigest !== "function" ||
       !verifiedObjects ||
       (typeof verifiedObjects[Symbol.asyncIterator] !== "function" &&
         typeof verifiedObjects[Symbol.iterator] !== "function") ||
@@ -268,9 +303,8 @@ export async function restoreMissingObjects({
       }));
 
       const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.key }));
-      const restoredBytes = await readBodyBytes(response?.Body);
-      const digest = createHash("sha256").update(restoredBytes).digest("hex");
-      if (restoredBytes.length !== item.size || digest !== item.sha256) {
+      const restored = await readBodyDigest(response?.Body);
+      if (restored.size !== item.size || restored.sha256 !== item.sha256) {
         throw new Error("Restored target object failed read-after-write SHA-256/size verification: " +
           JSON.stringify(item.key));
       }
@@ -290,11 +324,11 @@ export async function assertRestoreTargetComplete({
   bucket,
   ListObjectsV2Command,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
   manifestObjects,
   maxKeys = DEFAULT_MAX_KEYS,
 }) {
-  if (typeof GetObjectCommand !== "function" || typeof readBodyBytes !== "function") {
+  if (typeof GetObjectCommand !== "function" || typeof readBodyDigest !== "function") {
     throw new TypeError("Restore completion verification requires GetObject and body-reader functions");
   }
 
@@ -313,9 +347,8 @@ export async function assertRestoreTargetComplete({
   for (const listed of targetObjects) {
     const item = expected.get(listed.Key);
     const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
-    const bytes = await readBodyBytes(response?.Body);
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    if (bytes.length !== item.size || digest !== item.sha256) {
+    const actual = await readBodyDigest(response?.Body);
+    if (actual.size !== item.size || actual.sha256 !== item.sha256) {
       throw new Error("Restore target completion verification found a content mismatch for " +
         JSON.stringify(listed.Key));
     }

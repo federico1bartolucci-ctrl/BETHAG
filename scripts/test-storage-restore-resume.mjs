@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import { assertRestoreTargetEmpty } from "./storage-restore-target-empty.mjs";
 import {
   listRestoreTargetObjects,
   inspectExistingRestoreTarget,
   restoreMissingObjects,
   assertRestoreTargetComplete,
+  readBodyDigest,
 } from "./storage-restore-target-inventory.mjs";
 
 class ListObjectsV2Command {
@@ -18,13 +20,34 @@ class PutObjectCommand {
   constructor(input) { this.input = input; }
 }
 
-const readBodyBytes = async (body) => {
-  if (!body || typeof body.transformToByteArray !== "function") {
-    throw new Error("missing fake object body");
-  }
-  return Buffer.from(await body.transformToByteArray());
-};
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+// Target verification must consume the SDK stream incrementally, not call
+// transformToByteArray() and materialize a potentially multi-gigabyte object.
+const streamChunk = Buffer.alloc(64 * 1024, 0x5a);
+const expectedStreamHash = createHash("sha256");
+for (let index = 0; index < 32; index += 1) expectedStreamHash.update(streamChunk);
+let streamedChunks = 0;
+let byteArrayMaterializations = 0;
+const streamingBody = {
+  async *[Symbol.asyncIterator]() {
+    for (let index = 0; index < 32; index += 1) {
+      streamedChunks += 1;
+      yield streamChunk;
+    }
+  },
+  async transformToByteArray() {
+    byteArrayMaterializations += 1;
+    throw new Error("target verification must not materialize the full object");
+  },
+};
+const streamingDigest = await readBodyDigest(streamingBody);
+assert.deepEqual(streamingDigest, {
+  size: 32 * streamChunk.length,
+  sha256: expectedStreamHash.digest("hex"),
+});
+assert.equal(streamedChunks, 32);
+assert.equal(byteArrayMaterializations, 0);
 
 function createTargetClient({
   initial = [],
@@ -65,7 +88,7 @@ function createTargetClient({
         const bytes = Buffer.from(objects.get(input.Key));
         return {
           ...(objectMetadata.get(input.Key) || {}),
-          Body: { transformToByteArray: async () => bytes },
+          Body: Readable.from([bytes]),
         };
       }
       if (command instanceof PutObjectCommand) {
@@ -190,7 +213,7 @@ const initialState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.equal(initialState.existingKeys.size, 0);
 await assert.rejects(
@@ -201,7 +224,7 @@ await assert.rejects(
     existingKeys: initialState.existingKeys,
     PutObjectCommand,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /simulated connection loss/,
 );
@@ -231,7 +254,7 @@ const retryState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.deepEqual([...retryState.existingKeys], ["documents/a.txt"]);
 
@@ -261,7 +284,7 @@ await assert.rejects(
     ListObjectsV2Command,
     GetObjectCommand,
     manifestObjects,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /metadata does not match the selected snapshot \(ContentType\)/,
 );
@@ -288,7 +311,7 @@ await assert.rejects(
     ListObjectsV2Command,
     GetObjectCommand,
     manifestObjects,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /metadata does not match the selected snapshot \(Metadata\)/,
 );
@@ -313,7 +336,7 @@ const caseInsensitiveMetadataState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.deepEqual([...caseInsensitiveMetadataState.existingKeys], ["documents/a.txt"],
   "S3 user-metadata key casing must be normalized before comparison");
@@ -325,7 +348,7 @@ const retryStats = await restoreMissingObjects({
   existingKeys: retryState.existingKeys,
   PutObjectCommand,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.deepEqual(retryStats, { written: 2, resumed: 1 });
 assert.deepEqual(target.putKeys, [
@@ -339,7 +362,7 @@ const completed = await assertRestoreTargetComplete({
   bucket: "recovery-bucket",
   ListObjectsV2Command,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
   manifestObjects,
 });
 assert.deepEqual(completed.map((item) => item.Key).sort(), manifestObjects.map((item) => item.key).sort());
@@ -361,7 +384,7 @@ const postPreflightState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.deepEqual([...postPreflightState.existingKeys], ["documents/a.txt"]);
 postPreflightMutationTarget.objects.set("documents/a.txt", Buffer.from("tampered after preflight"));
@@ -372,7 +395,7 @@ await restoreMissingObjects({
   existingKeys: postPreflightState.existingKeys,
   PutObjectCommand,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
 });
 const keyOnlyInventory = await listRestoreTargetObjects(
   postPreflightMutationTarget, "recovery-bucket", ListObjectsV2Command,
@@ -388,7 +411,7 @@ await assert.rejects(
     bucket: "recovery-bucket",
     ListObjectsV2Command,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
     manifestObjects,
   }),
   /completion verification found a content mismatch/,
@@ -406,7 +429,7 @@ const metadataPreflightState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 postPreflightMetadataTarget.objectMetadata.set("documents/a.txt", {
   ...matchingTargetMetadata,
@@ -419,7 +442,7 @@ await restoreMissingObjects({
   existingKeys: metadataPreflightState.existingKeys,
   PutObjectCommand,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
 });
 await assert.rejects(
   () => assertRestoreTargetComplete({
@@ -427,7 +450,7 @@ await assert.rejects(
     bucket: "recovery-bucket",
     ListObjectsV2Command,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
     manifestObjects,
   }),
   /metadata does not match the selected snapshot \(ContentType\)/,
@@ -451,7 +474,7 @@ for (const [key, bytes] of [
       ListObjectsV2Command,
       GetObjectCommand,
       manifestObjects,
-      readBodyBytes,
+      readBodyDigest,
     }),
     /unexpected object|does not match the selected snapshot/,
   );
@@ -466,7 +489,7 @@ const corruptState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 await assert.rejects(
   () => restoreMissingObjects({
@@ -476,7 +499,7 @@ await assert.rejects(
     existingKeys: corruptState.existingKeys,
     PutObjectCommand,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /read-after-write SHA-256\/size verification/,
 );
@@ -489,7 +512,7 @@ const corruptMetadataState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 await assert.rejects(
   () => restoreMissingObjects({
@@ -499,7 +522,7 @@ await assert.rejects(
     existingKeys: corruptMetadataState.existingKeys,
     PutObjectCommand,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /metadata does not match the selected snapshot \(ContentType\)/,
   "a successful PUT with correct bytes but wrong metadata must not be certified",
