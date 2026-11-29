@@ -79,7 +79,7 @@ try {
           const key = command.input.Key;
           targetEvents.push("verify:" + key);
           const bytes = targetObjects.get(key);
-          return { Body: { async transformToByteArray() { return Buffer.from(bytes); } } };
+          return { ContentType: "application/octet-stream", Body: { async transformToByteArray() { return Buffer.from(bytes); } } };
         }
         throw new Error("Unexpected target command");
       },
