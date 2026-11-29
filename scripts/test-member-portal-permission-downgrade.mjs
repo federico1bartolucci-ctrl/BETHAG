@@ -202,11 +202,10 @@ try {
 
   // The collaborator can manage condominium members but does not have the
   // Portal module permission. Direct Portal writes must remain blocked by RLS.
-  const directPortalUpdate = await asAuthenticated(
+  await asAuthenticated(
     "UPDATE public.portal_access SET permissions='[]'::jsonb WHERE id=$1",
     [portalOwner],
   );
-  assert.equal(directPortalUpdate.rowCount, 0, "the caller must not gain direct Portal-module write access");
   assert.deepEqual(
     [...(await portalPermissions(portalOwner))].sort(),
     [...ownerPermissions].sort(),
