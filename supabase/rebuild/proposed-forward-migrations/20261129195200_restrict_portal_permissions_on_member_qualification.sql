@@ -1,9 +1,9 @@
 -- Restrict existing resident Portal grants when the condominium qualification is downgraded.
 -- Keep this forward proposal outside the frozen canonical migration chain.
-CREATE OR REPLACE FUNCTION public.restrict_portal_permissions_on_member_qualification()
+CREATE OR REPLACE FUNCTION private.restrict_portal_permissions_on_member_qualification()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path TO ''
 AS $function$
 DECLARE
@@ -20,6 +20,13 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'PORTAL_PERMISSION_CONDOMINIUM_NOT_FOUND';
+  END IF;
+
+  -- The member edit is authorized by the condominium module. The trigger
+  -- narrowly bypasses the separate Portal-module RLS policy only to revoke
+  -- permissions; it never grants permissions or changes Portal identity data.
+  IF NOT private.can_manage_workspace_module(v_workspace_id, 'condomini') THEN
+    RAISE EXCEPTION 'PORTAL_PERMISSION_SYNC_FORBIDDEN';
   END IF;
 
   IF coalesce(NEW.data->>'role', '') = 'Inquilino' THEN
@@ -74,7 +81,7 @@ DROP TRIGGER IF EXISTS restrict_portal_permissions_on_member_qualification
   ON public.condominium_members;
 
 CREATE TRIGGER restrict_portal_permissions_on_member_qualification
-AFTER INSERT OR UPDATE OF data, legacy_id, condominium_id
+AFTER UPDATE OF data, legacy_id, condominium_id
 ON public.condominium_members
 FOR EACH ROW
-EXECUTE FUNCTION public.restrict_portal_permissions_on_member_qualification();
+EXECUTE FUNCTION private.restrict_portal_permissions_on_member_qualification();
