@@ -119,10 +119,12 @@ const memberOwner = "30000000-0000-4000-8000-000000000001";
 const memberUnknown = "30000000-0000-4000-8000-000000000002";
 const memberMalformed = "30000000-0000-4000-8000-000000000003";
 const memberWithoutPortal = "30000000-0000-4000-8000-000000000004";
+const memberServiceRole = "30000000-0000-4000-8000-000000000005";
 const portalOwner = "40000000-0000-4000-8000-000000000001";
 const portalOtherWorkspace = "40000000-0000-4000-8000-000000000002";
 const portalOtherMember = "40000000-0000-4000-8000-000000000003";
 const portalMalformed = "40000000-0000-4000-8000-000000000004";
+const portalServiceRole = "40000000-0000-4000-8000-000000000005";
 const db = new PGlite();
 
 try {
@@ -131,24 +133,26 @@ try {
     "BEGIN",
     "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;",
     "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;",
-    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;",
+    "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;",
     "END",
     "$roles$;",
     "CREATE SCHEMA auth;",
     "CREATE SCHEMA private;",
     "CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $function$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $function$;",
+    "CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $function$ SELECT jsonb_build_object('role', NULLIF(current_setting('request.jwt.claim.role', true), '')) $function$;",
     "CREATE FUNCTION private.can_manage_workspace_module(target_workspace uuid, required_permission text) RETURNS boolean LANGUAGE sql STABLE AS $function$ SELECT auth.uid() IS NOT NULL AND target_workspace = NULLIF(current_setting('request.jwt.claim.workspace_id', true), '')::uuid AND required_permission = 'condomini' $function$;",
     "CREATE TABLE public.condominiums (id uuid PRIMARY KEY, workspace_id uuid NOT NULL);",
     "CREATE TABLE public.condominium_members (id uuid PRIMARY KEY, condominium_id uuid NOT NULL REFERENCES public.condominiums(id), legacy_id bigint, active boolean NOT NULL DEFAULT true, data jsonb NOT NULL DEFAULT '{}'::jsonb);",
     "CREATE TABLE public.portal_access (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, legacy_id bigint, permissions jsonb);",
     "INSERT INTO public.condominiums(id, workspace_id) VALUES ('" + condominium + "','" + workspace + "'),('" + otherCondominium + "','" + otherWorkspace + "');",
-    "INSERT INTO public.condominium_members(id, condominium_id, legacy_id, data) VALUES ('" + memberOwner + "','" + condominium + "',17,'{\"role\":\"Proprietario\"}'),('" + memberUnknown + "','" + condominium + "',18,'{\"role\":\"Proprietario\"}'),('" + memberMalformed + "','" + condominium + "',19,'{\"role\":\"Proprietario\"}'),('" + memberWithoutPortal + "','" + condominium + "',20,'{\"role\":\"Proprietario\"}');",
-    "INSERT INTO public.portal_access(id, workspace_id, condominium_id, legacy_id, permissions) VALUES ('" + portalOwner + "','" + workspace + "','" + condominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherWorkspace + "','" + otherWorkspace + "','" + otherCondominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherMember + "','" + workspace + "','" + condominium + "',18,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalMalformed + "','" + workspace + "','" + condominium + "',19,'{\"documenti\":true}'::jsonb);",
+    "INSERT INTO public.condominium_members(id, condominium_id, legacy_id, data) VALUES ('" + memberOwner + "','" + condominium + "',17,'{\"role\":\"Proprietario\"}'),('" + memberUnknown + "','" + condominium + "',18,'{\"role\":\"Proprietario\"}'),('" + memberMalformed + "','" + condominium + "',19,'{\"role\":\"Proprietario\"}'),('" + memberWithoutPortal + "','" + condominium + "',20,'{\"role\":\"Proprietario\"}'),('" + memberServiceRole + "','" + condominium + "',21,'{\"role\":\"Proprietario\"}');",
+    "INSERT INTO public.portal_access(id, workspace_id, condominium_id, legacy_id, permissions) VALUES ('" + portalOwner + "','" + workspace + "','" + condominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherWorkspace + "','" + otherWorkspace + "','" + otherCondominium + "',17,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalOtherMember + "','" + workspace + "','" + condominium + "',18,'" + JSON.stringify(ownerPermissions) + "'::jsonb),('" + portalMalformed + "','" + workspace + "','" + condominium + "',19,'{\"documenti\":true}'::jsonb),('" + portalServiceRole + "','" + workspace + "','" + condominium + "',21,'" + JSON.stringify(ownerPermissions) + "'::jsonb);",
     "GRANT USAGE ON SCHEMA public, auth, private TO authenticated;",
-    "GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated;",
+    "GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated, service_role;",
+    "GRANT EXECUTE ON FUNCTION auth.jwt() TO authenticated, service_role;",
     "GRANT EXECUTE ON FUNCTION private.can_manage_workspace_module(uuid, text) TO authenticated;",
     "GRANT SELECT ON public.condominiums TO authenticated;",
-    "GRANT SELECT, UPDATE ON public.condominium_members TO authenticated;",
+    "GRANT SELECT, UPDATE ON public.condominium_members TO authenticated, service_role;",
     "GRANT SELECT, UPDATE ON public.portal_access TO authenticated;",
     "ALTER TABLE public.condominiums ENABLE ROW LEVEL SECURITY;",
     "ALTER TABLE public.condominium_members ENABLE ROW LEVEL SECURITY;",
@@ -174,6 +178,16 @@ try {
     try {
       await db.query("SELECT set_config('request.jwt.claim.workspace_id', $1, false)", [workspace]);
       await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", ["50000000-0000-4000-8000-000000000001"]);
+      return await db.query(sql, params);
+    } finally {
+      await db.exec("RESET ROLE");
+    }
+  }
+
+  async function asServiceRole(sql, params = []) {
+    await db.exec("SET ROLE service_role");
+    try {
+      await db.query("SELECT set_config('request.jwt.claim.role', $1, false)", ["service_role"]);
       return await db.query(sql, params);
     } finally {
       await db.exec("RESET ROLE");
@@ -252,7 +266,19 @@ try {
   );
   assert.equal(missingPortal.rows[0].count, 0);
 
-  console.log("PASS PostgreSQL trigger regression: tenant downgrade atomically restricts Portal grants under authenticated RLS; workspace/member scope, malformed data, unknown qualification and no-row cases are safe.");
+  // Trusted service-role restores may update member data without an auth.uid;
+  // the trigger must still enforce the tenant allow-list.
+  await asServiceRole(
+    "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+    [JSON.stringify({ role: "Inquilino" }), memberServiceRole],
+  );
+  assert.deepEqual(
+    [...(await portalPermissions(portalServiceRole))].sort(),
+    [...tenantPermissions].sort(),
+    "trusted service-role member updates must still restrict Portal grants",
+  );
+
+  console.log("PASS PostgreSQL trigger regression: tenant downgrade atomically restricts Portal grants under authenticated RLS and trusted service-role restore; workspace/member scope, malformed data, unknown qualification and no-row cases are safe.");
 } finally {
   await db.close();
 }
