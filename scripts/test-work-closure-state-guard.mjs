@@ -9,6 +9,24 @@ assert.equal(canCloseWork("In corso"), true);
 assert.equal(canCloseWork("Sospeso"), true);
 assert.equal(canCloseWork("unknown"), false);
 
+// Reproduce the former client-side compensation bug: the database commits the
+// status update, the HTTP response is lost, and the catch path deletes history.
+let legacyWorkStatus = "In corso";
+let legacyEventCount = 0;
+async function legacyCompensatingClose() {
+  legacyEventCount += 1;
+  try {
+    legacyWorkStatus = "Completato";
+    throw new Error("SIMULATED_RESPONSE_LOST_AFTER_COMMIT");
+  } catch (error) {
+    legacyEventCount -= 1;
+    throw error;
+  }
+}
+await assert.rejects(legacyCompensatingClose(), /SIMULATED_RESPONSE_LOST_AFTER_COMMIT/);
+assert.equal(legacyWorkStatus, "Completato");
+assert.equal(legacyEventCount, 0, "the old compensation path loses the closure event after a committed update");
+
 const migrationPath = new URL(
   "../supabase/rebuild/proposed-forward-migrations/20261129151500_atomic_work_closure_rpc.sql",
   import.meta.url,
@@ -189,6 +207,7 @@ await assert.rejects(
   "workspace/condominium scoping must be enforced by the locked row lookup",
 );
 
+await db.exec("RESET ROLE");
 await db.exec(`
   CREATE FUNCTION public.reject_test_work_closure_event()
   RETURNS trigger
@@ -205,6 +224,7 @@ await db.exec(`
     BEFORE INSERT ON public.condominium_work_events
     FOR EACH ROW EXECUTE FUNCTION public.reject_test_work_closure_event();
 `);
+await db.exec("SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '50000000-0000-0000-0000-000000000001', false)");
 
 await assert.rejects(
   invoke({
