@@ -229,43 +229,57 @@ export async function restoreMissingObjects({
       typeof PutObjectCommand !== "function" ||
       typeof GetObjectCommand !== "function" ||
       typeof readBodyBytes !== "function" ||
-      !Array.isArray(verifiedObjects) ||
+      !verifiedObjects ||
+      (typeof verifiedObjects[Symbol.asyncIterator] !== "function" &&
+        typeof verifiedObjects[Symbol.iterator] !== "function") ||
       !(existingKeys instanceof Set)) {
     throw new TypeError("Restore resume requires a client, commands, verified objects and existing-key set");
   }
 
   let written = 0;
   let resumed = 0;
-  for (const { item, bytes } of verifiedObjects) {
+  for await (const entry of verifiedObjects) {
+    const item = entry?.item;
+    const bytes = entry?.bytes;
+    const body = entry?.body;
+    if (!item || (bytes === undefined &&
+        (!body || (typeof body.pipe !== "function" && typeof body[Symbol.asyncIterator] !== "function")))) {
+      throw new TypeError("Restore source iterator yielded an invalid verified object");
+    }
     if (existingKeys.has(item.key)) {
+      body?.destroy?.();
       resumed += 1;
       continue;
     }
 
-    await client.send(new PutObjectCommand({
-      Bucket: bucket,
-      Key: item.key,
-      Body: bytes,
-      ContentLength: item.size,
-      ContentType: item.content_type || "application/octet-stream",
-      ...(item.cache_control ? { CacheControl: item.cache_control } : {}),
-      ...(item.content_disposition ? { ContentDisposition: item.content_disposition } : {}),
-      ...(item.content_encoding ? { ContentEncoding: item.content_encoding } : {}),
-      ...(item.content_language ? { ContentLanguage: item.content_language } : {}),
-      ...(item.expires ? { Expires: new Date(item.expires) } : {}),
-      ...(item.metadata && Object.keys(item.metadata).length ? { Metadata: item.metadata } : {}),
-    }));
+    try {
+      await client.send(new PutObjectCommand({
+        Bucket: bucket,
+        Key: item.key,
+        Body: body ?? bytes,
+        ContentLength: item.size,
+        ContentType: item.content_type || "application/octet-stream",
+        ...(item.cache_control ? { CacheControl: item.cache_control } : {}),
+        ...(item.content_disposition ? { ContentDisposition: item.content_disposition } : {}),
+        ...(item.content_encoding ? { ContentEncoding: item.content_encoding } : {}),
+        ...(item.content_language ? { ContentLanguage: item.content_language } : {}),
+        ...(item.expires ? { Expires: new Date(item.expires) } : {}),
+        ...(item.metadata && Object.keys(item.metadata).length ? { Metadata: item.metadata } : {}),
+      }));
 
-    const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.key }));
-    const restoredBytes = await readBodyBytes(response?.Body);
-    const digest = createHash("sha256").update(restoredBytes).digest("hex");
-    if (restoredBytes.length !== item.size || digest !== item.sha256) {
-      throw new Error("Restored target object failed read-after-write SHA-256/size verification: " +
-        JSON.stringify(item.key));
+      const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.key }));
+      const restoredBytes = await readBodyBytes(response?.Body);
+      const digest = createHash("sha256").update(restoredBytes).digest("hex");
+      if (restoredBytes.length !== item.size || digest !== item.sha256) {
+        throw new Error("Restored target object failed read-after-write SHA-256/size verification: " +
+          JSON.stringify(item.key));
+      }
+      assertRestoreObjectMetadataMatches(item, response, item.key);
+      written += 1;
+      existingKeys.add(item.key);
+    } finally {
+      body?.destroy?.();
     }
-    assertRestoreObjectMetadataMatches(item, response, item.key);
-    written += 1;
-    existingKeys.add(item.key);
   }
 
   return { written, resumed };
