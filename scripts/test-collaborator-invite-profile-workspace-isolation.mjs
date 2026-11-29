@@ -45,7 +45,7 @@ assert.equal(
 
 const db = new PGlite();
 try {
-  await db.exec(\`
+  await db.exec(`
     CREATE TABLE profiles (
       id uuid PRIMARY KEY,
       full_name text NOT NULL,
@@ -79,16 +79,16 @@ try {
       '{}'::jsonb,
       71001
     );
-  \`);
+  `);
 
   // Reproduce the previous active behavior: a workspace-B administrator supplied
   // a display name and the endpoint rewrote the global profile for a user who
   // already belongs to workspace A.
   const oldMutation = await db.query(
-    \`UPDATE profiles
+    `UPDATE profiles
        SET full_name=$1, email=$2, role='collaborator', active=true
      WHERE id=$3
-     RETURNING id\`,
+     RETURNING id`,
     [
       "Alice Collaborator B",
       "alice@example.test",
@@ -123,7 +123,7 @@ try {
     );
   }
   await db.query(
-    \`INSERT INTO workspace_members(workspace_id,user_id,role,active,permissions,legacy_id)
+    `INSERT INTO workspace_members(workspace_id,user_id,role,active,permissions,legacy_id)
      VALUES (
        '00000000-0000-0000-0000-000000000002',
        '00000000-0000-0000-0000-000000000101',
@@ -131,7 +131,7 @@ try {
        true,
        '{"condomini":true}'::jsonb,
        72001
-     )\`,
+     )`,
   );
 
   const preservedProfile = await db.query(
@@ -175,7 +175,7 @@ try {
     ],
   );
   await db.query(
-    \`INSERT INTO workspace_members(workspace_id,user_id,role,active,permissions,legacy_id)
+    `INSERT INTO workspace_members(workspace_id,user_id,role,active,permissions,legacy_id)
      VALUES (
        '00000000-0000-0000-0000-000000000002',
        '00000000-0000-0000-0000-000000000202',
@@ -183,7 +183,7 @@ try {
        true,
        '{"condomini":true}'::jsonb,
        72002
-     )\`,
+     )`,
   );
   const newProfile = await db.query(
     "SELECT full_name, role FROM profiles WHERE id=$1",
