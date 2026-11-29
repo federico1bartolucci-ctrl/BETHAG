@@ -44,10 +44,11 @@ function psqlAsync(sql, readyMarker = null) {
   return { ready, done };
 }
 
-function transaction(workId, expected, desired) {
+function transaction(workId, expected, desired, applicationName) {
   const array = (values) => "ARRAY[" + values.join(",") + "]::bigint[]";
   return "BEGIN;\n" +
     "SET ROLE authenticated;\n" +
+    "SET application_name='" + applicationName + "';\n" +
     "SELECT set_config('request.jwt.claim.sub','50000000-0000-4000-8000-000000000001',true);\n" +
     "SELECT * FROM public.replace_condominium_work_documents(" +
       "'20000000-0000-4000-8000-000000000001'::uuid," +
@@ -110,7 +111,7 @@ psql([
   "BEGIN",
   "  IF OLD.document_id = 102 THEN",
   "    RAISE NOTICE 'WORK_DOCUMENT_REPLACE_LOCK_HELD';",
-  "    PERFORM pg_sleep(2);",
+  "    PERFORM pg_sleep(3);",
   "  END IF;",
   "  RETURN OLD;",
   "END",
@@ -119,10 +120,26 @@ psql([
 ].join("\n"));
 
 async function runRace(workId, expected, firstDesired, secondDesired, secondShouldConflict) {
-  const first = psqlAsync(transaction(workId, expected, firstDesired), "WORK_DOCUMENT_REPLACE_LOCK_HELD");
+  const first = psqlAsync(
+    transaction(workId, expected, firstDesired, "work-document-link-race-first"),
+    "WORK_DOCUMENT_REPLACE_LOCK_HELD",
+  );
   await first.ready;
-  const second = psqlAsync(transaction(workId, expected, secondDesired));
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  const second = psqlAsync(
+    transaction(workId, expected, secondDesired, "work-document-link-race-second"),
+  );
+  let secondObservedWaiting = false;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const waiting = Number(psql(
+      "SELECT count(*) FROM pg_stat_activity WHERE application_name='work-document-link-race-second' AND wait_event_type='Lock'",
+    ));
+    if (waiting > 0) {
+      secondObservedWaiting = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(secondObservedWaiting, "the second independent PostgreSQL session must be observed waiting on the parent-work row lock");
   const [firstResult, secondResult] = await Promise.allSettled([first.done, second.done]);
   assert.equal(firstResult.status, "fulfilled", "the first locked replacement must commit");
   if (secondShouldConflict) {
