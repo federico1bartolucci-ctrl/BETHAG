@@ -25,7 +25,8 @@ BEGIN
   -- The member edit is authorized by the condominium module. The trigger
   -- narrowly bypasses the separate Portal-module RLS policy only to revoke
   -- permissions; it never grants permissions or changes Portal identity data.
-  IF NOT private.can_manage_workspace_module(v_workspace_id, 'condomini') THEN
+  IF coalesce(auth.jwt()->>'role', '') <> 'service_role'
+     AND NOT private.can_manage_workspace_module(v_workspace_id, 'condomini') THEN
     RAISE EXCEPTION 'PORTAL_PERMISSION_SYNC_FORBIDDEN';
   END IF;
 
@@ -75,7 +76,7 @@ COMMENT ON FUNCTION private.restrict_portal_permissions_on_member_qualification(
 REVOKE ALL ON FUNCTION private.restrict_portal_permissions_on_member_qualification()
   FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION private.restrict_portal_permissions_on_member_qualification()
-  TO authenticated;
+  TO authenticated, service_role;
 
 DROP TRIGGER IF EXISTS restrict_portal_permissions_on_member_qualification
   ON public.condominium_members;
