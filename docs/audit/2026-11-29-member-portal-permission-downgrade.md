@@ -84,6 +84,8 @@ The Build on superseded head `e9b3deeaf3fe72de56cf88c181b59d8dc015c22d` still fo
 
 The PostgreSQL 17 run on superseded head `c123d5f3bbaad3a0e59bd1d7f... ` reached the new integration fixture and **PASSed the critical authenticated-RLS downgrade**: the collaborator's direct Portal UPDATE was blocked, then the member qualification UPDATE committed and the SECURITY DEFINER trigger removed the owner-only grants. The run then failed in the promotion assertion because it compared JSONB arrays in order; `jsonb_agg(DISTINCT)` does not guarantee order. The assertion now compares containment plus array length. The service-role and explicit authorization-rollback checks remain pending on the next exact head.
 
+The PGlite runtime regression and the full `Test fresh PostgreSQL bootstrap` Build step subsequently **PASSed** on superseded head `916be69c7b33f227d046c66ffd84d25130d6e8e8`. The same run also passed the Build step; browser smoke and the separate PostgreSQL 17 rehearsal were still running at that point. The exact current head remains `7b335de1d72c6f9ff02be5710d591e1c320bff06` and requires its own final CI result.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
