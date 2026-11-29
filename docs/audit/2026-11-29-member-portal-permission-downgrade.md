@@ -1,0 +1,59 @@
+# Portal permission downgrade — 2026-11-29
+
+## Finding
+
+The active member-edit flow updates the linked `portal_access` identity fields after a condominium member is saved. It previously did not update the stored Portal permission array.
+
+The resident invitation Edge Function initially assigns different default grants by condominium qualification:
+
+- `Proprietario`: documents, minutes, regulations, ordinary and extraordinary payments, assemblies and communications.
+- `Inquilino`: ordinary payments, communications and regulations.
+
+After an already-invited owner was changed to tenant in the condominium registry, the member row could be saved while the existing `portal_access.permissions` array retained owner-only grants. The Portal UI authorizes documents, minutes, assemblies and extraordinary payments directly from that persisted array. This left the tenant with permissions that no longer matched the member qualification.
+
+The existing PR #709 fixes Portal target cardinality and zero-row outcomes, but its UPDATE payload did not include `permissions`; this finding is distinct from that guard.
+
+## Reproduction
+
+Starting Portal permissions:
+
+`[documenti, verbali, regolamento, pagamenti_ordinari, pagamenti_straordinari, assemblee, comunicazioni]`
+
+Change the linked member qualification from `Proprietario` to `Inquilino` and save the member.
+
+The previous UPDATE changed name, email, apartment, condominium, active state and user ID, but omitted `permissions`. The stored array therefore retained `documenti`, `verbali`, `pagamenti_straordinari` and `assemblee`.
+
+The new runtime regression executes that previous payload against a fixture and confirms the stale owner-only grants remain.
+
+## Correction
+
+- Read the current Portal permission array together with the unique Portal row ID.
+- Apply `restrictPortalPermissionsForMemberQualification()` before the scoped Portal UPDATE.
+- On tenant downgrade, intersect existing grants with the explicit tenant allow-list: ordinary payments, communications and regulations.
+- Preserve existing owner grants when the qualification is Proprietario; do not silently expand a previously restricted account when a tenant becomes an owner.
+- Normalize the legacy `pagamenti` permission to `pagamenti_ordinari`.
+- Treat unknown qualifications and malformed permission payloads as no permissions (fail closed).
+- Apply the same policy to the administrator's local Portal state so it cannot display stale owner-only grants after a successful member edit.
+
+The policy is monotonic: this change can revoke disallowed permissions but never silently grant a new permission.
+
+## Runtime regression
+
+Added `scripts/test-member-portal-permission-downgrade.mjs` and registered it exactly once in `npm test`.
+
+Coverage:
+- reproduces the old owner-to-tenant stale-grant behavior;
+- restricts tenant permissions to the allow-list;
+- normalizes the legacy ordinary-payments alias;
+- does not auto-grant permissions on tenant-to-owner promotion;
+- fails closed for unknown qualifications and malformed stored arrays;
+- verifies the active backend update reads and writes permissions;
+- verifies local Portal state uses the same policy.
+
+## Dependency and safety
+
+Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
+
+No QA or Production access/writes. No canonical migration changes. No main changes. No merge, deploy, reset or manual workflow dispatch.
+
+The new exact-head CI is required before this finding can be closed. Authenticated Final QA APP-01..APP-15 remains a separate release gate.
