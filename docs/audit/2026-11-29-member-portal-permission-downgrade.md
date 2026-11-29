@@ -123,3 +123,9 @@ The new exact-head CI is required before this finding can be closed. Authenticat
 
 - Head 3527a76d2b72dcab5909f9045a8238216de43211: Build **PASS**; PostgreSQL 17 bootstrap **FAIL** after the authenticated downgrade and tenant-to-owner no-auto-grant assertions had passed. The remaining failure occurred in the service-role restore portion of the shell integration test: the trigger returned PORTAL_PERMISSION_SYNC_FORBIDDEN.
 - The shell test now uses set_config for the service-role JWT GUCs, includes the fixture subject, prints the value returned by auth.jwt()->>'role', and asserts that the trusted role claim is visible before exercising the restore path. This distinguishes a fixture/JWT setup problem from a migration authorization defect. The next exact-head PostgreSQL run must resolve the diagnostic before the PR can be certified.
+
+
+## Exact-head service-role diagnostic correction
+
+- Superseded head 0bcec97cee71e269463db4387ded03c3fef8b252: Build **PASS**; PostgreSQL 17 bootstrap **FAIL** in the diagnostic itself. The script attempted to call auth.jwt() directly after SET ROLE service_role, but that role intentionally lacks USAGE on schema auth. This was a test-observation error, not evidence that the trigger rejected the service-role claim.
+- The diagnostic now sets and reads the transaction-local JWT claims as the database owner before switching to service_role. It then performs the restore update as service_role, while the trigger itself continues to call auth.jwt() inside its existing SECURITY DEFINER context. The next exact-head run must verify the service-role path.

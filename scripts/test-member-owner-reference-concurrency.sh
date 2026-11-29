@@ -523,7 +523,8 @@ fi
 # Trusted service_role restore operations must still apply the tenant restriction.
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
 BEGIN;
-SET LOCAL ROLE service_role;
+-- Set and inspect the signed-role claim as the database owner, which can read
+-- the auth schema. The transaction-local claim remains visible after SET ROLE.
 SELECT set_config('request.jwt.claim.sub', '$OWNER_SYNC_TEST_USER_ID', true);
 SELECT set_config('request.jwt.claim.role', 'service_role', true);
 SELECT set_config('request.jwt.claims', '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"service_role"}', true);
@@ -535,6 +536,7 @@ BEGIN
   END IF;
 END
 \$service_role_claim\$;
+SET LOCAL ROLE service_role;
 UPDATE public.portal_access
 SET permissions='$portal_owner_permissions'::jsonb
 WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid
