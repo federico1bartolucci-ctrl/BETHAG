@@ -524,8 +524,17 @@ fi
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
 BEGIN;
 SET LOCAL ROLE service_role;
-SET LOCAL request.jwt.claim.role = 'service_role';
-SET LOCAL request.jwt.claims = '{"role":"service_role"}';
+SELECT set_config('request.jwt.claim.sub', '$OWNER_SYNC_TEST_USER_ID', true);
+SELECT set_config('request.jwt.claim.role', 'service_role', true);
+SELECT set_config('request.jwt.claims', '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"service_role"}', true);
+SELECT 'SERVICE_ROLE_JWT_ROLE=' || coalesce(auth.jwt()->>'role', '<null>');
+DO \$service_role_claim\$
+BEGIN
+  IF coalesce(auth.jwt()->>'role', '') <> 'service_role' THEN
+    RAISE EXCEPTION 'SERVICE_ROLE_JWT_CLAIM_NOT_VISIBLE: %', coalesce(auth.jwt()::text, '<null>');
+  END IF;
+END
+\$service_role_claim\$;
 UPDATE public.portal_access
 SET permissions='$portal_owner_permissions'::jsonb
 WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid

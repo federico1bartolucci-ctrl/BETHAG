@@ -117,3 +117,9 @@ The new exact-head CI is required before this finding can be closed. Authenticat
 
 - Superseded head eca36afd0c221ca41640b7fa4bdf7eb58b7507a9, Build run #46299812101: Build job PASS; PostgreSQL bootstrap FAIL at the tenant-to-owner promotion assertion. The log showed the tenant allow-list was expanded by the canonical Portal permission trigger after the new downgrade trigger ran.
 - The correction replaces the canonical private.apply_portal_member_permissions() update behavior with a monotonic intersection and extends the PGlite fixture to include the existing trg_sync_portal_after_member_change -> trg_portal_member_permissions chain. The next exact-head Build and PostgreSQL 17 run must certify this correction; no result is transferred from the superseded head.
+
+
+## Exact-head service-role authorization diagnostic
+
+- Head 3527a76d2b72dcab5909f9045a8238216de43211: Build **PASS**; PostgreSQL 17 bootstrap **FAIL** after the authenticated downgrade and tenant-to-owner no-auto-grant assertions had passed. The remaining failure occurred in the service-role restore portion of the shell integration test: the trigger returned PORTAL_PERMISSION_SYNC_FORBIDDEN.
+- The shell test now uses set_config for the service-role JWT GUCs, includes the fixture subject, prints the value returned by auth.jwt()->>'role', and asserts that the trusted role claim is visible before exercising the restore path. This distinguishes a fixture/JWT setup problem from a migration authorization defect. The next exact-head PostgreSQL run must resolve the diagnostic before the PR can be certified.
