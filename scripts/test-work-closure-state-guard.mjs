@@ -120,6 +120,8 @@ const legacyMigration = migration
     "",
   );
 assert.notEqual(legacyMigration, migration, "the baseline RPC must omit the new start-date guard");
+assert.ok(!legacyMigration.includes("v_start_date"), "the legacy RPC must not select the recorded start date");
+assert.ok(!legacyMigration.includes("WORK_CLOSURE_BEFORE_START_DATE"), "the legacy RPC must not enforce the new date guard");
 await db.exec(legacyMigration);
 
 const privilege = await db.query(`
@@ -233,7 +235,7 @@ const legacyFutureEvents = await db.query(
 );
 assert.equal(legacyFutureState.rows[0].status, "Completato",
   "the legacy RPC must reproduce the invalid completion before the recorded start date");
-assert.equal(String(legacyFutureState.rows[0].actual_end_date), "2026-11-29");
+assert.equal(new Date(legacyFutureState.rows[0].actual_end_date).toISOString().slice(0, 10), "2026-11-29");
 assert.equal(legacyFutureEvents.rows.length, 1);
 console.log("PASS baseline reproduction: legacy closure RPC accepted a completion date before the recorded start date.");
 
