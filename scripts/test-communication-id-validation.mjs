@@ -51,7 +51,7 @@ for (const input of invalid) {
 
 const source = await readFile("supabase/functions/bethag-send-email/index.ts", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
-const parsePosition = source.indexOf("parseCommunicationLegacyId(payload?.communicationId)");
+const parsePosition = source.indexOf("parseCommunicationLegacyId(payload.communicationId)");
 const lookupPosition = source.indexOf('.from("communications")');
 const preparePosition = source.indexOf('rpc("prepare_communication_recipients"');
 const providerPosition = source.indexOf('fetch("https://api.resend.com/emails"');
