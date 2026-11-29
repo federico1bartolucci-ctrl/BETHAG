@@ -31,7 +31,7 @@ assert.match(register.slice(progressStart, progressEnd), /progressForm\.progress
 const closeStart = register.indexOf("async function closeWork(");
 const closeEnd = register.indexOf("async function saveWork(", closeStart);
 assert.ok(closeStart >= 0 && closeEnd > closeStart, "closeWork function boundaries");
-assert.match(register.slice(closeStart, closeEnd), /actual_end_date:localISODate\(\)/, "work closure records the local calendar date");
+assert.match(register.slice(closeStart, closeEnd), /actualEndDate:localISODate\(\)/, "atomic work closure RPC receives the local calendar date");
 
 assert.match(register, /setPaymentForm\(\{entry_date:localISODate\(\)/, "SAL payment form defaults to local date");
 assert.match(register, /progress_date:localISODate\(\)/, "new SAL form defaults to local date");
