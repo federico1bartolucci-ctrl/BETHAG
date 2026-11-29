@@ -63,6 +63,8 @@ The assertion was corrected to require the new projection. The failed result is 
 
 The next exact-head Build on `c139e41d71b18fd490431f2a95e09c44555f62ce` reached the new regression and failed only because the test compared JSON permission-array order literally. The actual tenant permission set was correct; PostgreSQL JSON aggregation returned the same allowed values in a different order. The assertion now compares sorted sets on a new commit. The PostgreSQL bootstrap job on that superseded run was still in progress at the time of diagnosis; no final result is transferred to the new head.
 
+The Build on superseded head `1784dc74adada71baac21cc6e29c0ecfb44bcd09` then failed because PGlite's query result did not expose the `rowCount` property used by one RLS-denial assertion. The persisted-permissions assertion already proves the direct update was denied, so the non-portable row-count assertion was removed. The separate PostgreSQL bootstrap was still in progress at diagnosis; no final result is transferred to the current head.
+
 ## Dependency and safety
 
 Stacked on PR #709 exact head `03a5fbb35d793010c4748e92891e86101c5538b5`, which has exact-head Build and PostgreSQL bootstrap SUCCESS. This branch does not modify PR #709.
