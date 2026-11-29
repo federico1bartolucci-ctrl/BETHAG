@@ -275,7 +275,9 @@ await db.close();
 const source = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 assert.ok(source.includes('import { canCloseWork, closeWorkAtomically } from "./lib/workClosure.mjs";'));
 assert.ok(source.includes('supabase.rpc("close_condominium_work_with_history"'));
-assert.ok(source.includes("closureRequestId:crypto.randomUUID()"));
+assert.ok(source.includes("pendingWorkClosureRequestIds=useRef<Record<string,string>>({})"), "the UI must retain an uncertain closure request ID for a retry");
+assert.ok(source.includes("pendingWorkClosureRequestIds.current[requestKey]||crypto.randomUUID()"), "a retry must reuse the original closure request ID");
+assert.ok(source.includes("delete pendingWorkClosureRequestIds.current[requestKey]"), "a confirmed closure must clear its pending request ID");
 assert.ok(!source.includes("closeWorkWithHistory("));
 
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
