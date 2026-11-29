@@ -252,30 +252,34 @@ export async function restoreMissingObjects({
       continue;
     }
 
-    await client.send(new PutObjectCommand({
-      Bucket: bucket,
-      Key: item.key,
-      Body: body ?? bytes,
-      ContentLength: item.size,
-      ContentType: item.content_type || "application/octet-stream",
-      ...(item.cache_control ? { CacheControl: item.cache_control } : {}),
-      ...(item.content_disposition ? { ContentDisposition: item.content_disposition } : {}),
-      ...(item.content_encoding ? { ContentEncoding: item.content_encoding } : {}),
-      ...(item.content_language ? { ContentLanguage: item.content_language } : {}),
-      ...(item.expires ? { Expires: new Date(item.expires) } : {}),
-      ...(item.metadata && Object.keys(item.metadata).length ? { Metadata: item.metadata } : {}),
-    }));
+    try {
+      await client.send(new PutObjectCommand({
+        Bucket: bucket,
+        Key: item.key,
+        Body: body ?? bytes,
+        ContentLength: item.size,
+        ContentType: item.content_type || "application/octet-stream",
+        ...(item.cache_control ? { CacheControl: item.cache_control } : {}),
+        ...(item.content_disposition ? { ContentDisposition: item.content_disposition } : {}),
+        ...(item.content_encoding ? { ContentEncoding: item.content_encoding } : {}),
+        ...(item.content_language ? { ContentLanguage: item.content_language } : {}),
+        ...(item.expires ? { Expires: new Date(item.expires) } : {}),
+        ...(item.metadata && Object.keys(item.metadata).length ? { Metadata: item.metadata } : {}),
+      }));
 
-    const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.key }));
-    const restoredBytes = await readBodyBytes(response?.Body);
-    const digest = createHash("sha256").update(restoredBytes).digest("hex");
-    if (restoredBytes.length !== item.size || digest !== item.sha256) {
-      throw new Error("Restored target object failed read-after-write SHA-256/size verification: " +
-        JSON.stringify(item.key));
+      const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.key }));
+      const restoredBytes = await readBodyBytes(response?.Body);
+      const digest = createHash("sha256").update(restoredBytes).digest("hex");
+      if (restoredBytes.length !== item.size || digest !== item.sha256) {
+        throw new Error("Restored target object failed read-after-write SHA-256/size verification: " +
+          JSON.stringify(item.key));
+      }
+      assertRestoreObjectMetadataMatches(item, response, item.key);
+      written += 1;
+      existingKeys.add(item.key);
+    } finally {
+      body?.destroy?.();
     }
-    assertRestoreObjectMetadataMatches(item, response, item.key);
-    written += 1;
-    existingKeys.add(item.key);
   }
 
   return { written, resumed };
