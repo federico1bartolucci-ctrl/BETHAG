@@ -158,7 +158,9 @@ try {
     "ALTER TABLE public.condominium_members ENABLE ROW LEVEL SECURITY;",
     "ALTER TABLE public.portal_access ENABLE ROW LEVEL SECURITY;",
     "CREATE POLICY condominium_read ON public.condominiums FOR SELECT TO authenticated USING (true);",
+    "CREATE POLICY member_read ON public.condominium_members FOR SELECT TO authenticated USING (true);",
     "CREATE POLICY member_update ON public.condominium_members FOR UPDATE TO authenticated USING (true) WITH CHECK (true);",
+    "CREATE POLICY portal_read ON public.portal_access FOR SELECT TO authenticated USING (true);",
     "CREATE POLICY portal_portale_update ON public.portal_access FOR UPDATE TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'portale')) WITH CHECK (private.can_manage_workspace_module(workspace_id, 'portale'));",
   ].join("\n"));
   await db.exec(migration);
