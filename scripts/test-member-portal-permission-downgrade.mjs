@@ -158,7 +158,7 @@ try {
     "ALTER TABLE public.condominium_members ENABLE ROW LEVEL SECURITY;",
     "ALTER TABLE public.portal_access ENABLE ROW LEVEL SECURITY;",
     "CREATE POLICY condominium_read ON public.condominiums FOR SELECT TO authenticated USING (true);",
-    "CREATE POLICY member_update ON public.condominium_members FOR UPDATE TO authenticated USING (EXISTS (SELECT 1 FROM public.condominiums c WHERE c.id = condominium_members.condominium_id AND private.can_manage_workspace_module(c.workspace_id, 'condomini'))) WITH CHECK (EXISTS (SELECT 1 FROM public.condominiums c WHERE c.id = condominium_members.condominium_id AND private.can_manage_workspace_module(c.workspace_id, 'condomini')));",
+    "CREATE POLICY member_update ON public.condominium_members FOR UPDATE TO authenticated USING (true) WITH CHECK (true);",
     "CREATE POLICY portal_portale_update ON public.portal_access FOR UPDATE TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'portale')) WITH CHECK (private.can_manage_workspace_module(workspace_id, 'portale'));",
   ].join("\n"));
   await db.exec(migration);
@@ -174,10 +174,10 @@ try {
   assert.equal(privileges.rows[0].authenticated_execute, true);
   assert.equal(privileges.rows[0].service_role_execute, true);
 
-  async function asAuthenticated(sql, params = []) {
+  async function asAuthenticated(sql, params = [], workspaceClaim = workspace) {
     await db.exec("SET ROLE authenticated");
     try {
-      await db.query("SELECT set_config('request.jwt.claim.workspace_id', $1, false)", [workspace]);
+      await db.query("SELECT set_config('request.jwt.claim.workspace_id', $1, false)", [workspaceClaim]);
       await db.query("SELECT set_config('request.jwt.claim.sub', $1, false)", ["50000000-0000-4000-8000-000000000001"]);
       return await db.query(sql, params);
     } finally {
@@ -234,6 +234,23 @@ try {
     [...(await portalPermissions(portalOwner))].sort(),
     [...tenantPermissions].sort(),
     "owner-to-tenant downgrade must revoke documents, minutes, assemblies and extraordinary-payment grants in the same member transaction",
+  );
+
+  // The trigger itself must reject an authenticated caller without condominium
+  // module permission, even if a fixture-level table policy is permissive.
+  await assert.rejects(
+    () => asAuthenticated(
+      "UPDATE public.condominium_members SET data=$1::jsonb WHERE id=$2",
+      [JSON.stringify({ role: "Inquilino" }), memberUnknown],
+      otherWorkspace,
+    ),
+    (error) => String(error).includes("PORTAL_PERMISSION_SYNC_FORBIDDEN"),
+  );
+  const unauthorizedMember = await db.query("SELECT data FROM public.condominium_members WHERE id=$1", [memberUnknown]);
+  assert.equal(unauthorizedMember.rows[0].data.role, "Proprietario");
+  assert.deepEqual(
+    [...(await portalPermissions(portalOtherMember))].sort(),
+    [...ownerPermissions].sort(),
   );
   assert.deepEqual(
     [...(await portalPermissions(portalOtherWorkspace))].sort(),
