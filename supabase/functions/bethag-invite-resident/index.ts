@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { findAuthUserByEmail } from "../_shared/auth-user-directory.js";
 import { linkResidentMemberIfUnchanged } from "../_shared/resident-invite-member-link.js";
 import { buildResidentInviteFailureState } from "../_shared/resident-invite-failure-state.js";
+import { ensureResidentInviteProfile } from "../_shared/resident-invite-profile.js";
 import { createSupabaseAdminClientOptions } from "../_shared/supabase-admin-client-options.js";
 
 const corsHeaders = {
@@ -235,28 +236,16 @@ Deno.serve(async (req: Request) => {
     memberLinked = true;
 
     failureStage = "profile_lookup";
-    const { data: existingProfile, error: existingProfileError } = await adminClient
-      .from("profiles")
-      .select("role")
-      .eq("id", targetUserId)
-      .maybeSingle();
-    if (existingProfileError) throw existingProfileError;
-
-    const preserveElevatedRole =
-      existingProfile?.role === "admin" || existingProfile?.role === "collaborator";
-
-    failureStage = "profile_write";
-    profileWriteAttempted = true;
-    const { error: profileError } = await adminClient
-      .from("profiles")
-      .upsert({
-        id: targetUserId,
-        full_name: name,
-        email,
-        role: preserveElevatedRole ? existingProfile.role : "resident",
-        active: true,
-      }, { onConflict: "id" });
-    if (profileError) throw profileError;
+    await ensureResidentInviteProfile(
+      adminClient,
+      { id: targetUserId, fullName: name, email },
+      () => {
+        failureStage = "profile_insert";
+        profileWriteAttempted = true;
+      },
+    );
+    // An existing profile was read successfully or a missing profile was
+    // inserted/confirmed. Existing global identity fields are never updated.
     profilePersisted = true;
 
     const apartment =
