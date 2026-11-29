@@ -7,10 +7,12 @@ set -euo pipefail
 : "${OWNER_SYNC_TEST_UNIT_ID:?}"
 : "${OWNER_SYNC_TEST_MEMBER_A_ID:?}"
 : "${OWNER_SYNC_TEST_MEMBER_B_ID:?}"
+: "${OWNER_SYNC_TEST_MEMBER_C_ID:?}"
 : "${OWNER_SYNC_TEST_UNIT_B_ID:?}"
 : "${OWNER_SYNC_TEST_USER_ID:?}"
 : "${OWNER_SYNC_TEST_LEGACY_A:?}"
 : "${OWNER_SYNC_TEST_LEGACY_B:?}"
+: "${OWNER_SYNC_TEST_LEGACY_C:?}"
 
 expected_database_url='postgresql://postgres:postgres@localhost:5432/bethag_clean_install_test'
 if [[ "${DATABASE_URL:-}" != "$expected_database_url" ]]; then
@@ -19,21 +21,21 @@ if [[ "${DATABASE_URL:-}" != "$expected_database_url" ]]; then
 fi
 
 uuid_pattern='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'
-for variable in OWNER_SYNC_TEST_WORKSPACE_ID OWNER_SYNC_TEST_CONDOMINIUM_ID OWNER_SYNC_TEST_UNIT_ID OWNER_SYNC_TEST_MEMBER_A_ID OWNER_SYNC_TEST_MEMBER_B_ID OWNER_SYNC_TEST_UNIT_B_ID OWNER_SYNC_TEST_USER_ID; do
+for variable in OWNER_SYNC_TEST_WORKSPACE_ID OWNER_SYNC_TEST_CONDOMINIUM_ID OWNER_SYNC_TEST_UNIT_ID OWNER_SYNC_TEST_MEMBER_A_ID OWNER_SYNC_TEST_MEMBER_B_ID OWNER_SYNC_TEST_MEMBER_C_ID OWNER_SYNC_TEST_UNIT_B_ID OWNER_SYNC_TEST_USER_ID; do
   value="${!variable}"
   if [[ ! "$value" =~ $uuid_pattern ]]; then
     echo "Invalid UUID fixture in $variable; refusing to run." >&2
     exit 64
   fi
 done
-for variable in OWNER_SYNC_TEST_LEGACY_A OWNER_SYNC_TEST_LEGACY_B; do
+for variable in OWNER_SYNC_TEST_LEGACY_A OWNER_SYNC_TEST_LEGACY_B OWNER_SYNC_TEST_LEGACY_C; do
   value="${!variable}"
   if [[ ! "$value" =~ ^[0-9]{1,19}$ ]]; then
     echo "Invalid numeric fixture in $variable; refusing to run." >&2
     exit 64
   fi
 done
-if [[ "$OWNER_SYNC_TEST_LEGACY_A" == "$OWNER_SYNC_TEST_LEGACY_B" ]]; then
+if [[ "$OWNER_SYNC_TEST_LEGACY_A" == "$OWNER_SYNC_TEST_LEGACY_B" || "$OWNER_SYNC_TEST_LEGACY_A" == "$OWNER_SYNC_TEST_LEGACY_C" || "$OWNER_SYNC_TEST_LEGACY_B" == "$OWNER_SYNC_TEST_LEGACY_C" ]]; then
   echo "Legacy-ID fixtures must be distinct; refusing to run." >&2
   exit 64
 fi
@@ -47,7 +49,8 @@ SELECT
   (SELECT count(*) FROM public.workspace_members WHERE workspace_id = '$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND user_id = '$OWNER_SYNC_TEST_USER_ID'::uuid) +
   (SELECT count(*) FROM public.condominiums WHERE id = '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid) +
   (SELECT count(*) FROM public.condominium_units WHERE id IN ('$OWNER_SYNC_TEST_UNIT_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_B_ID'::uuid)) +
-  (SELECT count(*) FROM public.condominium_members WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid) OR legacy_id IN ($OWNER_SYNC_TEST_LEGACY_A, $OWNER_SYNC_TEST_LEGACY_B));
+  (SELECT count(*) FROM public.condominium_members WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid) OR legacy_id IN ($OWNER_SYNC_TEST_LEGACY_A, $OWNER_SYNC_TEST_LEGACY_B, $OWNER_SYNC_TEST_LEGACY_C)) +
+  (SELECT count(*) FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C);
 SQL
 )"
 if [[ "$collision_count" != "0" ]]; then
@@ -57,11 +60,16 @@ fi
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 migration="$repo_root/supabase/rebuild/proposed-forward-migrations/20261127060000_atomic_condominium_member_owner_reference_sync.sql"
+portal_permission_migration="$repo_root/supabase/rebuild/proposed-forward-migrations/20261129195200_restrict_portal_permissions_on_member_qualification.sql"
 tmp_dir="$(mktemp -d)"
 cleanup() {
   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<SQL || true
+DROP TRIGGER IF EXISTS restrict_portal_permissions_on_member_qualification ON public.condominium_members;
+DROP FUNCTION IF EXISTS private.restrict_portal_permissions_on_member_qualification();
+DELETE FROM public.portal_access
+WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C;
 DELETE FROM public.condominium_members
-WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid);
+WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid);
 DELETE FROM public.condominium_units
 WHERE id IN ('$OWNER_SYNC_TEST_UNIT_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_B_ID'::uuid);
 DELETE FROM public.workspace_members
@@ -76,6 +84,7 @@ SQL
 trap cleanup EXIT
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$migration"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$portal_permission_migration"
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
 INSERT INTO auth.users(id) VALUES ('$OWNER_SYNC_TEST_USER_ID'::uuid) ON CONFLICT (id) DO NOTHING;
@@ -100,7 +109,22 @@ VALUES
 INSERT INTO public.condominium_members(id, condominium_id, unit_id, legacy_id, name, role, active, data)
 VALUES
   ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_A::bigint, 'Owner Sync A', 'resident', true, '{"role":"Proprietario","currentOwner":true,"positionStatus":"Attivo"}'::jsonb),
-  ('$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_B::bigint, 'Owner Sync B', 'resident', true, '{"role":"Proprietario","currentOwner":true,"positionStatus":"Attivo"}'::jsonb);
+  ('$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_B::bigint, 'Owner Sync B', 'resident', true, '{"role":"Proprietario","currentOwner":true,"positionStatus":"Attivo"}'::jsonb),
+  ('$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_B_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_C::bigint, 'Owner Sync Portal C', 'resident', true, '{"role":"Proprietario","currentOwner":false,"positionStatus":"Inattivo"}'::jsonb);
+
+INSERT INTO public.portal_access(workspace_id, condominium_id, legacy_id, member_id, user_id, name, email, apartment, active, permissions)
+VALUES (
+  '$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid,
+  '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid,
+  $OWNER_SYNC_TEST_LEGACY_C::bigint,
+  '$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid,
+  '$OWNER_SYNC_TEST_USER_ID'::uuid,
+  'Owner Sync Portal C',
+  'owner-sync-portal-ci@example.invalid',
+  'SYNC-PORTAL-1',
+  true,
+  '["documenti","verbali","regolamento","pagamenti_ordinari","pagamenti_straordinari","assemblee","comunicazioni"]'::jsonb
+);
 SQL
 
 wait_for_marker() {
