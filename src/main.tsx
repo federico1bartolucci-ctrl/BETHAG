@@ -8,6 +8,7 @@ import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { updateInsurancePolicy, deleteInsurancePolicy } from "./lib/insurancePolicyMutations.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
 import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
+import { getInsurancePolicyRequestFailureMessage, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
 import { applyInsurancePoliciesLoadFailure } from "./lib/insurancePolicyLoadState.mjs";
 import { createAuthSessionRevision } from "./lib/auth-session-revision.mjs";
@@ -17418,17 +17419,19 @@ function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator 
       alert(validationError);
       return;
     }
-    const { data: condominium, error: condominiumError } = await supabase
+    const condominiumOutcome = await runInsurancePolicyRequest(() => supabase
       .from("condominiums")
       .select("id")
       .eq("workspace_id", workspaceId)
       .eq("legacy_id", condominiumId)
-      .maybeSingle();
+      .maybeSingle());
     if (!isCurrentContext()) return;
-    if (condominiumError) {
-      alert(condominiumError.message);
+    if (condominiumOutcome.status !== "completed") {
+      console.error("BETHAG insurance policy condominium lookup error", condominiumOutcome.error);
+      alert(getInsurancePolicyRequestFailureMessage(condominiumOutcome, "lookup"));
       return;
     }
+    const condominium = condominiumOutcome.data;
     if (!condominium?.id) {
       alert("Impossibile individuare il condominio.");
       return;
@@ -17466,11 +17469,12 @@ function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator 
         return;
       }
     } else {
-      const { error: insertError } = await supabase
+      const insertOutcome = await runInsurancePolicyRequest(() => supabase
         .from("condominium_insurance_policies")
-        .insert(payload);
-      if (insertError) {
-        alert(insertError.message);
+        .insert(payload));
+      if (insertOutcome.status !== "completed") {
+        console.error("BETHAG insurance policy insert error", insertOutcome.error);
+        alert(getInsurancePolicyRequestFailureMessage(insertOutcome, "create"));
         return;
       }
     }
@@ -17504,15 +17508,21 @@ function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator 
   const deletePolicy = async (policy: CondominiumInsurancePolicy) => {
     if (!supabase || !supabaseConfigured || !workspaceId || !isCurrentContext() ||
         !window.confirm("Sei sicuro di voler cancellare questa polizza assicurativa?")) return;
-    const { data: condominium, error: condominiumError } = await supabase
+    const condominiumOutcome = await runInsurancePolicyRequest(() => supabase
       .from("condominiums")
       .select("id")
       .eq("workspace_id", workspaceId)
       .eq("legacy_id", condominiumId)
-      .maybeSingle();
+      .maybeSingle());
     if (!isCurrentContext()) return;
-    if (condominiumError || !condominium?.id) {
-      alert(condominiumError?.message || "Impossibile individuare il condominio.");
+    if (condominiumOutcome.status !== "completed") {
+      console.error("BETHAG insurance policy condominium lookup error", condominiumOutcome.error);
+      alert(getInsurancePolicyRequestFailureMessage(condominiumOutcome, "lookup"));
+      return;
+    }
+    const condominium = condominiumOutcome.data;
+    if (!condominium?.id) {
+      alert("Impossibile individuare il condominio.");
       return;
     }
     try {
