@@ -205,7 +205,7 @@ assert.equal(events.rows[0].request_id, args.p_closure_request_id);
 await assert.rejects(
   invoke({ ...args, p_closure_request_id: "40000000-0000-0000-0000-000000000099" }),
   error => error.message.includes("WORK_NOT_CLOSABLE"),
-  "a second session with a different request ID must not create a second closure event",
+  "a different request after completion must not create a second closure event",
 );
 
 await assert.rejects(
@@ -289,7 +289,7 @@ assert.ok(!migrationPath.pathname.includes("/supabase/migrations/"));
 
 console.log("PASS: closure status and history event are committed or rolled back in one invoker RPC transaction.");
 console.log("PASS: a lost RPC response can be retried with the same request ID without duplicating the closure event.");
-console.log("PASS: different concurrent closure attempts cannot close an already completed work or add a second event.");
+console.log("PASS: a different request after completion is rejected without adding a second closure event.");
 console.log("PASS: workspace/condominium scope, Auth requirement and authenticated-only EXECUTE privileges are enforced.");
 console.log("PASS: event insert failure rolls back the work status change.");
 console.log("PASS: atomic closure helper and PostgreSQL regression are wired into npm test.");
