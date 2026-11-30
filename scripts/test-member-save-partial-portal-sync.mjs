@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   createMemberSavePartialError,
+  resolveUniquePortalAccessId,
   runMemberPortalAccessSync,
 } from "../src/lib/memberSavePortalSyncOutcome.mjs";
 
-const success = await runMemberPortalAccessSync(async () => ({ data: [], error: null }));
+const success = await runMemberPortalAccessSync(async () => ({ data: { id: "portal-access-1" }, error: null }));
 assert.deepEqual(success, { status: "completed" });
 
 const databaseError = new Error("permission denied");
@@ -19,6 +20,24 @@ const unknown = await runMemberPortalAccessSync(async () => {
 });
 assert.equal(unknown.status, "unknown");
 assert.equal(unknown.error, transportError);
+
+const zeroRow = await runMemberPortalAccessSync(async () => ({ data: null, error: null }));
+assert.equal(zeroRow.status, "unknown");
+assert.match(zeroRow.error.message, /non ha restituito la riga prevista/);
+
+const emptyRows = await runMemberPortalAccessSync(async () => ({ data: [], error: null }));
+assert.equal(emptyRows.status, "unknown");
+
+const malformedRow = await runMemberPortalAccessSync(async () => ({ data: {}, error: null }));
+assert.equal(malformedRow.status, "unknown");
+
+assert.equal(resolveUniquePortalAccessId([{ id: "portal-access-1" }]), "portal-access-1");
+assert.equal(resolveUniquePortalAccessId([{ id: 42 }]), 42);
+assert.throws(() => resolveUniquePortalAccessId([]), /Nessun accesso Portale/);
+assert.equal(resolveUniquePortalAccessId([], { allowMissing: true }), null, "an unlinked resident without an existing Portal row must remain a no-op");
+assert.throws(() => resolveUniquePortalAccessId([{ id: "one" }, { id: "two" }]), /Corrispondenza ambigua/);
+assert.throws(() => resolveUniquePortalAccessId([{ id: null }]), /Identificativo.*non valido/);
+assert.throws(() => resolveUniquePortalAccessId(null), /Elenco.*non verificabile/);
 
 const failedError = createMemberSavePartialError(failed, "unit-123");
 assert.equal(failedError.name, "CondominiumMemberPartialSaveError");
@@ -44,7 +63,7 @@ const [backend, mainSource, packageSource] = await Promise.all([
 ]);
 assert.match(
   backend,
-  /import \{ createMemberSavePartialError, runMemberPortalAccessSync \} from "\.\/memberSavePortalSyncOutcome\.mjs";/,
+  /import \{ createMemberSavePartialError, resolveUniquePortalAccessId, runMemberPortalAccessSync \} from "\.\/memberSavePortalSyncOutcome\.mjs";/,
 );
 const saveStart = backend.indexOf("export async function saveCondominiumMember(");
 const saveEnd = backend.indexOf("export async function previewCondominiumMemberTransfer(", saveStart);
@@ -52,16 +71,35 @@ assert.ok(saveStart >= 0 && saveEnd > saveStart, "active member-save function mu
 const saveSource = backend.slice(saveStart, saveEnd);
 const atomicSave = saveSource.indexOf('.rpc("save_condominium_member_with_owner_sync"');
 const atomicConfirmation = saveSource.indexOf("if (!atomicResult?.member_id", atomicSave);
-const portalQuery = saveSource.indexOf('supabase\n        .from("portal_access")');
-const portalOutcome = saveSource.indexOf("runMemberPortalAccessSync(() => portalQuery)");
-const partialThrow = saveSource.indexOf("throw createMemberSavePartialError(portalSyncOutcome");
+const portalLookup = saveSource.indexOf('supabase.from("portal_access").select("id")');
+const portalLimit = saveSource.indexOf(".limit(2)", portalLookup);
+const portalResolve = saveSource.indexOf("resolveUniquePortalAccessId(portalTargetResult?.data)", portalLimit);
+const portalMissingGuard = saveSource.indexOf("if (portalAccessId !== null)", portalResolve);
+const portalOutcome = saveSource.indexOf("runMemberPortalAccessSync(() => {", portalMissingGuard);
+const portalUpdate = saveSource.indexOf('supabase.from("portal_access").update({', portalOutcome);
+const portalUpdateById = saveSource.indexOf('.eq("id", portalAccessId)', portalUpdate);
+const portalUpdateUserGuard = saveSource.indexOf('.eq("user_id", previousUserId)', portalUpdateById);
+const portalUpdateFallbackGuard = saveSource.indexOf('.ilike("email", previousEmail)', portalUpdateById);
+const portalUpdateSelect = saveSource.indexOf('.select("id")', portalUpdateById);
+const portalUpdateSingle = saveSource.indexOf(".maybeSingle()", portalUpdateSelect);
+const partialThrow = saveSource.indexOf("throw createMemberSavePartialError(portalSyncOutcome", portalOutcome);
 const returnData = saveSource.indexOf("return data;", partialThrow);
 assert.ok(atomicSave >= 0 && atomicConfirmation > atomicSave, "member and owner-reference RPC must be confirmed first");
-assert.ok(portalQuery > atomicConfirmation, "Portal synchronization must follow the committed atomic save");
-assert.ok(portalOutcome > portalQuery, "Portal update must use the outcome-aware wrapper");
+assert.ok(portalLookup > atomicConfirmation, "Portal target lookup must follow the committed atomic save");
+assert.ok(portalLimit > portalLookup, "Portal target lookup must cap results at two to detect ambiguity");
+assert.ok(portalResolve > portalLimit, "Portal target cardinality must be checked before update");
+assert.ok(portalMissingGuard > portalResolve, "an absent Portal row is a no-op only when no previous Auth user is linked");
+assert.ok(portalOutcome > portalMissingGuard, "Portal update must use the outcome wrapper only when a target exists");
+assert.ok(portalUpdate > portalOutcome, "Portal update must occur inside the outcome wrapper");
+assert.ok(portalUpdateById > portalUpdate, "Portal update must target the resolved primary key");
+assert.ok(portalUpdateUserGuard > portalUpdateById && portalUpdateUserGuard < portalUpdateSelect,
+  "Portal update must retain the previous user identity as an optimistic write predicate");
+assert.ok(portalUpdateFallbackGuard > portalUpdateById && portalUpdateFallbackGuard < portalUpdateSelect,
+  "email-based Portal update must retain the previous email/name/apartment identity predicates");
+assert.ok(portalUpdateSelect > portalUpdateById && portalUpdateSingle > portalUpdateSelect,
+  "Portal update must return exactly one affected row");
 assert.ok(partialThrow > portalOutcome, "failed/uncertain Portal sync must report partial save");
 assert.ok(returnData > partialThrow, "successful return must occur only after Portal sync handling");
-
 
 const uiSaveStart = mainSource.indexOf("const saveCondominiumMember = async");
 const uiSaveEnd = mainSource.indexOf("const editCondominiumMember =", uiSaveStart);
@@ -87,4 +125,4 @@ assert.equal(
   "member Portal partial-save regression must be registered exactly once in npm test",
 );
 
-console.log("PASS member save partial Portal-sync runtime regression: confirmed atomic member/owner save is distinguished from failed or uncertain post-commit Portal synchronization.");
+console.log("PASS member Portal sync zero-row and ambiguous-target runtime regression: missing or multiple targets fail closed; update success requires one returned row.");
