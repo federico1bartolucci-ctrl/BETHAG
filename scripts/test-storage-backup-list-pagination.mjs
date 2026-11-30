@@ -53,10 +53,47 @@ await assert.rejects(
   /omitted NextContinuationToken/,
 );
 
+// Reproduce the new defect: the previous paginator ignored contradictory KeyCount metadata.
+const legacyKeyCountMismatch = await legacyListAll(
+  fakeClient([{ IsTruncated: false, KeyCount: 1, Contents: [] }]),
+  "bethag-documents",
+);
+assert.deepEqual(legacyKeyCountMismatch, [],
+  "the previous implementation incorrectly accepted a non-empty inventory as empty");
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 1, Contents: [] }]),
+    "bethag-documents",
+    undefined,
+    FakeListObjectsV2Command,
+  ),
+  /inconsistent KeyCount metadata/,
+);
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [{ Key: "unexpected.pdf" }] }]),
+    "bethag-documents",
+    undefined,
+    FakeListObjectsV2Command,
+  ),
+  /inconsistent KeyCount metadata/,
+);
+for (const KeyCount of [-1, 1001, "1", null, 1.5]) {
+  await assert.rejects(
+    listAllStorageObjects(
+      fakeClient([{ IsTruncated: false, KeyCount, Contents: [] }]),
+      "bethag-documents",
+      undefined,
+      FakeListObjectsV2Command,
+    ),
+    /inconsistent KeyCount metadata/,
+  );
+}
+
 // Normal pagination returns every page and explicitly requests the S3 maximum page size.
 const normalClient = fakeClient([
-  { IsTruncated: true, NextContinuationToken: "opaque-token-1", Contents: [{ Key: "a.pdf" }] },
-  { IsTruncated: false, Contents: [{ Key: "b.pdf" }] },
+  { IsTruncated: true, KeyCount: 1, NextContinuationToken: "opaque-token-1", Contents: [{ Key: "a.pdf" }] },
+  { IsTruncated: false, KeyCount: 1, Contents: [{ Key: "b.pdf" }] },
 ]);
 const allObjects = await listAllStorageObjects(
   normalClient, "bethag-documents", undefined, FakeListObjectsV2Command,
@@ -69,6 +106,16 @@ assert.equal("Prefix" in normalClient.requests[0], false);
 // Empty inventories are valid when the service explicitly reports a final page.
 assert.deepEqual(
   await listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [] }]),
+    "bethag-documents",
+    "",
+    FakeListObjectsV2Command,
+  ),
+  [],
+);
+// Preserve compatibility with S3-compatible providers that omit optional KeyCount/Contents on an empty page.
+assert.deepEqual(
+  await listAllStorageObjects(
     fakeClient([{ IsTruncated: false }]), "bethag-documents", "", FakeListObjectsV2Command,
   ),
   [],
@@ -77,16 +124,16 @@ assert.deepEqual(
 // A repeated token or a token cycle must fail rather than loop indefinitely.
 await assert.rejects(
   listAllStorageObjects(fakeClient([
-    { IsTruncated: true, NextContinuationToken: "token-a", Contents: [] },
-    { IsTruncated: true, NextContinuationToken: "token-a", Contents: [] },
+    { IsTruncated: true, KeyCount: 0, NextContinuationToken: "token-a", Contents: [] },
+    { IsTruncated: true, KeyCount: 0, NextContinuationToken: "token-a", Contents: [] },
   ]), "bethag-documents", undefined, FakeListObjectsV2Command),
   /repeated a continuation token/,
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([
-    { IsTruncated: true, NextContinuationToken: "token-a", Contents: [] },
-    { IsTruncated: true, NextContinuationToken: "token-b", Contents: [] },
-    { IsTruncated: true, NextContinuationToken: "token-a", Contents: [] },
+    { IsTruncated: true, KeyCount: 0, NextContinuationToken: "token-a", Contents: [] },
+    { IsTruncated: true, KeyCount: 0, NextContinuationToken: "token-b", Contents: [] },
+    { IsTruncated: true, KeyCount: 0, NextContinuationToken: "token-a", Contents: [] },
   ]), "bethag-documents", undefined, FakeListObjectsV2Command),
   /repeated a continuation token/,
 );
@@ -94,8 +141,8 @@ await assert.rejects(
 // Duplicate keys across pages make the inventory ambiguous and must fail closed.
 await assert.rejects(
   listAllStorageObjects(fakeClient([
-    { IsTruncated: true, NextContinuationToken: "token-a", Contents: [{ Key: "same.pdf" }] },
-    { IsTruncated: false, Contents: [{ Key: "same.pdf" }] },
+    { IsTruncated: true, KeyCount: 1, NextContinuationToken: "token-a", Contents: [{ Key: "same.pdf" }] },
+    { IsTruncated: false, KeyCount: 1, Contents: [{ Key: "same.pdf" }] },
   ]), "bethag-documents", undefined, FakeListObjectsV2Command),
   /duplicate object key/,
 );
@@ -107,7 +154,11 @@ await assert.rejects(
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: {} }]), "bethag-documents", undefined, FakeListObjectsV2Command),
-  /malformed Contents/,
+  /malformed or oversized Contents/,
+);
+await assert.rejects(
+  listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: new Array(1001).fill({ Key: "too-many.pdf" }) }]), "bethag-documents", undefined, FakeListObjectsV2Command),
+  /malformed or oversized Contents/,
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: [{ Size: 12 }] }]), "bethag-documents", undefined, FakeListObjectsV2Command),
@@ -133,5 +184,6 @@ assert.ok(packageJson.scripts.test.includes("test-storage-backup-list-pagination
 
 console.log("Storage backup pagination runtime regression: PASS");
 console.log("Legacy truncated listing without continuation token reproduced: PASS");
+console.log("Malformed KeyCount false-empty inventory reproduced and rejected: PASS");
 console.log("All pages and continuation tokens are consumed: PASS");
 console.log("Missing/repeated/cyclic tokens and duplicate keys fail closed: PASS");
