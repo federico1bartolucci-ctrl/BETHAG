@@ -141,6 +141,7 @@ export async function readAiRequestBodyWithDeadline(
         throw aiRequestBodyDeadlineError();
       }
       const part = await reader.read();
+      if (controller.signal.aborted || deadline.expired()) throw aiRequestBodyDeadlineError();
       if (part.done) break;
       const chunk = part.value instanceof Uint8Array
         ? part.value
