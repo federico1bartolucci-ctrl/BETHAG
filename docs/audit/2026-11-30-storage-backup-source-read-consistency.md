@@ -18,15 +18,16 @@ The previous upload path had no conditional request and accepted the equal byte 
 
 ## Correction
 
-- Pin the first source GET to the ETag from the listing with `If-Match`; use `If-Unmodified-Since` only when ETag is unavailable.
+- Pin the first source GET to the ETag from the listing with `If-Match`.
 - Pin the second source GET to the ETag/VersionId returned by the digest read.
+- Fail closed if neither a strong ETag nor a VersionId is available; `LastModified` alone is not a sufficiently strong identity validator.
 - Compare ETag, VersionId, LastModified and ContentLength between the expected and returned object metadata.
 - Fail closed with `STORAGE_SOURCE_OBJECT_CHANGED_DURING_BACKUP` before the content-addressed PutObject when the source identity or size changes.
 - Preserve streaming; no full-object Buffer is introduced.
 
 ## Runtime regression
 
-Added `scripts/test-storage-backup-source-read-consistency.mjs` to `npm test`, exactly once. It reproduces a same-size replacement, tests conditional `If-Match` rejection before upload, verifies a provider-returned metadata mismatch is rejected, and covers the LastModified fallback and VersionId pinning.
+Added `scripts/test-storage-backup-source-read-consistency.mjs` to `npm test`, exactly once. It reproduces a same-size replacement, tests conditional `If-Match` rejection before upload, verifies a provider-returned metadata mismatch is rejected, and requires a strong ETag or VersionId when pinning a source read.
 
 All tests use local deterministic fixtures. No Supabase, Cloudflare or R2 network calls are made.
 
