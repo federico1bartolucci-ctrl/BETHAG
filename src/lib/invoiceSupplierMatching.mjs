@@ -19,7 +19,11 @@ export function resolveInvoiceSupplierMatch({ supplierRows, supplierName, suppli
   }
 
   if (!targetName) return null;
-  const exact = rows.find((item) => normalizeInvoiceMatchText(String(item?.name ?? "")) === targetName);
+  const exactMatches = rows.filter((item) => normalizeInvoiceMatchText(String(item?.name ?? "")) === targetName);
+  if (exactMatches.length > 1) {
+    throw new Error(`Il nome del fornitore "${supplierName}" corrisponde a più anagrafiche esatte. Seleziona manualmente il fornitore corretto prima di confermare la fattura.`);
+  }
+  const exact = exactMatches[0] ?? null;
   const exactNameHasConflictingVat = Boolean(exact && targetVat && (() => {
     const data = exact.data && typeof exact.data === "object" ? exact.data : {};
     const exactVat = normalizeTaxId(data.vatNumber ?? data.partitaIva ?? data.vat ?? data.supplierVatNumber ?? data.piva);

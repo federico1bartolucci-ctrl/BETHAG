@@ -37,7 +37,34 @@ assert.equal(
     supplierVatNumber: "",
   }),
   "a",
-  "an exact name match remains deterministic",
+  "a single exact name takes precedence over partial candidates",
+);
+assert.throws(
+  () => resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Acme Srl"), supplier("b", "Ácme Srl")],
+    supplierName: "ACME SRL",
+    supplierVatNumber: "",
+  }),
+  /più anagrafiche esatte/,
+  "duplicate exact normalized names must require manual selection instead of choosing the first row",
+);
+assert.throws(
+  () => resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Acme Srl"), supplier("b", "Ácme Srl", "IT999")],
+    supplierName: "Acme Srl",
+    supplierVatNumber: "IT123",
+  }),
+  /più anagrafiche esatte/,
+  "multiple exact names with no matching VAT must not silently select a row",
+);
+assert.equal(
+  resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Acme Srl", "IT123"), supplier("b", "Ácme Srl", "IT999")],
+    supplierName: "Acme Srl",
+    supplierVatNumber: "IT123",
+  }),
+  "a",
+  "a unique VAT match can disambiguate duplicate normalized names",
 );
 assert.throws(
   () => resolveInvoiceSupplierMatch({

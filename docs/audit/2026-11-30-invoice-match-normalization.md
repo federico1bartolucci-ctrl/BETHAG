@@ -39,3 +39,27 @@ The test executes the production helper and verifies:
 - No schema or migration changes.
 - No QA/Production access or writes.
 - No main changes, merge, deploy, reset or manual workflow dispatch.
+
+## Follow-up finding — duplicate exact normalized supplier names
+
+A review of the extracted matcher found a second ambiguity gap: the exact-name path used `rows.find()`. When two supplier records had the same normalized name, the matcher selected the first row and never reached the partial-name ambiguity guard.
+
+Reproduction on the PR head:
+
+- Supplier A: `Acme Srl`, no VAT.
+- Supplier B: `Ácme Srl`, no VAT.
+- Invoice supplier name: `ACME SRL`, no VAT.
+
+Both supplier names normalize to `acme srl`, but the old matcher returned Supplier A instead of requiring manual selection. The same unsafe selection occurred when a supplied VAT matched neither exact-name candidate.
+
+Correction:
+
+- Collect every exact normalized-name candidate.
+- Reject more than one exact candidate unless the VAT lookup has already identified exactly one supplier.
+- Preserve the single exact-name VAT-conflict guard and the existing partial-name behavior.
+
+Runtime regression additions:
+
+- Duplicate exact normalized names without VAT are rejected.
+- Duplicate exact names with no matching supplied VAT are rejected.
+- A unique VAT match still safely disambiguates otherwise identical normalized names.
