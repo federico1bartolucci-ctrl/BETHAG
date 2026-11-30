@@ -27,6 +27,10 @@ La riproduzione è limitata alla persistenza della proposta AI non valida. Non s
 
 `scripts/test-ai-allocation-proposal-numeric-guard.mjs` esegue il validatore di produzione con casi validi e non validi e verifica il collegamento sia al generatore sia al salvataggio attivo. Il test è registrato una sola volta in `npm test`.
 
+## Follow-up — righe AI con unità non mappate
+
+La costruzione delle righe filtrava gli identificativi non risolti o fuori ambito. Il filtro poteva quindi scartare una riga estratta senza segnalare l'anomalia, lasciando che il riparto fosse ricalcolato sul sottoinsieme residuo. Ora la proposta viene rifiutata se il numero di righe mappate differisce da quello estratto; nessuna unità mancante o fuori ambito viene ignorata silenziosamente. La regressione statica verifica il gate nel generatore.
+
 ## Sicurezza
 
 Nessuna migrazione o modifica schema. Nessun accesso o intervento su QA/Production. Nessun merge, deploy, reset o workflow dispatch manuale.
