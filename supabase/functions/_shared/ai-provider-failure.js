@@ -19,6 +19,11 @@ const AI_PROVIDER_FAILURES = Object.freeze({
     code: "AI_SERVICE_UNAVAILABLE",
     error: "Il servizio AI è temporaneamente non disponibile.",
   },
+  deadline: {
+    status: 504,
+    code: "AI_PROCESSING_DEADLINE_EXCEEDED",
+    error: "Tempo massimo di elaborazione AI superato. Riduci il numero o la dimensione dei documenti e riprova.",
+  },
 });
 
 /**
