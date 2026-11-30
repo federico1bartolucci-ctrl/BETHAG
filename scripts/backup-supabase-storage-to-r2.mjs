@@ -242,6 +242,9 @@ async function main() {
     });
   }
 
+  if (backupDiskState.manifestCount !== sourceSignatureBefore.count) {
+    throw new Error("Storage backup manifest entry count does not match the streamed source inventory");
+  }
   currentStage = "Supabase source consistency recheck";
   const sourceSignatureBeforeDigest = sourceSignatureBefore.digest();
   const sourceSignatureAfter = createSourceObjectSignatureAccumulator();
