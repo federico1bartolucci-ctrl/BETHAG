@@ -40,6 +40,6 @@ All tests use local deterministic fixtures. No Supabase, Cloudflare or R2 networ
 - No SQL or migration changes.
 - No main modification, merge, deploy, reset or manual workflow dispatch.
 
-## Exact-head CI
+## CI evidence handling
 
-Pending until the automatic PR Build and PostgreSQL jobs complete on the final head. No earlier SHA result is transferred.
+The exact head and the corresponding automatic Build/PostgreSQL outcomes are maintained in the PR description, because any subsequent branch commit changes the SHA that must be certified. A PASS on an earlier head is never transferred to a later head. This audit note records the finding, reproduction, correction and regression contract; it is not itself a release certification.
