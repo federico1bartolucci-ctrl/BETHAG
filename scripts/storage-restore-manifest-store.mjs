@@ -1,0 +1,380 @@
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TextDecoder } from "node:util";
+
+const MANIFEST_FORMAT = "bethag-storage-backup/v1";
+const MANIFEST_METADATA_FORMAT = "bethag-storage-backup-v1";
+const DEFAULT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024;
+const OBJECT_PREFIX = "backups/objects/";
+
+function isJsonWhitespace(char) {
+  return char === " " || char === "\t" || char === "\r" || char === "\n";
+}
+function scanStringEnd(buffer, start, final) {
+  let escaped = false;
+  for (let index = start + 1; index < buffer.length; index += 1) {
+    const char = buffer[index];
+    if (escaped) { escaped = false; continue; }
+    if (char === "\\") { escaped = true; continue; }
+    if (char === "\"") return index + 1;
+  }
+  if (final) throw new Error("Manifest contains an unterminated JSON string");
+  return null;
+}
+function scanValueEnd(buffer, start, final) {
+  const first = buffer[start];
+  if (first === "\"") return scanStringEnd(buffer, start, final);
+  if (first === "{" || first === "[") {
+    const stack = [first === "{" ? "}" : "]"];
+    let inString = false;
+    let escaped = false;
+    for (let index = start + 1; index < buffer.length; index += 1) {
+      const char = buffer[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === "\"") inString = false;
+        continue;
+      }
+      if (char === "\"") { inString = true; continue; }
+      if (char === "{") stack.push("}");
+      else if (char === "[") stack.push("]");
+      else if (char === "}" || char === "]") {
+        if (stack.pop() !== char) throw new Error("Manifest contains mismatched JSON delimiters");
+        if (stack.length === 0) return index + 1;
+      }
+    }
+    if (final) throw new Error("Manifest contains an incomplete JSON value");
+    return null;
+  }
+  for (let index = start; index < buffer.length; index += 1) {
+    const char = buffer[index];
+    if (char === "," || char === "]" || char === "}" || isJsonWhitespace(char)) return index;
+  }
+  return final ? buffer.length : null;
+}
+
+class ManifestStreamParser {
+  constructor({ addObject, maxEntryBytes }) {
+    this.addObject = addObject;
+    this.maxEntryBytes = maxEntryBytes;
+    this.buffer = "";
+    this.position = 0;
+    this.state = "start";
+    this.currentKey = null;
+    this.fields = {};
+    this.seenTopLevelKeys = new Set();
+    this.objectsSeen = false;
+    this.objectCount = 0;
+    this.finished = false;
+    this.maxBufferedBytes = 0;
+  }
+  push(text, final = false) {
+    if (this.finished) throw new Error("Manifest parser is already finalized");
+    this.buffer += text;
+    this.process(final);
+    this.compact();
+    const bufferedBytes = Buffer.byteLength(this.buffer, "utf8");
+    this.maxBufferedBytes = Math.max(this.maxBufferedBytes, bufferedBytes);
+    if (bufferedBytes > this.maxEntryBytes + 64 * 1024) {
+      throw new Error("Manifest contains an object entry larger than the configured streaming limit");
+    }
+    if (final) {
+      if (this.state !== "done") throw new Error("Manifest is incomplete or structurally invalid");
+      this.finished = true;
+    }
+  }
+  skipWhitespace() {
+    while (this.position < this.buffer.length && isJsonWhitespace(this.buffer[this.position])) this.position += 1;
+  }
+  compact() {
+    if (this.position > 0) {
+      this.buffer = this.buffer.slice(this.position);
+      this.position = 0;
+    }
+  }
+  process(final) {
+    while (true) {
+      this.skipWhitespace();
+      const char = this.buffer[this.position];
+      if (this.state === "start") {
+        if (char === undefined) return;
+        if (char !== "{") throw new Error("Manifest root must be a JSON object");
+        this.position += 1;
+        this.state = "top-key-or-end";
+        continue;
+      }
+      if (this.state === "top-key-or-end" || this.state === "top-key-required") {
+        if (char === undefined) return;
+        if (this.state === "top-key-or-end" && char === "}") {
+          this.position += 1;
+          this.state = "done";
+          continue;
+        }
+        if (char !== "\"") throw new Error("Manifest contains an invalid top-level property");
+        const end = scanStringEnd(this.buffer, this.position, final);
+        if (end === null) return;
+        const key = JSON.parse(this.buffer.slice(this.position, end));
+        const allowed = ["format","snapshot_id","created_at","source_bucket","object_count","objects"];
+        if (!allowed.includes(key)) throw new Error("Manifest contains an unsupported top-level property");
+        if (this.seenTopLevelKeys.has(key)) throw new Error("Manifest contains a duplicate top-level property");
+        this.seenTopLevelKeys.add(key);
+        this.currentKey = key;
+        this.position = end;
+        this.state = "colon";
+        continue;
+      }
+      if (this.state === "colon") {
+        if (char === undefined) return;
+        if (char !== ":") throw new Error("Manifest top-level property is missing a colon");
+        this.position += 1;
+        this.state = this.currentKey === "objects" ? "objects-array-start" : "top-value";
+        continue;
+      }
+      if (this.state === "top-value") {
+        if (char === undefined) return;
+        const end = scanValueEnd(this.buffer, this.position, final);
+        if (end === null) return;
+        const value = JSON.parse(this.buffer.slice(this.position, end));
+        if (this.currentKey === "format" && typeof value !== "string") throw new Error("Manifest format must be a string");
+        if (this.currentKey === "snapshot_id" && typeof value !== "string") throw new Error("Manifest snapshot ID must be a string");
+        if ((this.currentKey === "created_at" || this.currentKey === "source_bucket") &&
+            value !== null && typeof value !== "string") throw new Error("Manifest metadata fields must be strings");
+        if (this.currentKey === "object_count" && (!Number.isSafeInteger(value) || value < 0)) {
+          throw new Error("Manifest object_count must be a non-negative safe integer");
+        }
+        this.fields[this.currentKey] = value;
+        this.position = end;
+        this.state = "after-top-value";
+        continue;
+      }
+      if (this.state === "objects-array-start") {
+        if (char === undefined) return;
+        if (char !== "[") throw new Error("Manifest objects must be a JSON array");
+        this.position += 1;
+        this.objectsSeen = true;
+        this.state = "array-first-or-end";
+        continue;
+      }
+      if (this.state === "array-first-or-end" || this.state === "array-value-required") {
+        if (char === undefined) return;
+        if (this.state === "array-first-or-end" && char === "]") {
+          this.position += 1;
+          this.state = "after-top-value";
+          continue;
+        }
+        if (char !== "{") throw new Error("Manifest object entries must be JSON objects");
+        const end = scanValueEnd(this.buffer, this.position, final);
+        if (end === null) return;
+        const entryText = this.buffer.slice(this.position, end);
+        if (Buffer.byteLength(entryText, "utf8") > this.maxEntryBytes) {
+          throw new Error("Manifest object entry exceeds the configured streaming limit");
+        }
+        this.addObject(JSON.parse(entryText), this.objectCount);
+        this.objectCount += 1;
+        this.position = end;
+        this.state = "array-after-value";
+        continue;
+      }
+      if (this.state === "array-after-value") {
+        if (char === undefined) return;
+        if (char === ",") { this.position += 1; this.state = "array-value-required"; continue; }
+        if (char === "]") { this.position += 1; this.state = "after-top-value"; continue; }
+        throw new Error("Manifest objects array has an invalid separator");
+      }
+      if (this.state === "after-top-value") {
+        if (char === undefined) return;
+        if (char === ",") { this.position += 1; this.state = "top-key-required"; continue; }
+        if (char === "}") { this.position += 1; this.state = "done"; continue; }
+        throw new Error("Manifest top-level object has an invalid separator");
+      }
+      if (this.state === "done") {
+        if (char !== undefined) throw new Error("Manifest contains trailing data after the JSON object");
+        return;
+      }
+      throw new Error("Manifest parser entered an invalid state");
+    }
+  }
+  finish() {
+    if (!this.finished || this.state !== "done") throw new Error("Manifest is incomplete or structurally invalid");
+    if (this.fields.format !== MANIFEST_FORMAT ||
+        typeof this.fields.snapshot_id !== "string" || !this.fields.snapshot_id.trim() ||
+        !Number.isSafeInteger(this.fields.object_count) ||
+        this.fields.object_count !== this.objectCount || !this.objectsSeen) {
+      throw new Error("Unsupported or structurally invalid BETHAG Storage manifest");
+    }
+    return this.fields;
+  }
+}
+
+function validateManifestEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+      typeof entry.key !== "string" || !entry.key || entry.key.startsWith("/") ||
+      entry.key.endsWith("/") || entry.key.includes("\\") ||
+      typeof entry.blob_key !== "string" || !entry.blob_key.startsWith(OBJECT_PREFIX) ||
+      !/^[a-f0-9]{64}\/[A-Za-z0-9T._-]+$/.test(entry.blob_key.slice(OBJECT_PREFIX.length)) ||
+      !/^[a-f0-9]{64}$/.test(entry.sha256) ||
+      !Number.isSafeInteger(entry.size) || entry.size < 0 ||
+      entry.blob_key.slice(OBJECT_PREFIX.length).split("/")[0] !== entry.sha256) {
+    throw new Error("Manifest contains an invalid or unsafe object entry");
+  }
+  if (entry.metadata !== undefined && entry.metadata !== null &&
+      (typeof entry.metadata !== "object" || Array.isArray(entry.metadata))) {
+    throw new Error("Manifest contains invalid user metadata");
+  }
+}
+function toReadableBody(body) {
+  if (body && typeof body[Symbol.asyncIterator] === "function") return body;
+  if (body && typeof body.transformToWebStream === "function") return body.transformToWebStream();
+  if (Buffer.isBuffer(body) || body instanceof Uint8Array) return (async function* () { yield body; })();
+  throw new Error("R2 manifest response did not contain a streaming body");
+}
+
+export async function createRestoreManifestStore({
+  body, metadata, tempRoot = tmpdir(),
+  maxManifestBytes = DEFAULT_MAX_MANIFEST_BYTES,
+  maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES,
+}) {
+  const expectedSha256 = metadata?.sha256;
+  if (typeof expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
+    throw new Error("Manifest is missing a valid SHA-256 metadata digest; refusing restore");
+  }
+  if (metadata?.format !== undefined && metadata.format !== MANIFEST_METADATA_FORMAT) {
+    throw new Error("Manifest metadata format mismatch");
+  }
+  if (typeof tempRoot !== "string" || !tempRoot.trim() ||
+      !Number.isSafeInteger(maxManifestBytes) || maxManifestBytes < 1 ||
+      !Number.isSafeInteger(maxEntryBytes) || maxEntryBytes < 1) {
+    throw new TypeError("Restore manifest store limits and temporary directory are invalid");
+  }
+
+  const directory = await mkdtemp(join(tempRoot, "bethag-r2-manifest-"));
+  let database;
+  let committed = false;
+  let objectCount = 0;
+  let totalBytes = 0;
+  try {
+    database = new DatabaseSync(join(directory, "restore-manifest.sqlite"));
+    database.exec("PRAGMA journal_mode=OFF");
+    database.exec("PRAGMA synchronous=OFF");
+    database.exec("PRAGMA temp_store=FILE");
+    database.exec("PRAGMA cache_size=-8192");
+    database.exec("PRAGMA mmap_size=0");
+    database.exec("CREATE TABLE manifest_objects (ordinal INTEGER PRIMARY KEY, object_key TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, staged_path TEXT)");
+    database.exec("CREATE INDEX manifest_objects_hash ON manifest_objects(sha256)");
+    database.exec("CREATE TABLE existing_target_keys (object_key TEXT PRIMARY KEY) WITHOUT ROWID");
+    database.exec("BEGIN IMMEDIATE");
+    const insertObject = database.prepare("INSERT INTO manifest_objects(ordinal, object_key, entry_json, size, sha256) VALUES (?, ?, ?, ?, ?)");
+    const parser = new ManifestStreamParser({
+      maxEntryBytes,
+      addObject(entry, ordinal) {
+        validateManifestEntry(entry);
+        const serialized = JSON.stringify(entry);
+        if (typeof serialized !== "string") throw new Error("Manifest entry is not serializable");
+        totalBytes += entry.size;
+        if (!Number.isSafeInteger(totalBytes)) throw new Error("Manifest total object size exceeds the safe integer range");
+        try {
+          insertObject.run(ordinal, entry.key, serialized, entry.size, entry.sha256);
+        } catch (error) {
+          if (String(error?.message || error).includes("UNIQUE constraint failed")) {
+            throw new Error("Manifest contains duplicate source object keys");
+          }
+          throw error;
+        }
+        objectCount += 1;
+      },
+    });
+
+    const hash = createHash("sha256");
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let manifestBytes = 0;
+    for await (const chunk of toReadableBody(body)) {
+      let bytes;
+      if (Buffer.isBuffer(chunk)) bytes = chunk;
+      else if (ArrayBuffer.isView(chunk)) bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      else if (chunk instanceof ArrayBuffer) bytes = Buffer.from(chunk);
+      else throw new TypeError("R2 manifest stream emitted a non-byte chunk");
+      manifestBytes += bytes.length;
+      if (!Number.isSafeInteger(manifestBytes) || manifestBytes > maxManifestBytes) {
+        throw new Error("R2 manifest exceeds the configured streaming size limit");
+      }
+      hash.update(bytes);
+      parser.push(decoder.decode(bytes, { stream: true }));
+    }
+    parser.push(decoder.decode(), true);
+    const fields = parser.finish();
+    if (fields.object_count !== objectCount) throw new Error("Manifest object_count does not match the disk-backed entry index");
+    const actualSha256 = hash.digest("hex");
+    if (actualSha256 !== expectedSha256) throw new Error("Manifest SHA-256 metadata mismatch");
+    database.exec("COMMIT");
+    committed = true;
+
+    const selectAll = database.prepare("SELECT ordinal, entry_json FROM manifest_objects ORDER BY ordinal");
+    const selectByKey = database.prepare("SELECT entry_json FROM manifest_objects WHERE object_key = ?");
+    const selectStaged = database.prepare("SELECT ordinal, entry_json, staged_path FROM manifest_objects WHERE staged_path IS NOT NULL ORDER BY ordinal");
+    const updateStaged = database.prepare("UPDATE manifest_objects SET staged_path = ? WHERE ordinal = ?");
+    const insertExisting = database.prepare("INSERT OR IGNORE INTO existing_target_keys(object_key) VALUES (?)");
+    const hasExisting = database.prepare("SELECT 1 AS found FROM existing_target_keys WHERE object_key = ?");
+    const countExisting = database.prepare("SELECT COUNT(*) AS count FROM existing_target_keys");
+    const clearExisting = database.prepare("DELETE FROM existing_target_keys");
+    let closed = false;
+    function assertOpen() { if (closed) throw new Error("Restore manifest store is closed"); }
+    return {
+      format: fields.format, snapshotId: fields.snapshot_id,
+      createdAt: fields.created_at ?? null, sourceBucket: fields.source_bucket ?? null,
+      metadataSha256: actualSha256, manifestBytes, maxBufferedBytes: parser.maxBufferedBytes,
+      get objectCount() { return objectCount; },
+      get totalBytes() { return totalBytes; },
+      get existingTargetCount() { assertOpen(); return Number(countExisting.get().count); },
+      getObjectByKey(key) {
+        assertOpen();
+        const row = selectByKey.get(key);
+        return row ? JSON.parse(row.entry_json) : null;
+      },
+      async *iterateObjects() {
+        assertOpen();
+        const iterator = selectAll.iterate();
+        try { for (const row of iterator) yield { ordinal: Number(row.ordinal), item: JSON.parse(row.entry_json) }; }
+        finally { iterator.return?.(); }
+      },
+      async *iterateStagedObjects() {
+        assertOpen();
+        const iterator = selectStaged.iterate();
+        try {
+          for (const row of iterator) {
+            if (typeof row.staged_path !== "string" || !row.staged_path) throw new Error("Restore manifest staged-object index is malformed");
+            yield { ordinal: Number(row.ordinal), item: JSON.parse(row.entry_json), path: row.staged_path };
+          }
+        } finally { iterator.return?.(); }
+      },
+      setStagedPath(ordinal, path) {
+        assertOpen();
+        if (!Number.isSafeInteger(ordinal) || ordinal < 0 || typeof path !== "string" || !path) throw new TypeError("Restore staged-object path is invalid");
+        const result = updateStaged.run(path, ordinal);
+        if (Number(result.changes) !== 1) throw new Error("Restore staged-object index entry was not found");
+      },
+      clearExistingTargetKeys() { assertOpen(); clearExisting.run(); },
+      hasExistingTargetKey(key) { assertOpen(); return Boolean(hasExisting.get(key)); },
+      markExistingTargetKey(key) {
+        assertOpen();
+        if (typeof key !== "string" || !key) throw new TypeError("Existing restore target key is invalid");
+        insertExisting.run(key);
+      },
+      async close() {
+        if (closed) return;
+        closed = true;
+        try { database.close(); }
+        finally { await rm(directory, { recursive: true, force: true }); }
+      },
+    };
+  } catch (error) {
+    try { if (database && !committed) database.exec("ROLLBACK"); } catch { /* preserve original error */ }
+    try { database?.close(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+    throw error;
+  }
+}
