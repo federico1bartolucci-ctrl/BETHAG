@@ -7,7 +7,7 @@ import {
   restoreMissingObjects,
   assertRestoreTargetComplete,
 } from "./storage-restore-target-inventory.mjs";
-import { withStorageRestoreClientLifecycle } from "./storage-restore-client-lifecycle.mjs";
+import { withStorageRestoreClientLifecycle, fetchStorageRestoreMetadataWithTimeout } from "./storage-restore-client-lifecycle.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -103,7 +103,7 @@ async function main() {
   stage = "R2 bucket jurisdiction lookup";
   const metadataUrl = "https://api.cloudflare.com/client/v4/accounts/" +
     encodeURIComponent(accountId) + "/r2/buckets/" + encodeURIComponent(sourceBucket);
-  const metadataResponse = await fetch(metadataUrl, {
+  const metadataResponse = await fetchStorageRestoreMetadataWithTimeout(fetch, metadataUrl, {
     headers: { Authorization: "Bearer " + cloudflareToken, Accept: "application/json" }
   });
   const metadata = await metadataResponse.json().catch(() => null);
