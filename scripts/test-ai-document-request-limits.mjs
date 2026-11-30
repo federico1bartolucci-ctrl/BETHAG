@@ -130,7 +130,6 @@ for (const path of [
   const boundedDownload = source.indexOf("downloadAiDocumentWithByteLimit(");
   const downloadResultGuard = source.indexOf("downloadResult.allowed", boundedDownload);
   const blobAssignment = source.indexOf("downloadResult.blob", boundedDownload);
-  const sizeGate = source.indexOf("addAiDocumentBlobSize(totalDownloadedBytes, blob.size)");
   const upload = source.search(/requestAiProviderJson\(\s*(?:fetch|aiProcessingDeadline\.fetch)\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 
   assert.ok(planGate >= 0, `${path} must enforce the server-side plan`);
