@@ -49,3 +49,17 @@ All network behavior is simulated. No Supabase, OpenAI, QA or Production request
 - The incoming HTTP request-body read is not separately deadline-wrapped; the shared budget starts when the Supabase client is created, before Auth and data access.
 - Temporary-file cleanup remains best-effort and uses its own per-attempt deadline after the main processing budget expires.
 - Authenticated Final QA remains a separate release gate.
+
+
+## Exact-head CI results
+
+Final branch head: `fc75aca93a7c6c3393ac617f2ee6ecb742e25771`.
+
+- Build run 46443883139: SUCCESS; build job 25/25 steps, PostgreSQL bootstrap 30/30 steps.
+- The `npm test` log includes the 20-file shared-deadline runtime marker and the integration checks for both AI Edge Functions.
+- Deno type-check, Vite production build and public browser smoke: PASS.
+- PostgreSQL 17 baseline, clean-install and 19 canonical migration rehearsal: PASS.
+- Separate Baseline Safety workflow: SKIPPED because this follow-up is stacked on PR #735 rather than targeting main; baseline verification and security parity passed in Build.
+- Authenticated Final QA APP-01..APP-15: SKIPPED.
+
+Intermediate CI failures were diagnosed and fixed on subsequent commits: stale static tests expecting a direct fetch argument were updated to accept the deadline-aware fetch wrapper; the final runtime test now keeps Node's event loop referenced while waiting for the AbortSignal timeout to cancel a stalled response body. No application authorization or plan gate was removed or reordered.
