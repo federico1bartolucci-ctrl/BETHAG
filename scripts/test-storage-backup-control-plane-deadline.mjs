@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { fetchStorageControlPlaneWithTimeout } from "./storage-control-plane-request.mjs";
+import { fetchStorageControlPlaneWithTimeout, consumeSuccessfulControlPlaneJson } from "./storage-control-plane-request.mjs";
 
 const backupScript = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
 const restoreScript = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
@@ -15,9 +15,9 @@ assert.equal(
 assert.doesNotMatch(backupScript, /\bawait fetch\(/,
   "the backup preflight must not leave an unbounded direct Cloudflare fetch");
 assert.equal(
-  (backupScript.match(/payload: await response\.json\(\)(?=\s*[,}])/g) || []).length,
+  (backupScript.match(/^\\s+consumeSuccessfulControlPlaneJson,$/gm) || []).length,
   2,
-  "bucket metadata and Bucket Lock JSON bodies must be consumed inside the deadline",
+  "bucket metadata and Bucket Lock must parse JSON only after a successful HTTP status",
 );
 assert.equal(
   (backupScript.match(/payload: await response\.json\(\)\.catch\(\(\) => null\)/g) || []).length,
@@ -72,6 +72,29 @@ await assert.rejects(
 );
 assert.ok(bodySignal?.aborted, "a response body that stalls after headers must receive the same abort signal");
 console.log("PASS runtime: a stalled Cloudflare response body is aborted at the same deadline.");
+
+
+let errorBodyRead = false;
+const forbiddenResponse = {
+  ok: false,
+  status: 403,
+  json: async () => {
+    errorBodyRead = true;
+    throw new SyntaxError("Cloudflare returned a non-JSON permission error");
+  },
+};
+const forbiddenResult = await fetchStorageControlPlaneWithTimeout(
+  async () => forbiddenResponse,
+  "https://api.cloudflare.com/client/v4/test",
+  {},
+  100,
+  consumeSuccessfulControlPlaneJson,
+);
+assert.equal(forbiddenResult.response.status, 403);
+assert.equal(forbiddenResult.payload, null);
+assert.equal(errorBodyRead, false,
+  "non-2xx bucket metadata and Bucket Lock responses must be handled by HTTP status without parsing the error body");
+console.log("PASS runtime: non-2xx bucket metadata and Bucket Lock responses preserve HTTP status without parsing error bodies.");
 
 const expectedPayload = { success: true, result: { jurisdiction: "eu", rules: [] } };
 const success = await fetchStorageControlPlaneWithTimeout(
