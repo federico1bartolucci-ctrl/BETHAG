@@ -153,7 +153,7 @@ try {
     assert.equal(largeStore.getObjectByKey("documents/bulk-04999.bin").size, Buffer.byteLength("payload-4999"));
   } finally { await largeStore.close(); }
 
-  const invalidMetadataEntry = { ...entries[0], metadata: { origin: 42 } };
+  const invalidMetadataEntry = { ...entries[0], metadata: { "bad key": "value" } };
   const invalidMetadataManifest = {
     ...manifest,
     object_count: 1,
@@ -216,7 +216,7 @@ try {
         existingKeys: invalidPreflight.existingKeys,
         PutObjectCommand, GetObjectCommand, readBodyDigest,
       });
-    }, /invalid user metadata entry/);
+    }, /invalid user metadata HTTP header/);
     assert.equal(invalidSourceReads, 0, "invalid manifest metadata must fail before source blob staging");
     assert.equal(invalidTargetWrites, 0, "invalid manifest metadata must fail before any recovery target write");
   } finally {
@@ -253,6 +253,28 @@ try {
       entry: { ...entries[0], expires: "2026-02-31T00:00:00.000Z" },
       error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
     },
+    {
+      entry: { ...entries[0], expires: "" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], metadata: { "bad:key": "value" } },
+      error: /invalid user metadata HTTP header/,
+    },
+    {
+      entry: { ...entries[0], metadata: { origin: "line1\\r\\nx-injected: yes" } },
+      error: /invalid user metadata HTTP header/,
+    },
+    ...[
+      ["content_type"],
+      ["cache_control"],
+      ["content_disposition"],
+      ["content_encoding"],
+      ["content_language"],
+    ].map(([field]) => ({
+      entry: { ...entries[0], [field]: "safe\\r\\nx-injected: yes" },
+      error: new RegExp("Manifest field " + field + " contains an invalid HTTP header value"),
+    })),
   ];
   for (const invalidCase of invalidMetadataCases) {
     const invalidCaseManifest = { ...manifest, object_count: 1, objects: [invalidCase.entry] };
