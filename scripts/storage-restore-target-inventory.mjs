@@ -224,7 +224,6 @@ export async function* iterateRestoreTargetObjects(
   }
   const seenTokens = new Set();
   let continuationToken;
-  let previousKey;
   let pageCount = 0;
   while (true) {
     pageCount += 1;
@@ -246,10 +245,6 @@ export async function* iterateRestoreTargetObjects(
       if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.Key !== "string" || item.Key.length === 0) {
         throw new Error("Restore target listing contains an object without a valid key");
       }
-      if (previousKey !== undefined && Buffer.compare(Buffer.from(previousKey, "utf8"), Buffer.from(item.Key, "utf8")) >= 0) {
-        throw new Error("Restore target listing returned duplicate or out-of-order object keys");
-      }
-      previousKey = item.Key;
       yield item;
     }
     if (!page.IsTruncated) return;
@@ -285,7 +280,7 @@ export async function inspectExistingRestoreTarget({
   if (storeMode) {
     manifestStore.clearExistingTargetKeys();
     let existingCount = 0;
-    for await (const listed of iterateRestoreTargetObjects(client, bucket, ListObjectsV2Command)) {
+    for await (const listed of iterateRestoreTargetObjects(client, bucket, ListObjectsV2Command, { maxKeys })) {
       await verifyListedTarget(listed, manifestStore.getObjectByKey(listed.Key));
       manifestStore.markExistingTargetKey(listed.Key);
       existingCount += 1;
@@ -360,8 +355,9 @@ export async function assertRestoreTargetComplete({
   }
   const storeMode = manifestStore && typeof manifestStore.getObjectByKey === "function";
   if (storeMode) {
+    manifestStore.clearExistingTargetKeys();
     let targetCount = 0;
-    for await (const listed of iterateRestoreTargetObjects(client, bucket, ListObjectsV2Command)) {
+    for await (const listed of iterateRestoreTargetObjects(client, bucket, ListObjectsV2Command, { maxKeys })) {
       const item = manifestStore.getObjectByKey(listed.Key);
       if (!item) throw new Error("Restore target contains an unexpected object; refusing to mix snapshots: " + JSON.stringify(listed.Key));
       const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
@@ -370,9 +366,12 @@ export async function assertRestoreTargetComplete({
         throw new Error("Restore target completion verification found a content mismatch for " + JSON.stringify(listed.Key));
       }
       assertRestoreObjectMetadataMatches(item, response, listed.Key);
+      manifestStore.markExistingTargetKey(listed.Key);
       targetCount += 1;
     }
-    if (targetCount !== manifestStore.objectCount) throw new Error("Restore target inventory does not exactly match the selected manifest");
+    if (targetCount !== manifestStore.objectCount || manifestStore.existingTargetCount !== targetCount) {
+      throw new Error("Restore target inventory does not exactly match the selected manifest");
+    }
     return { objectCount: targetCount };
   }
   const expected = validateManifestObjects(manifestObjects);

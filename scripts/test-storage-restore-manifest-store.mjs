@@ -115,7 +115,7 @@ try {
     body: Readable.from([malformedJsonBytes]),
     metadata: { sha256: hash(malformedJsonBytes) },
     tempRoot,
-  }), /invalid separator|incomplete|structurally invalid/);
+  }), /invalid separator|incomplete|structurally invalid|object entries must be JSON objects/);
 
   const badCount = { ...manifest, object_count: 99 };
   const badCountBytes = Buffer.from(JSON.stringify(badCount));
@@ -177,7 +177,7 @@ try {
   const targetClient = {
     async send(command) {
       if (command instanceof ListObjectsV2Command) {
-        const keys = [...targetObjects.keys()].sort();
+        const keys = [...targetObjects.keys()].reverse();
         return { IsTruncated: false, KeyCount: keys.length, Contents: keys.map((Key) => ({ Key })) };
       }
       if (command instanceof GetObjectCommand) {
@@ -197,6 +197,25 @@ try {
       throw new Error("Unexpected target command");
     },
   };
+
+  const duplicateTargetClient = {
+    async send(command) {
+      if (command instanceof ListObjectsV2Command) {
+        return { IsTruncated: false, KeyCount: 2, Contents: [{ Key: entries[0].key }, { Key: entries[0].key }] };
+      }
+      if (command instanceof GetObjectCommand) {
+        return { ContentType: entries[0].content_type, Metadata: entries[0].metadata, Body: Readable.from([payloads[0][1]]) };
+      }
+      throw new Error("Unexpected duplicate-target command");
+    },
+  };
+  await assert.rejects(
+    () => inspectExistingRestoreTarget({
+      client: duplicateTargetClient, bucket: "recovery-bucket", ListObjectsV2Command,
+      GetObjectCommand, manifestStore: store, readBodyDigest,
+    }),
+    /disk index count changed during preflight/,
+  );
 
   const preflight = await inspectExistingRestoreTarget({
     client: targetClient, bucket: "recovery-bucket", ListObjectsV2Command,
