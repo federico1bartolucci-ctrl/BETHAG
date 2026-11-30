@@ -105,6 +105,20 @@ assert.equal(calls, 1);
 console.log("PASS runtime: HTTP-date Retry-After is parsed and delays beyond the cleanup budget are not retried early.");
 
 calls = 0;
+const fallbackRetryStartedAt = Date.now();
+const fallbackRetry = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return calls === 1
+    ? { ok: false, status: 429, headers: new Headers({ "Retry-After": "invalid" }) }
+    : { ok: true, status: 204 };
+}, "sk-test", "file_retry_after_fallback");
+assert.deepEqual(fallbackRetry, { ok: true, status: 204, attempts: 2 });
+assert.equal(calls, 2);
+assert.ok(Date.now() - fallbackRetryStartedAt >= 200,
+  "an absent or invalid HTTP 429 Retry-After must use the bounded fallback delay");
+console.log("PASS runtime: HTTP 429 with an invalid Retry-After uses the bounded fallback delay.");
+
+calls = 0;
 const permanentFailure = await deleteTemporaryOpenAIFile(async () => {
   calls += 1;
   return { ok: false, status: 401 };
