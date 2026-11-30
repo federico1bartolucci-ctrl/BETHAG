@@ -250,32 +250,6 @@ export async function downloadAiDocumentWithByteLimit(
     };
   }
 
-  const contentLength = response.headers?.get?.("content-length");
-  if (typeof contentLength === "string" && /^\d+$/.test(contentLength.trim())) {
-    const declaredBytes = Number(contentLength);
-    if (Number.isSafeInteger(declaredBytes) && declaredBytes > AI_DOCUMENT_MAX_FILE_BYTES) {
-      cancelResponseBody();
-      return {
-        allowed: false,
-        status: 413,
-        code: "AI_DOCUMENT_FILE_TOO_LARGE",
-        message: "Ogni documento destinato all'analisi AI deve essere inferiore o uguale a 50 MB.",
-      };
-    }
-    if (
-      Number.isSafeInteger(declaredBytes) &&
-      currentTotalBytes + declaredBytes > AI_DOCUMENT_MAX_TOTAL_BYTES
-    ) {
-      cancelResponseBody();
-      return {
-        allowed: false,
-        status: 413,
-        code: "AI_DOCUMENT_BATCH_TOO_LARGE",
-        message: "La dimensione complessiva dei documenti per una singola analisi AI non può superare 100 MB.",
-      };
-    }
-  }
-
   const reader = response.body?.getReader?.();
   if (!reader) {
     cancelResponseBody();
