@@ -29,6 +29,7 @@ Extended the existing `scripts/test-ai-request-body.mjs`, which is already inclu
 - a stalled incoming body cancelled when the shared processing deadline expires;
 - early rejection and cancellation for an oversized Content-Length;
 - streamed-byte enforcement when Content-Length is absent;
+- client-disconnect cancellation of the incoming body reader;
 - both Edge Functions using the shared bounded reader before parsing, membership lookup, plan checks, Storage or OpenAI operations;
 - no unbounded `req.text()` or `req.json()` path remains.
 
