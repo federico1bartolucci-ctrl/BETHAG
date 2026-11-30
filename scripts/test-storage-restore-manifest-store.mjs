@@ -262,7 +262,7 @@ try {
       error: /invalid user metadata HTTP header/,
     },
     {
-      entry: { ...entries[0], metadata: { origin: "line1\\r\\nx-injected: yes" } },
+      entry: { ...entries[0], metadata: { origin: "line1\r\nx-injected: yes" } },
       error: /invalid user metadata HTTP header/,
     },
     ...[
@@ -272,7 +272,7 @@ try {
       ["content_encoding"],
       ["content_language"],
     ].map(([field]) => ({
-      entry: { ...entries[0], [field]: "safe\\r\\nx-injected: yes" },
+      entry: { ...entries[0], [field]: "safe\r\nx-injected: yes" },
       error: new RegExp("Manifest field " + field + " contains an invalid HTTP header value"),
     })),
   ];
