@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { withStorageRestoreClientLifecycle } from "./storage-restore-client-lifecycle.mjs";
+
+const script = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
+const packageJson = JSON.parse(await readFile("package.json", "utf8"));
+
+assert.match(script, /withStorageRestoreClientLifecycle/);
+assert.match(script, /createR2Client:\s*\(\)\s*=>\s*new S3Client/);
+assert.match(script, /createSupabaseClient:\s*apply\s*\?\s*\(\)\s*=>\s*new S3Client/);
+assert.doesNotMatch(script, /\b(?:r2|supabase)\??\.destroy\(/);
+assert.ok(
+  script.indexOf("console.log(JSON.stringify(summary") > script.indexOf("const summary = await withStorageRestoreClientLifecycle"),
+  "the restore success summary must be emitted only after lifecycle cleanup completes",
+);
+assert.equal(
+  (packageJson.scripts.test.match(/node scripts\/test-storage-restore-client-lifecycle\.mjs/g) || []).length,
+  1,
+  "the restore client lifecycle regression must be registered exactly once in npm test",
+);
+
+function fakeClient(name, events, destroyError) {
+  return {
+    async send() { return { ok: true }; },
+    async destroy() {
+      events.push("destroy:" + name);
+      if (destroyError) throw destroyError;
+    },
+  };
+}
+
+// Dry-run owns only the R2 client and closes it after successful work.
+{
+  const events = [];
+  const result = await withStorageRestoreClientLifecycle({
+    createR2Client: () => fakeClient("r2", events),
+    run: async ({ r2, supabase }) => {
+      assert.ok(r2);
+      assert.equal(supabase, undefined);
+      events.push("run");
+      return "dry-run";
+    },
+  });
+  assert.equal(result, "dry-run");
+  assert.deepEqual(events, ["run", "destroy:r2"]);
+}
+
+// Apply owns both clients and attempts cleanup in reverse construction order.
+{
+  const events = [];
+  await withStorageRestoreClientLifecycle({
+    createR2Client: () => fakeClient("r2", events),
+    createSupabaseClient: () => fakeClient("supabase", events),
+    run: async ({ r2, supabase }) => {
+      assert.ok(r2 && supabase);
+      events.push("run");
+    },
+  });
+  assert.deepEqual(events, ["run", "destroy:supabase", "destroy:r2"]);
+}
+
+// A restore failure remains the primary error when cleanup succeeds.
+{
+  const events = [];
+  const failure = new Error("manifest integrity failed");
+  await assert.rejects(
+    withStorageRestoreClientLifecycle({
+      createR2Client: () => fakeClient("r2", events),
+      createSupabaseClient: () => fakeClient("supabase", events),
+      run: async () => { throw failure; },
+    }),
+    (error) => error === failure,
+  );
+  assert.deepEqual(events, ["destroy:supabase", "destroy:r2"]);
+}
+
+// If recovery-client construction fails, the already-created R2 client is still closed.
+{
+  const events = [];
+  const failure = new Error("recovery client construction failed");
+  await assert.rejects(
+    withStorageRestoreClientLifecycle({
+      createR2Client: () => fakeClient("r2", events),
+      createSupabaseClient: () => { throw failure; },
+      run: async () => { assert.fail("restore work must not start"); },
+    }),
+    (error) => error === failure,
+  );
+  assert.deepEqual(events, ["destroy:r2"]);
+}
+
+// A failing Supabase destroy must not prevent the R2 destroy attempt.
+{
+  const events = [];
+  const supabaseCleanupFailure = new Error("supabase destroy failed");
+  await assert.rejects(
+    withStorageRestoreClientLifecycle({
+      createR2Client: () => fakeClient("r2", events),
+      createSupabaseClient: () => fakeClient("supabase", events, supabaseCleanupFailure),
+      run: async () => { events.push("run"); },
+    }),
+    (error) => error instanceof AggregateError &&
+      error.errors.length === 1 &&
+      error.errors[0].cause === supabaseCleanupFailure,
+  );
+  assert.deepEqual(events, ["run", "destroy:supabase", "destroy:r2"]);
+}
+
+// Both cleanup attempts run and both failures remain inspectable.
+{
+  const events = [];
+  const operationFailure = new Error("restore operation failed");
+  const supabaseCleanupFailure = new Error("supabase destroy failed");
+  const r2CleanupFailure = new Error("r2 destroy failed");
+  await assert.rejects(
+    withStorageRestoreClientLifecycle({
+      createR2Client: () => fakeClient("r2", events, r2CleanupFailure),
+      createSupabaseClient: () => fakeClient("supabase", events, supabaseCleanupFailure),
+      run: async () => { throw operationFailure; },
+    }),
+    (error) => error instanceof AggregateError &&
+      error.cause === operationFailure &&
+      error.errors.length === 3 &&
+      error.errors[0] === operationFailure &&
+      error.errors[1].cause === supabaseCleanupFailure &&
+      error.errors[2].cause === r2CleanupFailure,
+  );
+  assert.deepEqual(events, ["destroy:supabase", "destroy:r2"]);
+}
+
+// A cleanup failure after successful work prevents a false success result.
+{
+  const events = [];
+  const cleanupFailure = new Error("r2 destroy failed");
+  await assert.rejects(
+    withStorageRestoreClientLifecycle({
+      createR2Client: () => fakeClient("r2", events, cleanupFailure),
+      run: async () => { events.push("run"); return "must-not-be-reported"; },
+    }),
+    (error) => error instanceof AggregateError &&
+      error.errors.length === 1 &&
+      error.errors[0].cause === cleanupFailure,
+  );
+  assert.deepEqual(events, ["run", "destroy:r2"]);
+}
+
+console.log("PASS: R2 restore S3 clients are cleaned up after success, operation failure, and recovery-client construction failure.");
+console.log("PASS: R2 restore attempts every client cleanup and never reports success when cleanup fails.");

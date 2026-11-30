@@ -11,11 +11,14 @@ assert.match(script, /--apply/);
 assert.match(script, /RESTORE_CONFIRM_TARGET/);
 assert.match(script, /targetBucket === sourceBucket/);
 assert.match(script, /SUPABASE_RESTORE_S3_ENDPOINT/);
-assert.match(script, /const supabase = apply \? new S3Client/);
+assert.match(script, /withStorageRestoreClientLifecycle/);
+assert.match(script, /createR2Client:\s*\(\)\s*=>\s*new S3Client/);
+assert.match(script, /createSupabaseClient:\s*apply\s*\?\s*\(\)\s*=>\s*new S3Client/);
 assert.match(script, /target_preflight: apply/);
 assert.match(script, /MATCHING_PARTIAL_RESTORE_VERIFIED/);
 assert.match(script, /RESTORE_VERIFIED/);
-assert.match(script, /supabase\?\.destroy\(\)/);
+assert.doesNotMatch(script, /\b(?:r2|supabase)\??\.destroy\(/,
+  "the restore entry point must delegate all client cleanup to the lifecycle owner");
 assert.match(script, /SUPABASE_RESTORE_S3_ACCESS_KEY_ID/);
 assert.match(script, /separate Supabase project/);
 assert.match(script, /original Supabase Storage bucket/);
