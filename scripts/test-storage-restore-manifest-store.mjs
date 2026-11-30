@@ -266,7 +266,7 @@ try {
       error: /invalid user metadata HTTP header/,
     },
     {
-      entry: { ...entries[0], metadata: { origin: "bad\\u0000value" } },
+      entry: { ...entries[0], metadata: { origin: "bad\u0000value" } },
       error: /invalid user metadata HTTP header/,
     },
     ...[
