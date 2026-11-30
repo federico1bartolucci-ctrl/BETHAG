@@ -14,7 +14,7 @@ The runtime fixture models a manifest with `metadata: { origin: 42 }`, a valid s
 ## Correction
 
 - Validate optional `content_type`, `cache_control`, `content_disposition`, `content_encoding`, and `content_language` as strings or null.
-- Validate `expires` as a parseable date string or null.
+- Validate `expires` as a canonical ISO-8601 UTC timestamp or null; reject impossible calendar dates that JavaScript Date would otherwise normalize.
 - Validate every user metadata value as a string.
 - Reject blank user metadata keys and case-insensitive duplicate keys.
 - Perform all checks while parsing each manifest entry, before the manifest store is returned and before staging or target writes.
@@ -27,7 +27,7 @@ Coverage includes:
 - non-string user metadata value;
 - duplicate case-insensitive metadata keys;
 - non-string Content-Type and Cache-Control;
-- numeric and malformed expiry values;
+- numeric, malformed and impossible calendar expiry values;
 - end-to-end ordering assertion that invalid metadata causes zero source blob reads and zero recovery-target writes.
 
 ## Safety
