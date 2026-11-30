@@ -48,9 +48,10 @@ assert.deepEqual(
   "an uncertain insert must close the form, refresh authoritative state, then notify before another attempt",
 );
 
+const definiteCreateOutcome = { status: "failed", error: { message: "permission denied" } };
 const definiteCreateEvents = [];
 const definiteCreateFailure = await handleInsurancePolicyCreateFailure({
-  outcome: failedInsert,
+  outcome: definiteCreateOutcome,
   resetForm: () => definiteCreateEvents.push("form-closed"),
   reloadPolicies: async () => definiteCreateEvents.push("refresh"),
   notify: message => definiteCreateEvents.push(`notify:${message}`),
@@ -58,7 +59,7 @@ const definiteCreateFailure = await handleInsurancePolicyCreateFailure({
 assert.equal(definiteCreateFailure.status, "failed");
 assert.deepEqual(
   definiteCreateEvents,
-  [`notify:${getInsurancePolicyRequestFailureMessage(failedInsert, "create")}`],
+  [`notify:${getInsurancePolicyRequestFailureMessage(definiteCreateOutcome, "create")}`],
   "a definite database rejection must preserve the form for correction and must not perform an unnecessary refresh",
 );
 
@@ -115,11 +116,11 @@ assert.ok(saveStart >= 0 && deleteStart > saveStart, "save and delete handlers m
 const save = component.slice(saveStart, deleteStart);
 const deletion = component.slice(deleteStart);
 
-assert.match(main, /import \{ getInsurancePolicyRequestFailureMessage, runInsurancePolicyMutation, runInsurancePolicyRequest \} from ["']\.\/lib\/insurancePolicyMutationRequest\.mjs["']/);
+assert.match(main, /import \{ getInsurancePolicyRequestFailureMessage, handleInsurancePolicyCreateFailure, runInsurancePolicyMutation, runInsurancePolicyRequest \} from ["']\.\/lib\/insurancePolicyMutationRequest\.mjs["']/);
 assert.match(save, /const condominiumOutcome = await runInsurancePolicyRequest\(\(\) => supabase[\s\S]*?\.maybeSingle\(\)\)/);
 assert.match(save, /getInsurancePolicyRequestFailureMessage\(condominiumOutcome, "lookup"\)/);
 assert.match(save, /const insertOutcome = await runInsurancePolicyRequest\(\(\) => supabase[\s\S]*?\.insert\(payload\)\)/);
-assert.match(save, /getInsurancePolicyRequestFailureMessage\(insertOutcome, "create"\)/);
+assert.match(save, /await handleInsurancePolicyCreateFailure\(\{/);
 assert.match(save, /await handleInsurancePolicyCreateFailure\(\{/);
 assert.doesNotMatch(save, /alert\(getInsurancePolicyRequestFailureMessage\(insertOutcome, "create"\)\)/, "uncertain insert handling must reconcile state instead of only asking the user to reload");
 assert.match(save, /if \(insertOutcome\.status !== "completed"\)/);
