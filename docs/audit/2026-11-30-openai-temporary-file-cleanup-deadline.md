@@ -6,6 +6,10 @@ The AI provider deadline added in PR #706 covers file upload and Responses API a
 
 The older PR #199 introduced retry and HTTP-status handling, but its branch is based on main at `29ae2870618069e59c21c0c1ae5c642be2f1ca1b` and is 146 commits behind current main. It is not safe to integrate independently. This follow-up carries forward its idempotent 404, retry and permanent-4xx behavior while adding a bounded deadline on the current AI provider chain.
 
+## Additional finding — HTTP 408 classification
+
+HTTP 408 (Request Timeout) was treated as a permanent 4xx response, so the helper returned after the first attempt instead of using its bounded retry. A deterministic 408-then-204 response reproduced the missed recovery path.
+
 ## Reproduction
 
 The runtime regression injects a DELETE fetch implementation that never resolves until its AbortSignal fires. Before this correction, the cleanup promise remained pending indefinitely. A second deterministic case returns HTTP 204 while exposing a response-body cancellation promise that never settles; the cleanup helper must not await that unused body cancellation.
@@ -29,6 +33,7 @@ Added `scripts/test-openai-temporary-file-cleanup.mjs` and registered it exactly
 
 - HTTP 204 success and response-body cancellation;
 - HTTP 404 idempotent success;
+- transient 408 Request Timeout retry and success, plus retry exhaustion;
 - transient 503 retry and success;
 - permanent 401 without retry;
 - retry exhaustion;
