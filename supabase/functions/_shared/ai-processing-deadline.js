@@ -40,7 +40,7 @@ export function createAiProcessingDeadline(
       return Promise.reject(new TypeError("AbortSignal.timeout is required for bounded AI processing"));
     }
 
-    const deadlineSignal = AbortSignal.timeout(Math.max(1, Math.floor(remaining)));
+    const deadlineSignal = AbortSignal.timeout(Math.max(1, Math.ceil(remaining)));
     let signal = deadlineSignal;
     if (init?.signal) {
       if (typeof AbortSignal.any !== "function") {
