@@ -63,3 +63,7 @@ The SQL is under `supabase/rebuild/proposed-forward-migrations/`, not `supabase/
 ## Safety
 
 No QA/Production database or Storage access or writes. No main changes, merge, deploy, reset or manual workflow dispatch.
+
+## Current-main integration follow-up
+
+During the current-main replay, the state-guard regression was found in the PR file set but was not actually registered in `npm test`. It is now registered exactly once. The PostgreSQL 17 concurrency rehearsal remains a separate isolated Build workflow step, and the local date regression remains registered exactly once. The replacement PR is based on current `main`; both proposed SQL and test paths are preserved without applying migrations to shared environments.
