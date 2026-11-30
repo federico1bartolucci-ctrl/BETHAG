@@ -37,3 +37,7 @@ The existing work-document PRs cover insert/delete failures and malformed reads,
 - No main changes, merge, deploy, reset or manual workflow dispatch.
 - The new SQL is not in supabase/migrations; promotion requires review, exact hash approval and a new migration freeze.
 - Final authenticated QA APP-01..APP-15 remains separate and is not claimed by this PR.
+
+## Current-main referential-integrity follow-up
+
+The proposed RPC now also validates every requested `document_id` against `documents.legacy_id` in the same workspace and condominium before idempotent success or writes. The link table has no foreign key to the legacy document ID, so this explicit guard prevents orphan links and cross-workspace/cross-condominium references. PGlite regressions cover missing, other-workspace and other-condominium IDs; the isolated PostgreSQL concurrency rehearsal mirrors the workspace/legacy-ID unique index. The proposal remains unapplied to QA and Production.
