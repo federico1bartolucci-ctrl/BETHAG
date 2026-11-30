@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { loadWorkspaceKeysetRows } from "./workspaceKeysetPagination.mjs";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
@@ -102,22 +103,7 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
     table: string,
     columns = "*",
     orderBy = "created_at"
-  ) => {
-    const rows: any[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      const { data, error } = await client
-        .from(table)
-        .select(columns)
-        .eq("workspace_id", workspaceId)
-        .order(orderBy, { ascending: true })
-        .range(offset, offset + 999);
-      if (error) throw error;
-      const batch = data ?? [];
-      rows.push(...batch);
-      if (batch.length < 1000) break;
-    }
-    return { data: rows, error: null };
-  };
+  ) => loadWorkspaceKeysetRows(client, table, workspaceId, { columns, orderBy });
   const loadWorkspaceCondominiumMembers = async () => {
     const rows: any[] = [];
     for (let offset = 0; ; offset += 1000) {
@@ -166,12 +152,12 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
     supabase.from("communications").select("*").eq("workspace_id", workspaceId),
     supabase.from("condominium_requests").select("*").eq("workspace_id", workspaceId),
     supabase.from("condominium_works").select("*").eq("workspace_id", workspaceId).order("created_at"),
-    supabase.from("condominium_fiscal_years").select("*").eq("workspace_id", workspaceId).order("start_date"),
-    supabase.from("condominium_ledger_entries").select("*").eq("workspace_id", workspaceId).order("entry_date"),
-    supabase.from("condominium_funds").select("*").eq("workspace_id", workspaceId).order("created_at"),
-    supabase.from("condominium_expense_allocations").select("*").eq("workspace_id", workspaceId).order("created_at"),
-    supabase.from("condominium_tax_obligations").select("*").eq("workspace_id", workspaceId).order("due_date"),
-    supabase.from("condominium_legal_cases").select("*").eq("workspace_id", workspaceId).order("created_at"),
+    loadWorkspaceRows("condominium_fiscal_years", "*", "start_date"),
+    loadWorkspaceRows("condominium_ledger_entries", "*", "entry_date"),
+    loadWorkspaceRows("condominium_funds"),
+    loadWorkspaceRows("condominium_expense_allocations"),
+    loadWorkspaceRows("condominium_tax_obligations", "*", "due_date"),
+    loadWorkspaceRows("condominium_legal_cases"),
     supabase.from("portal_access").select("*").eq("workspace_id", workspaceId).order("created_at"),
     supabase.from("workspace_members").select("*").eq("workspace_id", workspaceId).eq("role", "collaborator").order("created_at"),
     loadWorkspaceRows(
