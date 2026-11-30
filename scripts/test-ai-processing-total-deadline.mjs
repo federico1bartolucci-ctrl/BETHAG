@@ -46,6 +46,8 @@ const response = await bodyDeadline.fetch("https://supabase.invalid/storage/obje
 assert.equal(response.status, 200);
 assert.ok(responseSignal instanceof AbortSignal);
 const reader = response.body.getReader();
+await new Promise((resolve) => setTimeout(resolve, 50));
+assert.equal(responseSignal.aborted, true);
 await assert.rejects(reader.read());
 assert.equal(responseSignal.aborted, true);
 assert.equal(bodyDeadline.expired(), true);
