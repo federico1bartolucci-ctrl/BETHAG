@@ -265,6 +265,10 @@ try {
       entry: { ...entries[0], metadata: { origin: "line1\r\nx-injected: yes" } },
       error: /invalid user metadata HTTP header/,
     },
+    {
+      entry: { ...entries[0], metadata: { origin: "bad\\u0000value" } },
+      error: /invalid user metadata HTTP header/,
+    },
     ...[
       ["content_type"],
       ["cache_control"],
