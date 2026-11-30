@@ -26,8 +26,8 @@ function sourceChangedError(key, detail) {
 
 /**
  * Pin a source GetObject request to the version observed by ListObjectsV2 or
- * the first digest read. Prefer the S3 entity tag; fall back to the source
- * LastModified validator only when an ETag is unavailable.
+ * the first digest read. Prefer the S3 entity tag and include VersionId when
+ * available; reject LastModified-only identity because it is not sufficiently strong.
  */
 export function createConditionalSourceGetObjectInput(bucket, key, expected) {
   if (typeof bucket !== "string" || bucket.trim().length === 0) {
