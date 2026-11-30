@@ -1,22 +1,70 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-const source=await readFile("src/lib/bethagBackend.ts","utf8");
-const start=source.indexOf("export async function confirmCondominiumInvoice");
-const end=source.indexOf("export async function ",start+1);
-const block=source.slice(start,end>start?end:undefined);
-const snippetStart=block.indexOf("const containedMatches");
-const snippetEnd=block.indexOf("\n        supplierId = containedMatches",snippetStart);
-const snippet=block.slice(snippetStart,snippetEnd >= 0 ? snippetEnd + 80 : undefined);
-assert.ok(snippet.includes(".filter("),"fallback gathers all candidates, not first match");
-assert.ok(snippet.includes("containedMatches.length > 1"),"ambiguous candidates rejected");
-assert.ok(snippet.includes("throw new Error"),"manual selection required for ambiguous names");
-assert.ok(snippet.includes("containedMatches[0]?.id"),"only single candidate can auto-link");
-const vatStart=block.indexOf("const byVatMatches");
-const vatEnd=block.indexOf("} else if (supplierName)",vatStart);
-const vatSnippet=block.slice(vatStart,vatEnd>vatStart?vatEnd:undefined);
-assert.ok(vatSnippet.includes(".filter("),"VAT matching gathers all candidates");
-assert.ok(vatSnippet.includes("byVatMatches.length > 1"),"duplicate VAT candidates are rejected");
-assert.ok(vatSnippet.includes("throw new Error"),"duplicate VAT requires manual supplier selection");
-assert.ok(vatSnippet.includes("byVatMatches.length === 1"),"VAT match auto-links only when unique");
-assert.ok(vatSnippet.includes("byVatMatches[0].id"),"single VAT candidate ID is used");
-console.log("Supplier ambiguity guards passed.");
+import { resolveInvoiceSupplierMatch } from "../src/lib/invoiceSupplierMatching.mjs";
+
+const supplier = (id, name, vatNumber = "") => ({ id, name, data: { vatNumber } });
+
+assert.throws(
+  () => resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Alpha Srl", "IT123"), supplier("b", "Beta Srl", "IT123")],
+    supplierName: "Alpha Srl",
+    supplierVatNumber: "IT123",
+  }),
+  /più fornitori/,
+  "duplicate VAT matches require manual selection",
+);
+assert.equal(
+  resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Alpha Srl", "IT123"), supplier("b", "Beta Srl", "IT456")],
+    supplierName: "Alpha Srl",
+    supplierVatNumber: "IT123",
+  }),
+  "a",
+  "a unique VAT match is selected",
+);
+assert.throws(
+  () => resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Studio Alfa"), supplier("b", "Studio Alfa Tecnica")],
+    supplierName: "Alfa",
+    supplierVatNumber: "",
+  }),
+  /più anagrafiche/,
+  "ambiguous partial-name matches require manual selection",
+);
+assert.equal(
+  resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Studio Alfa"), supplier("b", "Studio Alfa Tecnica")],
+    supplierName: "Studio Alfa",
+    supplierVatNumber: "",
+  }),
+  "a",
+  "an exact name match remains deterministic",
+);
+assert.throws(
+  () => resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Alpha Srl", "IT999")],
+    supplierName: "Alpha Srl",
+    supplierVatNumber: "IT123",
+  }),
+  /non coincide/,
+  "an exact-name match with conflicting VAT is rejected",
+);
+assert.equal(
+  resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "3M Italia"), supplier("b", "6M Italia")],
+    supplierName: "3M Italia",
+    supplierVatNumber: "",
+  }),
+  "a",
+  "digit-bearing supplier names remain distinct after Unicode normalization",
+);
+assert.equal(
+  resolveInvoiceSupplierMatch({
+    supplierRows: [supplier("a", "Alpha Srl")],
+    supplierName: "Unknown Supplier",
+    supplierVatNumber: "",
+  }),
+  null,
+  "no match remains unresolved",
+);
+
+console.log("Supplier ambiguity runtime regression passed.");
