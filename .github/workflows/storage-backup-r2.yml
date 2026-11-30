@@ -11,6 +11,8 @@ on:
       - ".github/workflows/storage-backup-r2.yml"
       - "scripts/backup-supabase-storage-to-r2.mjs"
       - "scripts/storage-backup-list-all.mjs"
+      - "scripts/storage-backup-disk-state.mjs"
+      - "scripts/storage-backup-source-signature.mjs"
 
 permissions:
   contents: read
