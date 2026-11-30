@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
-import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
+import { parseAiRequestBody, readAiRequestBodyWithDeadline } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
 import { deleteTemporaryOpenAIFile } from "../_shared/openai-file-cleanup.js";
@@ -19,7 +19,7 @@ try{
 const auth=req.headers.get("Authorization");if(!auth)return json({error:"Autenticazione richiesta."},401);
 const url=Deno.env.get("SUPABASE_URL")??"";const key=Deno.env.get("SUPABASE_PUBLISHABLE_KEY")??Deno.env.get("SUPABASE_ANON_KEY")??"";const openai=Deno.env.get("OPENAI_API_KEY")??"";if(!url||!key)return json({error:"Configurazione Supabase non disponibile."},503);
 const sb=createClient(url,key,{global:{headers:{Authorization:auth},fetch:aiProcessingDeadline.fetch}});aiProcessingDeadline.start();const {data:{user},error:userError}=await sb.auth.getUser();if(userError||!user)return json({error:"Sessione non valida."},401);
-const parsedBody=parseAiRequestBody(await req.text());if(!parsedBody.ok){const message=parsedBody.code==="AI_REQUEST_BODY_INVALID"?"Corpo JSON non valido.":"Workspace o documenti mancanti o non validi.";return json({error:message,code:parsedBody.code},400);}const {workspaceId,files}=parsedBody.value;
+const requestBody=await readAiRequestBodyWithDeadline(req,aiProcessingDeadline);if(!requestBody.ok){if(requestBody.code==="AI_PROCESSING_DEADLINE_EXCEEDED")return deadlineResponse();return json({error:"Corpo della richiesta troppo grande.",code:requestBody.code},413);}const parsedBody=parseAiRequestBody(requestBody.text);if(!parsedBody.ok){const message=parsedBody.code==="AI_REQUEST_BODY_INVALID"?"Corpo JSON non valido.":"Workspace o documenti mancanti o non validi.";return json({error:message,code:parsedBody.code},400);}const {workspaceId,files}=parsedBody.value;
 const {data:m,error:membershipError}=await sb.from("workspace_members").select("role,active,permissions").eq("workspace_id",workspaceId).eq("user_id",user.id).eq("active",true).maybeSingle();if(membershipError)throw membershipError;
 if(!m)return json({error:"Non disponi dell'autorizzazione per i documenti."},403);const allowed=m.role==="admin"||(m.role==="collaborator"&&Array.isArray(m.permissions)&&m.permissions.includes("documenti"));if(!allowed)return json({error:"Non disponi dell'autorizzazione per i documenti."},403);
 if(Deno.env.get("BETHAG_AI_ENABLED")!=="true")return json({error:"Funzioni AI temporaneamente disattivate durante la fase di progettazione.",code:"AI_DISABLED"},503);
