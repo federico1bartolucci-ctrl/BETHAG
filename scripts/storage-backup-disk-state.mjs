@@ -57,6 +57,7 @@ export async function createBackupDiskState() {
   let manifestEntriesFinished = false;
   let manifestCount = 0;
   let indexBuilding = true;
+  let indexTransactionStarted = false;
   let closed = false;
 
   async function finishManifestEntries() {
@@ -80,14 +81,21 @@ export async function createBackupDiskState() {
     finishExistingBlobIndex() {
       if (closed) throw new Error("Storage backup disk state is closed");
       if (indexBuilding) {
+        if (!indexTransactionStarted) {
+          throw new Error("Existing Storage blob index transaction was not started");
+        }
         database.exec("COMMIT");
+        indexTransactionStarted = false;
         indexBuilding = false;
       }
     },
 
     beginExistingBlobIndex() {
-      if (closed || !indexBuilding) throw new Error("Existing Storage blob index cannot be restarted");
+      if (closed || !indexBuilding || indexTransactionStarted) {
+        throw new Error("Existing Storage blob index cannot be restarted");
+      }
       database.exec("BEGIN IMMEDIATE");
+      indexTransactionStarted = true;
     },
 
     findRecentBlob(hash, now, refreshMs) {
@@ -166,9 +174,16 @@ export async function createBackupDiskState() {
         await finishManifestEntries();
       } finally {
         try {
-          database.close();
+          if (indexTransactionStarted) {
+            database.exec("ROLLBACK");
+            indexTransactionStarted = false;
+          }
         } finally {
-          await rm(directory, { recursive: true, force: true });
+          try {
+            database.close();
+          } finally {
+            await rm(directory, { recursive: true, force: true });
+          }
         }
       }
     },
