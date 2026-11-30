@@ -6,6 +6,7 @@ const blobIntegrity = await readFile("scripts/storage-backup-blob-integrity.mjs"
 const sourceReadConsistency = await readFile("scripts/storage-backup-source-read-consistency.mjs", "utf8");
 const diskState = await readFile("scripts/storage-backup-disk-state.mjs", "utf8");
 const sourceSignature = await readFile("scripts/storage-backup-source-signature.mjs", "utf8");
+const listingHelper = await readFile("scripts/storage-backup-list-all.mjs", "utf8");
 const workflow = await readFile(".github/workflows/storage-backup-r2.yml", "utf8");
 const runbook = await readFile("docs/STORAGE_BACKUP_R2.md", "utf8");
 const sdkAudit = await readFile("scripts/audit-r2-sdk-dependencies.mjs", "utf8");
@@ -69,6 +70,9 @@ assert.match(script, /hasBlobsExpiry/);
 assert.match(script, /for await \(const item of iterateStorageObjects\(destination/);
 assert.match(script, /for await \(const listed of iterateStorageObjects\(source/);
 assert.doesNotMatch(script, /listAllStorageObjects|const sourceObjects =|const existingBlobObjects =|const sourceObjectsAfter =|const blobsByHash = new Map|const manifestObjects =/);
+assert.match(listingHelper, /MAX_LIST_PAGES = 10_000/);
+assert.match(listingHelper, /inconsistent KeyCount metadata/);
+assert.match(listingHelper, /not in strictly increasing UTF-8 order/);
 assert.match(diskState, /DatabaseSync/);
 assert.match(diskState, /CREATE TABLE existing_blobs/);
 assert.match(diskState, /CREATE INDEX existing_blobs_recent/);
