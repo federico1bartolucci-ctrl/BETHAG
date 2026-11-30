@@ -87,5 +87,9 @@ assert.match(script, /withStorageBackupClientLifecycle\(/);
 assert.match(script, /createDestination:\s*\(\)\s*=>\s*new S3Client\(/);
 assert.match(script, /run:\s*async\s*\(\{\s*source,\s*destination\s*\}\)\s*=>/);
 assert.doesNotMatch(script, /source\.destroy\(\)|destination\.destroy\(\)/);
+assert.match(script, /storageBackupCleanupErrors/);
+assert.match(script, /let successSummary;/);
+assert.match(script, /successSummary = \{/);
+assert.match(script, /console\.log\(JSON\.stringify\(successSummary, null, 2\)\)/);
 
 console.log("PASS: Storage backup S3 clients are destroyed after success, operation failure, and destination-construction failure.");
