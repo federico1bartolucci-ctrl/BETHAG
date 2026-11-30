@@ -33,12 +33,13 @@ for (const path of workflows) {
   assert.doesNotMatch(workflow, /^        default:/m,
     path + ": target_ref must not have an implicit default.");
   assert.match(workflow, /^    if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.confirm_shared_qa_mutation == 'yes'$/m,
+
+
+    path + ": dispatch must originate from main.");
 assert.match(workflow, /^      confirm_shared_qa_mutation:$/m,
   "Explicit shared-QA confirmation input must exist.");
 assert.match(workflow, /^        default: "no"$/m,
   "Shared-QA confirmation must default to no.");
-
-    path + ": dispatch must originate from main.");
   assert.match(workflow, /^          ref: cap-consolidation-20261123$/m,
     path + ": checkout must start from the trusted CAP branch.");
   assert.match(workflow, /^          persist-credentials: false$/m,
