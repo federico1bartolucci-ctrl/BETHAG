@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { createRestoreManifestStore } from "./storage-restore-manifest-store.mjs";
+import { stageVerifiedRestoreObjects, readStagedRestoreObjects } from "./storage-restore-staging.mjs";
+import {
+  inspectExistingRestoreTarget,
+  restoreMissingObjects,
+  assertRestoreTargetComplete,
+  readBodyDigest,
+} from "./storage-restore-target-inventory.mjs";
+
+class GetObjectCommand { constructor(input) { this.input = input; } }
+class ListObjectsV2Command { constructor(input) { this.input = input; } }
+class PutObjectCommand { constructor(input) { this.input = input; } }
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const tempRoot = await mkdtemp(join(tmpdir(), "bethag-restore-manifest-test-"));
+const payloads = [
+  ["documents/a.pdf", Buffer.from("alpha-pdf")],
+  ["documents/b.pdf", Buffer.from("bravo-pdf")],
+  ["documents/è.pdf", Buffer.from("charlie-pdf")],
+];
+const entries = payloads.map(([key, bytes], index) => {
+  const sha256 = hash(bytes);
+  return { key, blob_key: "backups/objects/" + sha256 + "/snapshot-" + index,
+    size: bytes.length, sha256, content_type: "application/pdf",
+    metadata: { origin: "manifest-store-test" } };
+});
+const manifest = {
+  format: "bethag-storage-backup/v1", snapshot_id: "20261130-230000000Z",
+  created_at: "2026-11-30T23:00:00.000Z", source_bucket: "bethag-documents",
+  object_count: entries.length, objects: entries,
+};
+const manifestBytes = Buffer.from(JSON.stringify(manifest));
+const manifestSha = hash(manifestBytes);
+let byteArrayCalls = 0;
+const chunkedBody = {
+  async *[Symbol.asyncIterator]() {
+    for (let offset = 0; offset < manifestBytes.length; offset += 17) {
+      yield manifestBytes.subarray(offset, Math.min(offset + 17, manifestBytes.length));
+    }
+  },
+  async transformToByteArray() {
+    byteArrayCalls += 1;
+    throw new Error("manifest restore must not materialize the complete response body");
+  },
+};
+
+let store;
+let staged;
+try {
+  store = await createRestoreManifestStore({
+    body: chunkedBody,
+    metadata: { format: "bethag-storage-backup-v1", sha256: manifestSha },
+    tempRoot,
+  });
+  assert.equal(byteArrayCalls, 0);
+  assert.equal(store.objectCount, 3);
+  assert.equal(store.snapshotId, manifest.snapshot_id);
+  assert.equal(store.totalBytes, payloads.reduce((sum, [, bytes]) => sum + bytes.length, 0));
+  assert.equal(store.getObjectByKey("documents/b.pdf").sha256, entries[1].sha256);
+  assert.equal(store.getObjectByKey("empty-folder/"), null);
+  assert.ok(store.maxBufferedBytes < 64 * 1024);
+  const iterated = [];
+  for await (const row of store.iterateObjects()) iterated.push(row.item.key);
+  assert.deepEqual(iterated, entries.map((item) => item.key));
+
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([manifestBytes]), metadata: {}, tempRoot,
+  }), /missing a valid SHA-256 metadata digest/);
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([manifestBytes]), metadata: { sha256: "A".repeat(64) }, tempRoot,
+  }), /missing a valid SHA-256 metadata digest/);
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([manifestBytes]), metadata: { sha256: "0".repeat(64) }, tempRoot,
+  }), /Manifest SHA-256 metadata mismatch/);
+
+  const duplicate = { ...manifest, object_count: 2, objects: [entries[0], entries[0]] };
+  const duplicateBytes = Buffer.from(JSON.stringify(duplicate));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([duplicateBytes]), metadata: { sha256: hash(duplicateBytes) }, tempRoot,
+  }), /duplicate source object keys/);
+
+  const folderMarker = { ...manifest, object_count: 1, objects: [{ ...entries[0], key: "empty-folder/" }] };
+  const folderBytes = Buffer.from(JSON.stringify(folderMarker));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([folderBytes]), metadata: { sha256: hash(folderBytes) }, tempRoot,
+  }), /invalid or unsafe object entry/);
+
+  const invalidFormatBytes = Buffer.from(JSON.stringify(manifest));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([invalidFormatBytes]),
+    metadata: { format: "wrong-format", sha256: hash(invalidFormatBytes) },
+    tempRoot,
+  }), /metadata format mismatch/);
+
+  const oversizedEntry = {
+    ...manifest,
+    objects: [{ ...entries[0], metadata: { note: "x".repeat(128) } }],
+    object_count: 1,
+  };
+  const oversizedEntryBytes = Buffer.from(JSON.stringify(oversizedEntry));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([oversizedEntryBytes]),
+    metadata: { sha256: hash(oversizedEntryBytes) },
+    tempRoot,
+    maxEntryBytes: 64,
+  }), /object entry exceeds the configured streaming limit/);
+
+  const malformedJsonBytes = Buffer.from(JSON.stringify(manifest).replace(/\]\}$/, ",]}"));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([malformedJsonBytes]),
+    metadata: { sha256: hash(malformedJsonBytes) },
+    tempRoot,
+  }), /invalid separator|incomplete|structurally invalid|object entries must be JSON objects/);
+
+  const badCount = { ...manifest, object_count: 99 };
+  const badCountBytes = Buffer.from(JSON.stringify(badCount));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([badCountBytes]), metadata: { sha256: hash(badCountBytes) }, tempRoot,
+  }), /object_count does not match/);
+
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([manifestBytes]), metadata: { sha256: manifestSha }, tempRoot,
+    maxManifestBytes: 16,
+  }), /exceeds the configured streaming size limit/);
+
+  const manyEntries = Array.from({ length: 5000 }, (_, index) => {
+    const bytes = Buffer.from("payload-" + index);
+    const sha256 = hash(bytes);
+    return { key: "documents/bulk-" + String(index).padStart(5, "0") + ".bin",
+      blob_key: "backups/objects/" + sha256 + "/bulk-" + index,
+      size: bytes.length, sha256 };
+  });
+  const largeManifest = {
+    format: "bethag-storage-backup/v1", snapshot_id: "bulk-snapshot",
+    object_count: manyEntries.length, objects: manyEntries,
+  };
+  const largeBytes = Buffer.from(JSON.stringify(largeManifest));
+  const largeStore = await createRestoreManifestStore({
+    body: Readable.from([largeBytes]),
+    metadata: { sha256: hash(largeBytes) }, tempRoot,
+  });
+  try {
+    assert.equal(largeStore.objectCount, 5000);
+    assert.ok(largeStore.maxBufferedBytes < 64 * 1024);
+    let count = 0;
+    for await (const row of largeStore.iterateObjects()) count += 1;
+    assert.equal(count, 5000);
+    assert.equal(largeStore.getObjectByKey("documents/bulk-04999.bin").size, Buffer.byteLength("payload-4999"));
+  } finally { await largeStore.close(); }
+
+  const sourceClient = {
+    async send(command) {
+      const index = entries.findIndex((item) => item.blob_key === command.input.Key);
+      assert.notEqual(index, -1);
+      return { Body: Readable.from([payloads[index][1]]) };
+    },
+  };
+  staged = await stageVerifiedRestoreObjects({
+    client: sourceClient, bucket: "r2-backups", GetObjectCommand, manifestStore: store, tempRoot,
+  });
+  assert.equal(staged.objectCount, 3);
+
+  const targetObjects = new Map([[entries[0].key, payloads[0][1]]]);
+  const targetMetadata = new Map([[entries[0].key, {
+    ContentType: entries[0].content_type,
+    Metadata: entries[0].metadata,
+  }]]);
+  const targetClient = {
+    async send(command) {
+      if (command instanceof ListObjectsV2Command) {
+        const keys = [...targetObjects.keys()].reverse();
+        return { IsTruncated: false, KeyCount: keys.length, Contents: keys.map((Key) => ({ Key })) };
+      }
+      if (command instanceof GetObjectCommand) {
+        const bytes = targetObjects.get(command.input.Key);
+        if (!bytes) throw new Error("NoSuchKey");
+        return { ...(targetMetadata.get(command.input.Key) || {}), Body: Readable.from([bytes]) };
+      }
+      if (command instanceof PutObjectCommand) {
+        const chunks = [];
+        for await (const chunk of command.input.Body) chunks.push(Buffer.from(chunk));
+        targetObjects.set(command.input.Key, Buffer.concat(chunks));
+        targetMetadata.set(command.input.Key, {
+          ContentType: command.input.ContentType, Metadata: command.input.Metadata || {},
+        });
+        return {};
+      }
+      throw new Error("Unexpected target command");
+    },
+  };
+
+  const duplicateTargetClient = {
+    async send(command) {
+      if (command instanceof ListObjectsV2Command) {
+        return { IsTruncated: false, KeyCount: 2, Contents: [{ Key: entries[0].key }, { Key: entries[0].key }] };
+      }
+      if (command instanceof GetObjectCommand) {
+        return { ContentType: entries[0].content_type, Metadata: entries[0].metadata, Body: Readable.from([payloads[0][1]]) };
+      }
+      throw new Error("Unexpected duplicate-target command");
+    },
+  };
+  await assert.rejects(
+    () => inspectExistingRestoreTarget({
+      client: duplicateTargetClient, bucket: "recovery-bucket", ListObjectsV2Command,
+      GetObjectCommand, manifestStore: store, readBodyDigest,
+    }),
+    /disk index count changed during preflight/,
+  );
+
+  const preflight = await inspectExistingRestoreTarget({
+    client: targetClient, bucket: "recovery-bucket", ListObjectsV2Command,
+    GetObjectCommand, manifestStore: store, readBodyDigest,
+  });
+  assert.equal(preflight.existingCount, 1);
+  assert.equal(store.existingTargetCount, 1);
+
+  const restoreStats = await restoreMissingObjects({
+    client: targetClient, bucket: "recovery-bucket",
+    verifiedObjects: readStagedRestoreObjects(store), existingKeys: store,
+    PutObjectCommand, GetObjectCommand, readBodyDigest,
+  });
+  assert.deepEqual(restoreStats, { written: 2, resumed: 1 });
+
+  const completed = await assertRestoreTargetComplete({
+    client: targetClient, bucket: "recovery-bucket", ListObjectsV2Command,
+    GetObjectCommand, readBodyDigest, manifestStore: store,
+  });
+  assert.equal(completed.objectCount, 3);
+  assert.deepEqual([...targetObjects.keys()].sort(), entries.map((item) => item.key).sort());
+
+  console.log("PASS runtime: chunked multi-entry R2 manifest is SHA-256 verified and indexed on disk without transformToByteArray.");
+  console.log("PASS runtime: manifest SHA metadata, object count, duplicate keys, folder markers and blob-key/hash relationships fail closed.");
+  console.log("PASS runtime: manifest entries, staged paths and existing target keys are disk-backed and iterated one at a time.");
+  console.log("PASS runtime: source staging, target preflight, restore writes and final inventory work through the disk-backed manifest store.");
+} finally {
+  try { await staged?.cleanup(); }
+  finally { await store?.close(); }
+  assert.deepEqual(await readdir(tempRoot), [], "manifest database and staged-file directories must be removed after cleanup");
+  await rm(tempRoot, { recursive: true, force: true });
+}
