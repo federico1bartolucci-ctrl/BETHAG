@@ -7,10 +7,12 @@ set -euo pipefail
 : "${OWNER_SYNC_TEST_UNIT_ID:?}"
 : "${OWNER_SYNC_TEST_MEMBER_A_ID:?}"
 : "${OWNER_SYNC_TEST_MEMBER_B_ID:?}"
+: "${OWNER_SYNC_TEST_MEMBER_C_ID:?}"
 : "${OWNER_SYNC_TEST_UNIT_B_ID:?}"
 : "${OWNER_SYNC_TEST_USER_ID:?}"
 : "${OWNER_SYNC_TEST_LEGACY_A:?}"
 : "${OWNER_SYNC_TEST_LEGACY_B:?}"
+: "${OWNER_SYNC_TEST_LEGACY_C:?}"
 
 expected_database_url='postgresql://postgres:postgres@localhost:5432/bethag_clean_install_test'
 if [[ "${DATABASE_URL:-}" != "$expected_database_url" ]]; then
@@ -19,21 +21,21 @@ if [[ "${DATABASE_URL:-}" != "$expected_database_url" ]]; then
 fi
 
 uuid_pattern='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'
-for variable in OWNER_SYNC_TEST_WORKSPACE_ID OWNER_SYNC_TEST_CONDOMINIUM_ID OWNER_SYNC_TEST_UNIT_ID OWNER_SYNC_TEST_MEMBER_A_ID OWNER_SYNC_TEST_MEMBER_B_ID OWNER_SYNC_TEST_UNIT_B_ID OWNER_SYNC_TEST_USER_ID; do
+for variable in OWNER_SYNC_TEST_WORKSPACE_ID OWNER_SYNC_TEST_CONDOMINIUM_ID OWNER_SYNC_TEST_UNIT_ID OWNER_SYNC_TEST_MEMBER_A_ID OWNER_SYNC_TEST_MEMBER_B_ID OWNER_SYNC_TEST_MEMBER_C_ID OWNER_SYNC_TEST_UNIT_B_ID OWNER_SYNC_TEST_USER_ID; do
   value="${!variable}"
   if [[ ! "$value" =~ $uuid_pattern ]]; then
     echo "Invalid UUID fixture in $variable; refusing to run." >&2
     exit 64
   fi
 done
-for variable in OWNER_SYNC_TEST_LEGACY_A OWNER_SYNC_TEST_LEGACY_B; do
+for variable in OWNER_SYNC_TEST_LEGACY_A OWNER_SYNC_TEST_LEGACY_B OWNER_SYNC_TEST_LEGACY_C; do
   value="${!variable}"
   if [[ ! "$value" =~ ^[0-9]{1,19}$ ]]; then
     echo "Invalid numeric fixture in $variable; refusing to run." >&2
     exit 64
   fi
 done
-if [[ "$OWNER_SYNC_TEST_LEGACY_A" == "$OWNER_SYNC_TEST_LEGACY_B" ]]; then
+if [[ "$OWNER_SYNC_TEST_LEGACY_A" == "$OWNER_SYNC_TEST_LEGACY_B" || "$OWNER_SYNC_TEST_LEGACY_A" == "$OWNER_SYNC_TEST_LEGACY_C" || "$OWNER_SYNC_TEST_LEGACY_B" == "$OWNER_SYNC_TEST_LEGACY_C" ]]; then
   echo "Legacy-ID fixtures must be distinct; refusing to run." >&2
   exit 64
 fi
@@ -47,7 +49,8 @@ SELECT
   (SELECT count(*) FROM public.workspace_members WHERE workspace_id = '$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND user_id = '$OWNER_SYNC_TEST_USER_ID'::uuid) +
   (SELECT count(*) FROM public.condominiums WHERE id = '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid) +
   (SELECT count(*) FROM public.condominium_units WHERE id IN ('$OWNER_SYNC_TEST_UNIT_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_B_ID'::uuid)) +
-  (SELECT count(*) FROM public.condominium_members WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid) OR legacy_id IN ($OWNER_SYNC_TEST_LEGACY_A, $OWNER_SYNC_TEST_LEGACY_B));
+  (SELECT count(*) FROM public.condominium_members WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid) OR legacy_id IN ($OWNER_SYNC_TEST_LEGACY_A, $OWNER_SYNC_TEST_LEGACY_B, $OWNER_SYNC_TEST_LEGACY_C)) +
+  (SELECT count(*) FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C);
 SQL
 )"
 if [[ "$collision_count" != "0" ]]; then
@@ -57,11 +60,16 @@ fi
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 migration="$repo_root/supabase/rebuild/proposed-forward-migrations/20261127060000_atomic_condominium_member_owner_reference_sync.sql"
+portal_permission_migration="$repo_root/supabase/rebuild/proposed-forward-migrations/20261129195200_restrict_portal_permissions_on_member_qualification.sql"
 tmp_dir="$(mktemp -d)"
 cleanup() {
   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<SQL || true
+DROP TRIGGER IF EXISTS restrict_portal_permissions_on_member_qualification ON public.condominium_members;
+DROP FUNCTION IF EXISTS private.restrict_portal_permissions_on_member_qualification();
+DELETE FROM public.portal_access
+WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C;
 DELETE FROM public.condominium_members
-WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid);
+WHERE id IN ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid);
 DELETE FROM public.condominium_units
 WHERE id IN ('$OWNER_SYNC_TEST_UNIT_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_B_ID'::uuid);
 DELETE FROM public.workspace_members
@@ -76,6 +84,7 @@ SQL
 trap cleanup EXIT
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$migration"
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f "$portal_permission_migration"
 
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
 INSERT INTO auth.users(id) VALUES ('$OWNER_SYNC_TEST_USER_ID'::uuid) ON CONFLICT (id) DO NOTHING;
@@ -100,7 +109,22 @@ VALUES
 INSERT INTO public.condominium_members(id, condominium_id, unit_id, legacy_id, name, role, active, data)
 VALUES
   ('$OWNER_SYNC_TEST_MEMBER_A_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_A::bigint, 'Owner Sync A', 'resident', true, '{"role":"Proprietario","currentOwner":true,"positionStatus":"Attivo"}'::jsonb),
-  ('$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_B::bigint, 'Owner Sync B', 'resident', true, '{"role":"Proprietario","currentOwner":true,"positionStatus":"Attivo"}'::jsonb);
+  ('$OWNER_SYNC_TEST_MEMBER_B_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_B::bigint, 'Owner Sync B', 'resident', true, '{"role":"Proprietario","currentOwner":true,"positionStatus":"Attivo"}'::jsonb),
+  ('$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid, '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid, '$OWNER_SYNC_TEST_UNIT_B_ID'::uuid, $OWNER_SYNC_TEST_LEGACY_C::bigint, 'Owner Sync Portal C', 'resident', true, '{"role":"Proprietario","currentOwner":false,"positionStatus":"Inattivo"}'::jsonb);
+
+INSERT INTO public.portal_access(workspace_id, condominium_id, legacy_id, member_id, user_id, name, email, apartment, active, permissions)
+VALUES (
+  '$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid,
+  '$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid,
+  $OWNER_SYNC_TEST_LEGACY_C::bigint,
+  '$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid,
+  '$OWNER_SYNC_TEST_USER_ID'::uuid,
+  'Owner Sync Portal C',
+  'owner-sync-portal-ci@example.invalid',
+  'SYNC-PORTAL-1',
+  true,
+  '["documenti","verbali","regolamento","pagamenti_ordinari","pagamenti_straordinari","assemblee","comunicazioni"]'::jsonb
+);
 SQL
 
 wait_for_marker() {
@@ -383,6 +407,159 @@ if [[ "$trigger_delete_result" != "[$OWNER_SYNC_TEST_LEGACY_B]" || "$deleted_mem
   exit 1
 fi
 echo "PASS: trigger-based member deletion and concurrent owner save preserve the surviving owner."
+
+# Verify the Portal permission downgrade on real PostgreSQL 17. This collaborator
+# can manage condominium members but does not have the Portal module permission.
+portal_owner_permissions='["documenti","verbali","regolamento","pagamenti_ordinari","pagamenti_straordinari","assemblee","comunicazioni"]'
+portal_tenant_permissions='["pagamenti_ordinari","comunicazioni","regolamento"]'
+
+direct_portal_update_result="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP=1 <<SQL
+BEGIN;
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '$OWNER_SYNC_TEST_USER_ID';
+SET LOCAL request.jwt.claim.role = 'authenticated';
+SET LOCAL request.jwt.claims = '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"authenticated"}';
+DO \$portal_rls\$
+DECLARE
+  affected integer;
+BEGIN
+  UPDATE public.portal_access
+  SET permissions='[]'::jsonb
+  WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid
+    AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid
+    AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  IF affected <> 0 THEN
+    RAISE EXCEPTION 'PORTAL_RLS_DIRECT_UPDATE_UNEXPECTEDLY_ALLOWED';
+  END IF;
+END
+\$portal_rls\$;
+COMMIT;
+SELECT permissions = '$portal_owner_permissions'::jsonb
+FROM public.portal_access
+WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid
+  AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid
+  AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint;
+SQL
+)"
+if [[ "$direct_portal_update_result" != "t" ]]; then
+  echo "Portal RLS did not preserve the owner grant for a collaborator without Portal permission: $direct_portal_update_result"
+  exit 1
+fi
+
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
+BEGIN;
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '$OWNER_SYNC_TEST_USER_ID';
+SET LOCAL request.jwt.claims = '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"authenticated"}';
+UPDATE public.condominium_members
+SET data=pg_catalog.jsonb_set(data, '{role}', '"Inquilino"'::jsonb, true)
+WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid
+  AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid;
+COMMIT;
+SQL
+
+tenant_permissions_ok="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP=1 \
+  -c "SELECT permissions @> '$portal_tenant_permissions'::jsonb AND jsonb_array_length(permissions)=3 AND NOT (permissions ?| ARRAY['documenti','verbali','pagamenti_straordinari','assemblee']) FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint")"
+if [[ "$tenant_permissions_ok" != "t" ]]; then
+  echo "SECURITY DEFINER trigger failed to revoke owner-only Portal grants under authenticated RLS: $tenant_permissions_ok"
+  exit 1
+fi
+echo "PASS: PORTAL PERMISSION DOWNGRADE VERIFIED under PostgreSQL 17 authenticated RLS."
+
+# Promotion must not silently add owner-only permissions back.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
+BEGIN;
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '$OWNER_SYNC_TEST_USER_ID';
+SET LOCAL request.jwt.claims = '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"authenticated"}';
+UPDATE public.condominium_members
+SET data=pg_catalog.jsonb_set(data, '{role}', '"Proprietario"'::jsonb, true)
+WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid;
+COMMIT;
+SQL
+promotion_permissions_ok="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP=1 \
+  -c "SELECT permissions @> '$portal_tenant_permissions'::jsonb AND jsonb_array_length(permissions)=3 FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint")"
+if [[ "$promotion_permissions_ok" != "t" ]]; then
+  echo "Owner promotion unexpectedly expanded Portal permissions: $promotion_permissions_ok"
+  exit 1
+fi
+
+# Prove the trigger's own authorization check: service_role bypasses table RLS,
+# but an authenticated JWT without the condominium module grant must be rejected.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
+UPDATE public.workspace_members
+SET permissions='{}'::jsonb
+WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid
+  AND user_id='$OWNER_SYNC_TEST_USER_ID'::uuid;
+BEGIN;
+SET LOCAL ROLE service_role;
+SET LOCAL request.jwt.claim.sub = '$OWNER_SYNC_TEST_USER_ID';
+SET LOCAL request.jwt.claims = '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"authenticated"}';
+DO \$auth_guard\$
+BEGIN
+  UPDATE public.condominium_members
+  SET data=pg_catalog.jsonb_set(data, '{role}', '"Inquilino"'::jsonb, true)
+  WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid;
+  RAISE EXCEPTION 'PORTAL_PERMISSION_SYNC_GUARD_DID_NOT_REJECT';
+EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM <> 'PORTAL_PERMISSION_SYNC_FORBIDDEN' THEN
+    RAISE;
+  END IF;
+END
+\$auth_guard\$;
+COMMIT;
+UPDATE public.workspace_members
+SET permissions='{"condomini":true}'::jsonb
+WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid
+  AND user_id='$OWNER_SYNC_TEST_USER_ID'::uuid;
+SQL
+unauthorized_member_role="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP=1 \
+  -c "SELECT data->>'role' FROM public.condominium_members WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid")"
+if [[ "$unauthorized_member_role" != "Proprietario" ]]; then
+  echo "Unauthorized trigger invocation changed the member qualification: $unauthorized_member_role"
+  exit 1
+fi
+
+# Trusted service_role restore operations must still apply the tenant restriction.
+psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<SQL
+BEGIN;
+-- Set and inspect the signed-role claim as the database owner. PostgREST
+-- populates the legacy per-claim GUC and the JSON claims GUC from the JWT.
+SELECT set_config('request.jwt.claim.sub', '$OWNER_SYNC_TEST_USER_ID', true);
+SELECT set_config('request.jwt.claim.role', 'service_role', true);
+SELECT set_config('request.jwt.claims', '{"sub":"$OWNER_SYNC_TEST_USER_ID","role":"service_role"}', true);
+SELECT 'SERVICE_ROLE_LEGACY_ROLE=' || coalesce(current_setting('request.jwt.claim.role', true), '<null>');
+SELECT 'SERVICE_ROLE_JSON_ROLE=' || coalesce((current_setting('request.jwt.claims', true)::jsonb)->>'role', '<null>');
+DO \$service_role_claim\$
+BEGIN
+  IF current_setting('request.jwt.claim.role', true) <> 'service_role'
+     OR (current_setting('request.jwt.claims', true)::jsonb)->>'role' <> 'service_role' THEN
+    RAISE EXCEPTION 'SERVICE_ROLE_JWT_CLAIMS_NOT_VISIBLE';
+  END IF;
+END
+\$service_role_claim\$;
+SET LOCAL ROLE service_role;
+UPDATE public.portal_access
+SET permissions='$portal_owner_permissions'::jsonb
+WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid
+  AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid
+  AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint;
+UPDATE public.condominium_members
+SET data=pg_catalog.jsonb_set(data, '{role}', '"Proprietario"'::jsonb, true)
+WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid;
+UPDATE public.condominium_members
+SET data=pg_catalog.jsonb_set(data, '{role}', '"Inquilino"'::jsonb, true)
+WHERE id='$OWNER_SYNC_TEST_MEMBER_C_ID'::uuid;
+COMMIT;
+SQL
+service_role_permissions_ok="$(psql "$DATABASE_URL" -X -A -t -q -v ON_ERROR_STOP=1 \
+  -c "SELECT permissions @> '$portal_tenant_permissions'::jsonb AND jsonb_array_length(permissions)=3 FROM public.portal_access WHERE workspace_id='$OWNER_SYNC_TEST_WORKSPACE_ID'::uuid AND condominium_id='$OWNER_SYNC_TEST_CONDOMINIUM_ID'::uuid AND legacy_id=$OWNER_SYNC_TEST_LEGACY_C::bigint")"
+if [[ "$service_role_permissions_ok" != "t" ]]; then
+  echo "Trusted service_role restore did not apply tenant permission restriction: $service_role_permissions_ok"
+  exit 1
+fi
+echo "PASS: PORTAL_PERMISSION_SYNC_FORBIDDEN authorization guard and service-role restore path verified."
 
 # Force owner synchronization to fail after INSERT; the RPC must roll back the row.
 rollback_legacy="$((OWNER_SYNC_TEST_LEGACY_A + 1000000))"

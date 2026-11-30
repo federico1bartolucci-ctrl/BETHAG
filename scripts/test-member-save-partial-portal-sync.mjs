@@ -71,7 +71,7 @@ assert.ok(saveStart >= 0 && saveEnd > saveStart, "active member-save function mu
 const saveSource = backend.slice(saveStart, saveEnd);
 const atomicSave = saveSource.indexOf('.rpc("save_condominium_member_with_owner_sync"');
 const atomicConfirmation = saveSource.indexOf("if (!atomicResult?.member_id", atomicSave);
-const portalLookup = saveSource.indexOf('supabase.from("portal_access").select("id")');
+const portalLookup = saveSource.indexOf('supabase.from("portal_access").select("id, permissions")');
 const portalLimit = saveSource.indexOf(".limit(2)", portalLookup);
 const portalResolve = saveSource.indexOf("resolveUniquePortalAccessId(portalTargetResult?.data)", portalLimit);
 const portalMissingGuard = saveSource.indexOf("if (portalAccessId !== null)", portalResolve);
