@@ -6,6 +6,7 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { iterateStorageObjects } from "./storage-backup-list-all.mjs";
 import { createBackupDiskState } from "./storage-backup-disk-state.mjs";
 import { createReadStream } from "node:fs";
+import { withStorageBackupClientLifecycle } from "./storage-backup-client-lifecycle.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
@@ -113,14 +114,16 @@ async function main() {
     credentials: { accessKeyId: sourceAccessKey, secretAccessKey: sourceSecret },
     requestHandler: createS3RequestHandler(),
   });
-  const destination = new S3Client({
-    endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
-    // Use the AWS SDK's virtual-hosted addressing for R2. Path-style is retained only for Supabase's S3 endpoint.
-    region: "auto",
-    credentials: { accessKeyId: destinationAccessKey, secretAccessKey: destinationSecret },
-    requestHandler: createS3RequestHandler(),
-  });
-
+  const successSummary = await withStorageBackupClientLifecycle({
+    source,
+    createDestination: () => new S3Client({
+      endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
+      // Use the AWS SDK's virtual-hosted addressing for R2. Path-style is retained only for Supabase's S3 endpoint.
+      region: "auto",
+      credentials: { accessKeyId: destinationAccessKey, secretAccessKey: destinationSecret },
+      requestHandler: createS3RequestHandler(),
+    }),
+    run: async ({ source, destination }) => {
   currentStage = "R2 destination bucket access";
   // Bucket-scoped Object Read & Write tokens explicitly allow object listing.
   // Use ListObjectsV2 as the access probe instead of HeadBucket, which is a
@@ -276,20 +279,21 @@ async function main() {
   const verified = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: manifestKey }));
   await readAndVerifyBlobBody(verified.Body, manifest.sha256, manifest.size, manifestKey);
 
-  console.log(JSON.stringify({
-    status: "PASS",
-    snapshot_id: snapshotId,
-    source_bucket: SOURCE_BUCKET,
-    destination_bucket: destinationBucket,
-    manifest_key: manifestKey,
-    source_object_count: manifest.objectCount,
-    blobs_uploaded: copied,
-    blobs_reused: reused,
-    manifest_sha256: manifest.sha256,
-    retention_lock_seconds: RETENTION_SECONDS
-  }, null, 2));
-  source.destroy();
-  destination.destroy();
+      return {
+        status: "PASS",
+        snapshot_id: snapshotId,
+        source_bucket: SOURCE_BUCKET,
+        destination_bucket: destinationBucket,
+        manifest_key: manifestKey,
+        source_object_count: manifest.objectCount,
+        blobs_uploaded: copied,
+        blobs_reused: reused,
+        manifest_sha256: manifest.sha256,
+        retention_lock_seconds: RETENTION_SECONDS
+      };
+    },
+  });
+  console.log(JSON.stringify(successSummary, null, 2));
 }
 
 main().catch((error) => {
@@ -297,6 +301,9 @@ main().catch((error) => {
   const responseHeaders = error?.$response?.headers || {};
   const safeHeaders = ["cf-ray", "x-amz-request-id", "x-amz-id-2", "server", "date"]
     .map((name) => responseHeaders[name] ? name + "=" + responseHeaders[name] : null).filter(Boolean);
+  const cleanupErrors = Array.isArray(error?.storageBackupCleanupErrors)
+    ? error.storageBackupCleanupErrors.map((item) => item?.name + ": " + (item?.error?.message || String(item?.error))).join("; ")
+    : null;
   const details = [
     error?.name,
     error?.Code || error?.code,
@@ -305,6 +312,7 @@ main().catch((error) => {
     metadata.extendedRequestId ? "extendedRequestId=" + metadata.extendedRequestId : null,
     metadata.attempts ? "attempts=" + metadata.attempts : null,
     safeHeaders.join(" "),
+    cleanupErrors ? "clientCleanup=" + cleanupErrors : null,
     error?.message || String(error)
   ].filter(Boolean).join(" | ");
   console.error("BETHAG Storage backup failed at [" + currentStage + "]:", details);
