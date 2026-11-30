@@ -16,6 +16,7 @@ const workspace = "10000000-0000-4000-8000-000000000001";
 const condominium = "20000000-0000-4000-8000-000000000001";
 const work = "30000000-0000-4000-8000-000000000001";
 const otherWorkspace = "10000000-0000-4000-8000-000000000002";
+const otherCondominium = "20000000-0000-4000-8000-000000000002";
 const user = "40000000-0000-4000-8000-000000000001";
 const db = new PGlite();
 
@@ -109,6 +110,7 @@ try {
     "CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text) RETURNS boolean LANGUAGE sql STABLE AS $function$ SELECT auth.uid() IS NOT NULL $function$;",
     "CREATE TABLE public.condominium_works (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, title text NOT NULL);",
     "CREATE TABLE public.documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, condominium_id uuid, legacy_id bigint, title text NOT NULL);",
+    "CREATE UNIQUE INDEX documents_workspace_legacy_unique ON public.documents(workspace_id, legacy_id) WHERE legacy_id IS NOT NULL;",
     "CREATE TABLE public.condominium_work_documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, work_id uuid NOT NULL, document_id bigint, title text NOT NULL DEFAULT '', notes text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now());",
     "CREATE UNIQUE INDEX condominium_work_documents_work_document_key ON public.condominium_work_documents(work_id, document_id);",
     "GRANT USAGE ON SCHEMA public, auth, private TO authenticated;",
@@ -124,7 +126,7 @@ try {
     "CREATE POLICY document_manager_read ON public.documents FOR SELECT TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'documenti'));",
     "CREATE POLICY work_document_manager_all ON public.condominium_work_documents FOR ALL TO authenticated USING (private.can_manage_workspace_module(workspace_id, 'attivita')) WITH CHECK (private.can_manage_workspace_module(workspace_id, 'attivita'));",
     "INSERT INTO public.condominium_works(id,workspace_id,condominium_id,title) VALUES ('" + work + "','" + workspace + "','" + condominium + "','Intervento principale'),('30000000-0000-4000-8000-000000000002','" + otherWorkspace + "','" + condominium + "','Altro workspace');",
-    "INSERT INTO public.documents(workspace_id,condominium_id,legacy_id,title) VALUES ('" + workspace + "','" + condominium + "',101,'Documento 101'),('" + workspace + "','" + condominium + "',102,'Documento 102'),('" + workspace + "','" + condominium + "',103,'Documento 103');",
+    "INSERT INTO public.documents(workspace_id,condominium_id,legacy_id,title) VALUES ('" + workspace + "','" + condominium + "',101,'Documento 101'),('" + workspace + "','" + condominium + "',102,'Documento 102'),('" + workspace + "','" + condominium + "',103,'Documento 103'),('" + otherWorkspace + "','" + condominium + "',104,'Other workspace document'),('" + workspace + "','" + otherCondominium + "',105,'Other condominium document');",
     "INSERT INTO public.condominium_work_documents(workspace_id,condominium_id,work_id,document_id,title,notes) VALUES ('" + workspace + "','" + condominium + "','" + work + "',101,'Documento 101',''),('" + workspace + "','" + condominium + "','" + work + "',102,'Documento 102','keep-note');",
   ].join("\n");
   await db.exec(setup);
@@ -165,6 +167,14 @@ try {
   const retry = await asAuthenticated(callSql({ expected: [101, 102], desired: [102, 103] }));
   assert.equal(retry.rows[0].changed, false);
   assert.deepEqual(await linkedIds(), [102, 103]);
+  for (const invalidDocumentId of [104, 105, 999]) {
+    await assert.rejects(
+      () => asAuthenticated(callSql({ expected: [102, 103], desired: [102, invalidDocumentId] })),
+      /WORK_DOCUMENT_LINKS_DOCUMENT_SCOPE_INVALID/,
+      "a missing document or one from another workspace/condominium must not be linked",
+    );
+    assert.deepEqual(await linkedIds(), [102, 103], "invalid document scope must preserve the current link set");
+  }
 
   await assert.rejects(
     () => asAuthenticated(callSql({ expected: [101, 102], desired: [101] })),
