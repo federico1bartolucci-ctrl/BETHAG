@@ -129,3 +129,8 @@ The lifecycle regression is `scripts/test-storage-restore-client-lifecycle.mjs` 
 ## Cloudflare control-plane request deadlines
 
 The backup's bucket metadata, Bucket Lock and lifecycle preflight requests, plus the restore's R2 jurisdiction lookup, use the shared `scripts/storage-control-plane-request.mjs` helper. Each request has a 30-second default deadline and a validated maximum of 120 seconds. The deadline remains active through both receipt of response headers and complete JSON body consumption: a server that sends headers promptly but stalls while streaming the body is aborted by the same deadline. A timeout fails closed before the corresponding S3 operation or restore begins. The restore lifecycle module retains the `fetchStorageRestoreMetadataWithTimeout()` compatibility export, which delegates to the shared helper. Network-free runtime regressions cover stalled fetches, stalled response bodies, successful responses, ordinary transport failures and invalid timeout values. No Cloudflare, R2, Supabase, QA or Production calls are made by those tests.
+
+
+### Cloudflare non-2xx preflight responses
+
+Bucket metadata and Bucket Lock preflight requests inspect the HTTP status before attempting JSON parsing. Non-2xx responses preserve the explicit HTTP-status failure contract and do not require a valid JSON error body. Successful response JSON is still consumed inside the shared control-plane deadline. The lifecycle endpoint retains its existing best-effort JSON error parsing for Cloudflare diagnostics.
