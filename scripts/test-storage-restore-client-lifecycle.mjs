@@ -6,7 +6,7 @@ const script = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "u
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 
 assert.match(script, /withStorageRestoreClientLifecycle/);
-assert.match(script, /fetchStorageRestoreMetadataWithTimeout\\(fetch,\\s*metadataUrl/);
+assert.ok(script.includes("fetchStorageRestoreMetadataWithTimeout(fetch, metadataUrl,"), "the Cloudflare jurisdiction lookup must use the bounded fetch helper");
 assert.match(script, /createR2Client:\s*\(\)\s*=>\s*new S3Client/);
 assert.match(script, /createSupabaseClient:\s*apply\s*\?\s*\(\)\s*=>\s*new S3Client/);
 assert.doesNotMatch(script, /\b(?:r2|supabase)\??\.destroy\(/);
