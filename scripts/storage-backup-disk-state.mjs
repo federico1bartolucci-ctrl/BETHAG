@@ -27,33 +27,48 @@ export async function createBackupDiskState() {
   const databasePath = join(directory, "backup-index.sqlite");
   const manifestEntriesPath = join(directory, "manifest-entries.jsonl");
   const manifestPath = join(directory, "snapshot-manifest.json");
-  const database = new DatabaseSync(databasePath);
+  let database;
+  let insertBlob;
+  let findRecentBlob;
+  let manifestEntries;
+  try {
+    database = new DatabaseSync(databasePath);
+    database.exec("PRAGMA journal_mode=OFF");
+    database.exec("PRAGMA synchronous=OFF");
+    database.exec("PRAGMA temp_store=FILE");
+    database.exec("PRAGMA cache_size=-8192");
+    database.exec("PRAGMA mmap_size=0");
+    database.exec(`
+      CREATE TABLE existing_blobs (
+        hash TEXT NOT NULL,
+        object_key TEXT NOT NULL,
+        last_modified_ms INTEGER NOT NULL,
+        PRIMARY KEY (hash, object_key)
+      ) WITHOUT ROWID
+    `);
+    database.exec("CREATE INDEX existing_blobs_recent ON existing_blobs(hash, last_modified_ms DESC)");
 
-  database.exec("PRAGMA journal_mode=OFF");
-  database.exec("PRAGMA synchronous=OFF");
-  database.exec("PRAGMA temp_store=FILE");
-  database.exec("PRAGMA cache_size=-8192");
-  database.exec("PRAGMA mmap_size=0");
-  database.exec(`
-    CREATE TABLE existing_blobs (
-      hash TEXT NOT NULL,
-      object_key TEXT NOT NULL,
-      last_modified_ms INTEGER NOT NULL,
-      PRIMARY KEY (hash, object_key)
-    ) WITHOUT ROWID
-  `);
-  database.exec("CREATE INDEX existing_blobs_recent ON existing_blobs(hash, last_modified_ms DESC)");
+    insertBlob = database.prepare(
+      "INSERT INTO existing_blobs(hash, object_key, last_modified_ms) VALUES (?, ?, ?)",
+    );
+    findRecentBlob = database.prepare(
+      "SELECT object_key, last_modified_ms FROM existing_blobs " +
+      "WHERE hash = ? AND last_modified_ms > ? ORDER BY last_modified_ms DESC LIMIT 1",
+    );
 
-  const insertBlob = database.prepare(
-    "INSERT INTO existing_blobs(hash, object_key, last_modified_ms) VALUES (?, ?, ?)",
-  );
-  const findRecentBlob = database.prepare(
-    "SELECT object_key, last_modified_ms FROM existing_blobs " +
-    "WHERE hash = ? AND last_modified_ms > ? ORDER BY last_modified_ms DESC LIMIT 1",
-  );
+    manifestEntries = createWriteStream(manifestEntriesPath, { flags: "wx" });
+    await once(manifestEntries, "open");
+  } catch (error) {
+    manifestEntries?.destroy();
+    try {
+      database?.close();
+    } catch {
+      // Preserve the initialization error while removing the temporary workspace.
+    }
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
 
-  const manifestEntries = createWriteStream(manifestEntriesPath, { flags: "wx" });
-  await once(manifestEntries, "open");
   let manifestEntriesFinished = false;
   let manifestCount = 0;
   let indexBuilding = true;
