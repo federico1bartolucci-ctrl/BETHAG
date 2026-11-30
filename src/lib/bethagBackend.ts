@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
+import { normalizeInvoiceMatchText } from "./invoiceMatchNormalization.mjs";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
 import { loadCondominiumWorkReconciliationRows } from "./workReconciliationPagination.mjs";
@@ -2470,7 +2471,7 @@ export async function confirmCondominiumInvoice(
         .from("suppliers").select("id,name,data,condominium_id").eq("workspace_id", workspaceId)
         .or(`condominium_id.eq.${condominium.id},condominium_id.is.null`);
       if (suppliersError) throw suppliersError;
-      const normalize = (value: string) => value.toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+      const normalize = (value: string) => normalizeInvoiceMatchText(value);
       const normalizeTaxId = (value: unknown) => String(value ?? "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
       const target = normalize(supplierName);
       const byVat = supplierVatNumber
@@ -2530,8 +2531,7 @@ export async function confirmCondominiumInvoice(
       if (!work?.id) throw new Error("Il lavoro proposto non appartiene al condominio della fattura.");
 
       if (aiWorkReference) {
-        const normalizeWorkReference = (value: unknown) =>
-          String(value ?? "").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+        const normalizeWorkReference = (value: unknown) => normalizeInvoiceMatchText(value);
         const reference = normalizeWorkReference(aiWorkReference);
         const workText = normalizeWorkReference([
           work.title,
