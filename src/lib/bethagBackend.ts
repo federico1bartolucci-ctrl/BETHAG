@@ -2473,7 +2473,6 @@ export async function confirmCondominiumInvoice(
         .or(`condominium_id.eq.${condominium.id},condominium_id.is.null`);
       if (suppliersError) throw suppliersError;
       supplierId = resolveInvoiceSupplierMatch({ supplierRows, supplierName, supplierVatNumber });
-      }
     }
     if (!supplierId) throw new Error(supplierName ? `Il fornitore "${supplierName}" non è stato associato automaticamente. Seleziona/crea il fornitore in Anagrafica prima di confermare la fattura.` : "Il fornitore della fattura non è stato riconosciuto. Verificalo prima della conferma.");
 
