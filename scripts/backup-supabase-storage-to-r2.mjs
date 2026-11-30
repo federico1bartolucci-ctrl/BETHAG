@@ -4,6 +4,7 @@ import { readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
+import { fetchStorageControlPlaneWithTimeout, consumeSuccessfulControlPlaneJson } from "./storage-control-plane-request.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
@@ -38,12 +39,17 @@ async function assertBucketLock(accountId, bucketName, token) {
   const headers = { Authorization: "Bearer " + token, Accept: "application/json" };
 
   // Read the bucket's authoritative jurisdiction; location labels such as EEUR are not jurisdiction values.
-  const bucketResponse = await fetch(baseUrl, { headers });
+  const { response: bucketResponse, payload: bucketPayload } = await fetchStorageControlPlaneWithTimeout(
+    fetch,
+    baseUrl,
+    { headers },
+    undefined,
+    consumeSuccessfulControlPlaneJson,
+  );
   if (!bucketResponse.ok) {
     throw new Error("Cannot read R2 bucket metadata (HTTP " + bucketResponse.status +
       "). Check the Cloudflare API token's R2 read permission and bucket/account identifiers.");
   }
-  const bucketPayload = await bucketResponse.json();
   if (bucketPayload.success !== true || !bucketPayload.result?.jurisdiction) {
     throw new Error("Cloudflare did not return the R2 bucket jurisdiction; refusing to guess it.");
   }
@@ -51,12 +57,17 @@ async function assertBucketLock(accountId, bucketName, token) {
   const lockHeaders = { ...headers };
   if (jurisdiction !== "default") lockHeaders["cf-r2-jurisdiction"] = jurisdiction;
 
-  const response = await fetch(baseUrl + "/lock", { headers: lockHeaders });
+  const { response, payload } = await fetchStorageControlPlaneWithTimeout(
+    fetch,
+    baseUrl + "/lock",
+    { headers: lockHeaders },
+    undefined,
+    consumeSuccessfulControlPlaneJson,
+  );
   if (!response.ok) {
     throw new Error("Cannot verify R2 Bucket Lock rules for jurisdiction '" + jurisdiction +
       "' (HTTP " + response.status + "). Check the Cloudflare API token's R2 read permission.");
   }
-  const payload = await response.json();
   if (payload.success !== true) throw new Error("Cloudflare did not confirm Bucket Lock configuration");
   const rules = payload.result?.rules || [];
   const protectedRule = rules.some((rule) =>
@@ -77,8 +88,13 @@ async function getLifecycleRules(accountId, bucketName, token, jurisdiction) {
     encodeURIComponent(accountId) + "/r2/buckets/" + encodeURIComponent(bucketName) + "/lifecycle";
   const headers = { Authorization: "Bearer " + token, Accept: "application/json" };
   if (jurisdiction !== "default") headers["cf-r2-jurisdiction"] = jurisdiction;
-  const response = await fetch(url, { headers });
-  const payload = await response.json().catch(() => null);
+  const { response, payload } = await fetchStorageControlPlaneWithTimeout(
+    fetch,
+    url,
+    { headers },
+    undefined,
+    async (response) => ({ response, payload: await response.json().catch(() => null) }),
+  );
   if (!response.ok || payload?.success !== true) {
     const apiMessage = payload?.errors?.map((item) => item.message).filter(Boolean).join("; ");
     throw new Error("Cannot read R2 lifecycle rules through Cloudflare API (HTTP " +

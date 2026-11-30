@@ -157,7 +157,7 @@ await assert.rejects(
     observedSignal = init.signal;
     observedSignal.addEventListener("abort", () => reject(observedSignal.reason || new Error("aborted")), { once: true });
   }), "https://api.cloudflare.com/client/v4/test", { headers: { Accept: "application/json" } }, 20),
-  (error) => error?.code === "STORAGE_RESTORE_HTTP_TIMEOUT" && /deadline/.test(error.message),
+  (error) => error?.code === "STORAGE_CONTROL_PLANE_HTTP_TIMEOUT" && /deadline/.test(error.message),
 );
 assert.ok(observedSignal?.aborted, "the stalled jurisdiction request must receive an abort signal");
 console.log("PASS runtime: a stalled Cloudflare R2 jurisdiction lookup is aborted at the configured deadline.");
@@ -200,7 +200,7 @@ const bodyTimeoutError = await (async () => {
     return error;
   }
 })();
-assert.equal(bodyTimeoutError?.code, "STORAGE_RESTORE_HTTP_TIMEOUT");
+assert.equal(bodyTimeoutError?.code, "STORAGE_CONTROL_PLANE_HTTP_TIMEOUT");
 assert.ok(bodyReadSignal?.aborted, "a stalled response body must receive the same abort signal");
 console.log("PASS runtime: a response body that stalls after headers is aborted at the same jurisdiction deadline.");
 
