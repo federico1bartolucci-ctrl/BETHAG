@@ -92,6 +92,19 @@ BEGIN
     INTO v_desired_ids
   FROM unnest(p_document_ids) AS ids(document_id);
 
+  -- Every requested bigint is a documents.legacy_id in the same workspace
+  -- and condominium. The link table has no FK to documents.legacy_id, so the
+  -- RPC must enforce this scope itself before either retry-success or writes.
+  IF cardinality(v_desired_ids) <> (
+    SELECT count(*)
+    FROM public.documents AS d
+    WHERE d.workspace_id = p_workspace_id
+      AND d.condominium_id = p_condominium_id
+      AND d.legacy_id = ANY(v_desired_ids)
+  ) THEN
+    RAISE EXCEPTION 'WORK_DOCUMENT_LINKS_DOCUMENT_SCOPE_INVALID';
+  END IF;
+
   -- A retry after a lost response is successful if the requested set is
   -- already persisted, even when the caller's original snapshot is stale.
   IF v_current_ids = v_desired_ids THEN
