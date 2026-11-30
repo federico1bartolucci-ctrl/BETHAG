@@ -3,7 +3,14 @@ function normalizeIds(values, label) {
   const result = [];
   const seen = new Set();
   for (const value of values) {
-    const id = Number(value);
+    let id;
+    if (typeof value === "number") {
+      id = value;
+    } else if (typeof value === "string" && /^\d+$/.test(value)) {
+      id = Number(value);
+    } else {
+      throw new Error(label + " contains an invalid document ID.");
+    }
     if (!Number.isSafeInteger(id) || id <= 0) {
       throw new Error(label + " contains an invalid document ID.");
     }
@@ -14,6 +21,14 @@ function normalizeIds(values, label) {
   }
   return result;
 }
+
+export function mapWorkDocumentLinkIds(rows) {
+  if (!Array.isArray(rows)) {
+    throw new Error("Risposta dei collegamenti documentali non valida.");
+  }
+  return normalizeIds(rows.map((row) => row?.document_id), "Current links");
+}
+
 
 export function planWorkDocumentLinkChanges(currentIds, desiredIds) {
   const current = normalizeIds(currentIds, "Current links");
@@ -46,4 +61,60 @@ export async function reconcileWorkDocumentLinks({
   if (toInsert.length) await insertLinks(toInsert);
   if (toDelete.length) await deleteLinks(toDelete);
   return { inserted: toInsert, deleted: toDelete };
+}
+
+
+/**
+ * Replace a work's complete document-link set through one authenticated
+ * PostgreSQL transaction. The expected snapshot is a compare-and-swap guard:
+ * stale conflicting edits are rejected, while a retry whose desired set is
+ * already persisted is treated as idempotent success.
+ */
+export async function replaceWorkDocumentLinksAtomically({
+  invoke,
+  workspaceId,
+  condominiumId,
+  workId,
+  expectedDocumentIds,
+  desiredDocumentIds,
+}) {
+  if (typeof invoke !== "function") {
+    throw new Error("Atomic work-document replacement requires an RPC invoker.");
+  }
+  if (![workspaceId, condominiumId, workId].every((value) => typeof value === "string" && value.trim())) {
+    throw new Error("Atomic work-document replacement requires a complete scope.");
+  }
+
+  const expected = normalizeIds(expectedDocumentIds, "Expected links").sort((a, b) => a - b);
+  const desired = normalizeIds(desiredDocumentIds, "Desired links").sort((a, b) => a - b);
+  const response = await invoke({
+    p_workspace_id: workspaceId,
+    p_condominium_id: condominiumId,
+    p_work_id: workId,
+    p_expected_document_ids: expected,
+    p_document_ids: desired,
+  });
+
+  if (response?.error) throw response.error;
+  const rows = Array.isArray(response?.data)
+    ? response.data
+    : response?.data && typeof response.data === "object"
+      ? [response.data]
+      : [];
+  if (rows.length !== 1) {
+    throw new Error("WORK_DOCUMENT_LINKS_RESPONSE_UNCONFIRMED");
+  }
+
+  const row = rows[0];
+  const linkedCount = Number(row?.linked_count);
+  if (
+    row?.work_id !== workId ||
+    !Number.isSafeInteger(linkedCount) ||
+    linkedCount !== desired.length ||
+    typeof row?.changed !== "boolean"
+  ) {
+    throw new Error("WORK_DOCUMENT_LINKS_RESPONSE_UNCONFIRMED");
+  }
+
+  return { workId, linkedCount, changed: row.changed };
 }
