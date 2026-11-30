@@ -45,3 +45,26 @@ Coverage includes the old false-empty behavior, both directions of KeyCount mism
 - No Supabase QA/Production access or writes.
 - No SQL or migration changes.
 - No main modification, merge, deploy, reset or manual workflow dispatch.
+
+
+## Additional finding — unbounded unique-token pagination
+
+The first correction rejected repeated continuation tokens, but it did not bound the number of pages. A malformed or faulty S3-compatible endpoint could return a new, unique `NextContinuationToken` on every truncated page. Because every token was different, cycle detection never fired; the paginator could continue issuing requests and accumulating object metadata indefinitely.
+
+### Reproduction
+
+A deterministic fake client returned three truncated empty pages with distinct continuation tokens, followed by a final page.
+
+- Previous paginator: consumed all four pages and returned an apparently complete empty inventory; it had no page-count ceiling.
+- Corrected paginator: with a test limit of two pages, stopped after exactly two requests and failed closed before requesting page three.
+
+The regression also rejects invalid limits: zero, negative, fractional, over the hard ceiling, and unsafe integers.
+
+### Correction
+
+- Add a hard production ceiling of 10,000 pages.
+- Check the limit before each network request.
+- Keep a smaller injectable limit only for deterministic runtime testing; production callers use the hard default.
+- Preserve existing token-cycle, `KeyCount`, page-shape and duplicate-key checks.
+
+The existing pagination runtime test is extended and remains registered exactly once in `npm test`.
