@@ -77,3 +77,19 @@ export function getInsurancePolicyRequestFailureMessage(outcome, operation) {
     ? `Impossibile salvare la polizza assicurativa: ${detail}`
     : `Impossibile verificare il condominio: ${detail}`;
 }
+
+export async function handleInsurancePolicyCreateFailure({ outcome, resetForm, reloadPolicies, notify }) {
+  const message = getInsurancePolicyRequestFailureMessage(outcome, "create");
+  if (outcome?.status === "unknown") {
+    // A lost INSERT response may still have committed. Close the form so the
+    // same payload cannot be submitted again, then inspect authoritative state.
+    resetForm();
+    try {
+      await reloadPolicies();
+    } catch {
+      // Keep the original uncertain outcome visible even if refresh also fails.
+    }
+  }
+  notify(message);
+  return { status: outcome?.status ?? "unknown", message };
+}
