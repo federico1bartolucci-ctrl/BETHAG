@@ -122,6 +122,12 @@ export function addAiDocumentBlobSize(currentTotalBytes, fileBytes) {
  * stream the signed object through a hard byte cap. This prevents an oversized
  * object from being fully materialized as a Blob before the AI size limits run.
  */
+/**
+ * @returns {Promise<
+ *   | { allowed: true, blob: Blob, totalBytes: number }
+ *   | { allowed: false, status: number, code: string, message: string }
+ * >}
+ */
 export async function downloadAiDocumentWithByteLimit(
   storageBucket,
   fetchImpl,
@@ -189,7 +195,12 @@ export async function downloadAiDocumentWithByteLimit(
         message: "La dimensione restituita da Storage non è valida.",
       };
     }
-    return metadataCheck;
+    return {
+      allowed: false,
+      status: metadataCheck.status ?? 413,
+      code: metadataCheck.code ?? "AI_DOCUMENT_SIZE_INVALID",
+      message: metadataCheck.message ?? "La dimensione del documento non è valida.",
+    };
   }
 
   let signedUrlResult;
@@ -318,7 +329,14 @@ export async function downloadAiDocumentWithByteLimit(
   }
 
   const actualSizeCheck = addAiDocumentBlobSize(currentTotalBytes, actualBytes);
-  if (!actualSizeCheck.allowed) return actualSizeCheck;
+  if (!actualSizeCheck.allowed) {
+    return {
+      allowed: false,
+      status: actualSizeCheck.status ?? 413,
+      code: actualSizeCheck.code ?? "AI_DOCUMENT_SIZE_INVALID",
+      message: actualSizeCheck.message ?? "La dimensione del documento non è valida.",
+    };
+  }
 
   const contentType = response.headers?.get?.("content-type") ??
     infoResult.data.contentType ??
