@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { createSourceObjectSignatureAccumulator } from "./storage-backup-source-signature.mjs";
 import { createConditionalSourceGetObjectInput, assertSourceObjectReadMatches } from "./storage-backup-source-read-consistency.mjs";
 import { readBlobBodyDigest, toStreamingBody, readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
@@ -307,7 +306,7 @@ main().catch((error) => {
   ].filter(Boolean).join(" | ");
   console.error("BETHAG Storage backup failed at [" + currentStage + "]:", details);
   process.exitCode = 1;
-}}).finally(async () => {
+}).finally(async () => {
   try {
     await backupDiskState?.close();
   } catch (error) {
