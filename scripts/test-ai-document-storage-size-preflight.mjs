@@ -125,7 +125,8 @@ const boundedStream = await downloadAiDocumentWithByteLimit(
   boundedStreamStorage,
   async () => new Response(new ReadableStream({
     start(controller) {
-      controller.enqueue(new Uint8Array([1, 2, 3, 4, 5]));
+      controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+      controller.enqueue(new Uint8Array([5]));
     },
     cancel() {
       oversizedStreamCancelled = true;
