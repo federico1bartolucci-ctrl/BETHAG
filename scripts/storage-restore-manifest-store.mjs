@@ -77,9 +77,9 @@ class ManifestStreamParser {
     if (this.finished) throw new Error("Manifest parser is already finalized");
     this.buffer += text;
     this.process(final);
-    this.compact();
-    const bufferedBytes = Buffer.byteLength(this.buffer, "utf8");
+    const bufferedBytes = Buffer.byteLength(this.buffer.slice(this.position), "utf8");
     this.maxBufferedBytes = Math.max(this.maxBufferedBytes, bufferedBytes);
+    this.compact();
     if (bufferedBytes > this.maxEntryBytes + 64 * 1024) {
       throw new Error("Manifest contains an object entry larger than the configured streaming limit");
     }
@@ -203,8 +203,7 @@ class ManifestStreamParser {
     if (!this.finished || this.state !== "done") throw new Error("Manifest is incomplete or structurally invalid");
     if (this.fields.format !== MANIFEST_FORMAT ||
         typeof this.fields.snapshot_id !== "string" || !this.fields.snapshot_id.trim() ||
-        !Number.isSafeInteger(this.fields.object_count) ||
-        this.fields.object_count !== this.objectCount || !this.objectsSeen) {
+        !Number.isSafeInteger(this.fields.object_count) || !this.objectsSeen) {
       throw new Error("Unsupported or structurally invalid BETHAG Storage manifest");
     }
     return this.fields;

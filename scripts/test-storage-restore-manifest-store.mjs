@@ -90,6 +90,33 @@ try {
     body: Readable.from([folderBytes]), metadata: { sha256: hash(folderBytes) }, tempRoot,
   }), /invalid or unsafe object entry/);
 
+  const invalidFormatBytes = Buffer.from(JSON.stringify(manifest));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([invalidFormatBytes]),
+    metadata: { format: "wrong-format", sha256: hash(invalidFormatBytes) },
+    tempRoot,
+  }), /metadata format mismatch/);
+
+  const oversizedEntry = {
+    ...manifest,
+    objects: [{ ...entries[0], metadata: { note: "x".repeat(128) } }],
+    object_count: 1,
+  };
+  const oversizedEntryBytes = Buffer.from(JSON.stringify(oversizedEntry));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([oversizedEntryBytes]),
+    metadata: { sha256: hash(oversizedEntryBytes) },
+    tempRoot,
+    maxEntryBytes: 64,
+  }), /object entry exceeds the configured streaming limit/);
+
+  const malformedJsonBytes = Buffer.from(JSON.stringify(manifest).replace(/\]$/, ",]}"));
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([malformedJsonBytes]),
+    metadata: { sha256: hash(malformedJsonBytes) },
+    tempRoot,
+  }), /invalid separator|incomplete|structurally invalid/);
+
   const badCount = { ...manifest, object_count: 99 };
   const badCountBytes = Buffer.from(JSON.stringify(badCount));
   await assert.rejects(() => createRestoreManifestStore({
@@ -142,8 +169,11 @@ try {
   });
   assert.equal(staged.objectCount, 3);
 
-  const targetObjects = new Map();
-  const targetMetadata = new Map();
+  const targetObjects = new Map([[entries[0].key, payloads[0][1]]]);
+  const targetMetadata = new Map([[entries[0].key, {
+    ContentType: entries[0].content_type,
+    Metadata: entries[0].metadata,
+  }]]);
   const targetClient = {
     async send(command) {
       if (command instanceof ListObjectsV2Command) {
@@ -172,15 +202,15 @@ try {
     client: targetClient, bucket: "recovery-bucket", ListObjectsV2Command,
     GetObjectCommand, manifestStore: store, readBodyDigest,
   });
-  assert.equal(preflight.existingCount, 0);
-  assert.equal(store.existingTargetCount, 0);
+  assert.equal(preflight.existingCount, 1);
+  assert.equal(store.existingTargetCount, 1);
 
   const restoreStats = await restoreMissingObjects({
     client: targetClient, bucket: "recovery-bucket",
     verifiedObjects: readStagedRestoreObjects(store), existingKeys: store,
     PutObjectCommand, GetObjectCommand, readBodyDigest,
   });
-  assert.deepEqual(restoreStats, { written: 3, resumed: 0 });
+  assert.deepEqual(restoreStats, { written: 2, resumed: 1 });
 
   const completed = await assertRestoreTargetComplete({
     client: targetClient, bucket: "recovery-bucket", ListObjectsV2Command,
