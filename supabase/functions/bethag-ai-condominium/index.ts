@@ -4,6 +4,7 @@ import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitle
 import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
 import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
+import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -210,14 +211,20 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       form.append("expires_after[anchor]", "created_at");
       form.append("expires_after[seconds]", "3600");
       form.append("file", new File([blob], filename, { type: mime }));
-      const upload = await fetch("https://api.openai.com/v1/files", {
+      const uploadResult = await requestAiProviderJson(fetch, "https://api.openai.com/v1/files", {
         method: "POST",
         headers: { Authorization: "Bearer " + openaiKey },
         body: form,
-      });
-      const uploaded = await upload.json();
-      if (!upload.ok || !uploaded?.id) {
-        console.error("OpenAI file upload failed", { status: upload.status, code: uploaded?.error?.code, type: uploaded?.error?.type });
+      }, "upload");
+      const uploaded = uploadResult.data;
+      if (!uploadResult.ok || !uploaded?.id) {
+        console.error("OpenAI file upload failed", {
+          kind: uploadResult.ok ? "invalid-payload" : uploadResult.kind,
+          status: uploadResult.response?.status ?? null,
+          code: uploaded?.error?.code,
+          type: uploaded?.error?.type,
+          transportErrorName: uploadResult.errorName ?? null,
+        });
         const failure = aiProviderFailure("upload");
         return responseJson({ error: failure.error, code: failure.code }, failure.status);
       }
@@ -230,7 +237,7 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       );
     }
 
-    const openaiResponse = await fetch("https://api.openai.com/v1/responses", {
+    const analysisResult = await requestAiProviderJson(fetch, "https://api.openai.com/v1/responses", {
       method: "POST",
       headers: { Authorization: "Bearer " + openaiKey, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -245,14 +252,20 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
           }
         }
       })
-    });
+    }, "analysis");
 
-    const openaiData = await openaiResponse.json();
-    if (!openaiResponse.ok) {
-      console.error("OpenAI condominium analysis failed", { status: openaiResponse.status, code: openaiData?.error?.code, type: openaiData?.error?.type });
+    if (!analysisResult.ok) {
+      console.error("OpenAI condominium analysis failed", {
+        kind: analysisResult.kind,
+        status: analysisResult.response?.status ?? null,
+        code: analysisResult.data?.error?.code,
+        type: analysisResult.data?.error?.type,
+        transportErrorName: analysisResult.errorName ?? null,
+      });
       const failure = aiProviderFailure("analysis");
       return responseJson({ error: failure.error, code: failure.code }, failure.status);
     }
+    const openaiData = analysisResult.data;
 
     const outputText = openaiData?.output_text ?? "";
     if (!outputText) return responseJson({ error: "L'AI non ha restituito dati strutturati." }, 502);
