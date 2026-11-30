@@ -151,10 +151,16 @@ Deno.serve(async (req: Request) => {
     const requestBody = await readAiRequestBodyWithDeadline(req, aiProcessingDeadline);
     if (!requestBody.ok) {
       if (requestBody.code === "AI_PROCESSING_DEADLINE_EXCEEDED") return deadlineResponse();
+      if (requestBody.code === "AI_REQUEST_BODY_TOO_LARGE") {
+        return responseJson({
+          error: "Corpo della richiesta troppo grande.",
+          code: requestBody.code,
+        }, 413);
+      }
       return responseJson({
-        error: "Corpo della richiesta troppo grande.",
-        code: requestBody.code,
-      }, 413);
+        error: "Corpo della richiesta non valido.",
+        code: "AI_REQUEST_BODY_INVALID",
+      }, 400);
     }
     const parsedBody = parseAiRequestBody(requestBody.text);
     if (!parsedBody.ok) {
