@@ -243,11 +243,15 @@ try {
     },
     {
       entry: { ...entries[0], expires: 1735689600000 },
-      error: /expires must be a valid date string or null/,
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
     },
     {
       entry: { ...entries[0], expires: "not-a-date" },
-      error: /expires must be a valid date string or null/,
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], expires: "2026-02-31T00:00:00.000Z" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
     },
   ];
   for (const invalidCase of invalidMetadataCases) {
