@@ -259,13 +259,15 @@ export async function createRestoreManifestStore({
   let totalBytes = 0;
   try {
     database = new DatabaseSync(join(directory, "restore-manifest.sqlite"));
+    database.exec("PRAGMA foreign_keys=ON");
     database.exec("PRAGMA journal_mode=OFF");
     database.exec("PRAGMA synchronous=OFF");
     database.exec("PRAGMA temp_store=FILE");
     database.exec("PRAGMA cache_size=-8192");
     database.exec("PRAGMA mmap_size=0");
-    database.exec("CREATE TABLE manifest_objects (ordinal INTEGER PRIMARY KEY, object_key TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, staged_path TEXT)");
+    database.exec("CREATE TABLE manifest_objects (ordinal INTEGER PRIMARY KEY, object_key TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)");
     database.exec("CREATE INDEX manifest_objects_hash ON manifest_objects(sha256)");
+    database.exec("CREATE TABLE staged_paths (ordinal INTEGER PRIMARY KEY REFERENCES manifest_objects(ordinal) ON DELETE CASCADE, path TEXT NOT NULL)");
     database.exec("CREATE TABLE existing_target_keys (object_key TEXT PRIMARY KEY) WITHOUT ROWID");
     database.exec("BEGIN IMMEDIATE");
     const insertObject = database.prepare("INSERT INTO manifest_objects(ordinal, object_key, entry_json, size, sha256) VALUES (?, ?, ?, ?, ?)");
@@ -318,8 +320,8 @@ export async function createRestoreManifestStore({
 
     const selectAll = database.prepare("SELECT ordinal, entry_json FROM manifest_objects ORDER BY ordinal");
     const selectByKey = database.prepare("SELECT entry_json FROM manifest_objects WHERE object_key = ?");
-    const selectStaged = database.prepare("SELECT ordinal, entry_json, staged_path FROM manifest_objects WHERE staged_path IS NOT NULL ORDER BY ordinal");
-    const updateStaged = database.prepare("UPDATE manifest_objects SET staged_path = ? WHERE ordinal = ?");
+    const selectStaged = database.prepare("SELECT m.ordinal, m.entry_json, s.path AS staged_path FROM staged_paths s JOIN manifest_objects m ON m.ordinal = s.ordinal ORDER BY s.ordinal");
+    const insertStaged = database.prepare("INSERT INTO staged_paths(ordinal, path) VALUES (?, ?) ON CONFLICT(ordinal) DO UPDATE SET path = excluded.path");
     const insertExisting = database.prepare("INSERT OR IGNORE INTO existing_target_keys(object_key) VALUES (?)");
     const hasExisting = database.prepare("SELECT 1 AS found FROM existing_target_keys WHERE object_key = ?");
     const countExisting = database.prepare("SELECT COUNT(*) AS count FROM existing_target_keys");
@@ -357,8 +359,8 @@ export async function createRestoreManifestStore({
       setStagedPath(ordinal, path) {
         assertOpen();
         if (!Number.isSafeInteger(ordinal) || ordinal < 0 || typeof path !== "string" || !path) throw new TypeError("Restore staged-object path is invalid");
-        const result = updateStaged.run(path, ordinal);
-        if (Number(result.changes) !== 1) throw new Error("Restore staged-object index entry was not found");
+        const result = insertStaged.run(ordinal, path);
+        if (Number(result.changes) !== 1) throw new Error("Restore staged-object index entry was not stored");
       },
       clearExistingTargetKeys() { assertOpen(); clearExisting.run(); },
       hasExistingTargetKey(key) { assertOpen(); return Boolean(hasExisting.get(key)); },
