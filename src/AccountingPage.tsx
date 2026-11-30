@@ -1375,6 +1375,11 @@ function AccountingPage({
     }).filter((r:any) => r.unit_id && scopedUnits.some(u => u.id === r.unit_id)) : scopedUnits
       .map(u => ({ unit_id:u.id, millesimi:Number(scopedMillesimalValues.find(v=>v.table_id===table.id && v.unit_id===u.id)?.value || 0), amount:0 }));
 
+    if (extractedRows.length && sourceRows.length !== extractedRows.length) {
+      setError("Il documento AI contiene una o più unità mancanti o fuori dall'ambito del condominio/tabella selezionati. Nessuna riga è stata ignorata: correggi il documento prima di generare la proposta.");
+      return;
+    }
+
     if (sourceRows.some((row:any) => !Number.isFinite(row.millesimi) || row.millesimi < 0 || !Number.isFinite(row.amount) || row.amount < 0)) {
       setError("Il documento AI contiene millesimi o importi non validi. Verifica i dati estratti prima di generare la proposta.");
       return;
