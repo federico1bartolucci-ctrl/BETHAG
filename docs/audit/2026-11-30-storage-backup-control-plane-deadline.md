@@ -70,3 +70,29 @@ The original backup preflight checked `response.ok` before parsing the bucket me
 ### Runtime regression
 
 Extend `scripts/test-storage-backup-control-plane-deadline.mjs` to simulate a 403 response whose `json()` method throws if called. The runtime test verifies that the response/status is returned to the caller, the error body is not consumed, and the backup entry point uses the successful-only consumer for both metadata and Bucket Lock requests. The test remains registered exactly once in `npm test`.
+
+
+## Additional audit finding — release unread non-2xx response bodies
+
+### Reproduction
+
+The successful-only JSON consumer preserved 401/403 status handling by returning non-2xx responses without parsing their bodies. However, it also left a native Fetch response body unread and uncanceled. Under Node/Undici, an unread response body can retain its connection/resource until the body is consumed, canceled, or reclaimed. Repeated permission failures could therefore retain transport resources even though the preflight had already decided to fail.
+
+### Correction
+
+- Cancel a present non-2xx response body before returning the original response/status.
+- Preserve the caller's HTTP-status contract and never parse the error body as JSON.
+- If the body cannot be canceled, fail closed with `STORAGE_CONTROL_PLANE_ERROR_BODY_CANCEL_FAILED`, retaining the HTTP status and original cancellation error.
+- Keep cancellation inside the same control-plane deadline, so a stalled cleanup cannot outlive the request budget.
+- Permit bodyless non-2xx responses without requiring a cancellation method.
+
+### Runtime regression
+
+Extended the existing `scripts/test-storage-backup-control-plane-deadline.mjs`, already registered exactly once in `npm test`, to verify:
+- a non-2xx body is canceled exactly once;
+- JSON parsing is not attempted;
+- bodyless 401 responses preserve their status;
+- cancellation failures are surfaced with the original status and cause;
+- a stalled cancellation is aborted by the shared deadline.
+
+All cases use injected fake responses; no Cloudflare, R2, Supabase, QA or Production requests are made.
