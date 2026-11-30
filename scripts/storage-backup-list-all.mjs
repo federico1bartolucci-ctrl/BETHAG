@@ -1,11 +1,11 @@
 /**
- * Collect a complete S3 ListObjectsV2 inventory.
+ * Stream a complete S3 ListObjectsV2 inventory one page at a time.
  *
- * A truncated page without a usable continuation token, a repeated token,
- * malformed page metadata, or duplicate keys is an incomplete/ambiguous
- * inventory and must abort the backup rather than publish a partial snapshot.
+ * The provider's lexicographic key ordering lets this generator detect duplicate
+ * and out-of-order keys with constant per-object memory. Only the current
+ * provider page and continuation-token set are retained.
  */
-export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV2Command) {
+export async function* iterateStorageObjects(client, bucket, prefix, ListObjectsV2Command) {
   if (!client || typeof client.send !== "function") {
     throw new TypeError("Storage listing requires an S3-compatible client");
   }
@@ -19,10 +19,9 @@ export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV
     throw new TypeError("Storage listing requires the ListObjectsV2 command constructor");
   }
 
-  const objects = [];
-  const seenKeys = new Set();
   const seenContinuationTokens = new Set();
   let continuationToken;
+  let previousKey;
 
   while (true) {
     const input = {
@@ -49,14 +48,20 @@ export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV
           typeof item.Key !== "string" || item.Key.length === 0) {
         throw new Error("Storage listing page contains an object without a valid key");
       }
-      if (seenKeys.has(item.Key)) {
-        throw new Error("Storage listing returned duplicate object key " + JSON.stringify(item.Key));
+      if (previousKey !== undefined) {
+        const order = Buffer.compare(Buffer.from(previousKey, "utf8"), Buffer.from(item.Key, "utf8"));
+        if (order === 0) {
+          throw new Error("Storage listing returned duplicate object key " + JSON.stringify(item.Key));
+        }
+        if (order > 0) {
+          throw new Error("Storage listing keys were not in strictly increasing UTF-8 order");
+        }
       }
-      seenKeys.add(item.Key);
-      objects.push(item);
+      previousKey = item.Key;
+      yield item;
     }
 
-    if (!page.IsTruncated) return objects;
+    if (!page.IsTruncated) return;
 
     const nextToken = page.NextContinuationToken;
     if (typeof nextToken !== "string" || nextToken.length === 0) {
@@ -68,4 +73,16 @@ export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV
     seenContinuationTokens.add(nextToken);
     continuationToken = nextToken;
   }
+}
+
+/**
+ * Compatibility collector for bounded test fixtures and callers that explicitly
+ * need an array. The production backup path uses iterateStorageObjects().
+ */
+export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV2Command) {
+  const objects = [];
+  for await (const item of iterateStorageObjects(client, bucket, prefix, ListObjectsV2Command)) {
+    objects.push(item);
+  }
+  return objects;
 }
