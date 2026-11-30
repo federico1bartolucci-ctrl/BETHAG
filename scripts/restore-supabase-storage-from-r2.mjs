@@ -103,10 +103,16 @@ async function main() {
   stage = "R2 bucket jurisdiction lookup";
   const metadataUrl = "https://api.cloudflare.com/client/v4/accounts/" +
     encodeURIComponent(accountId) + "/r2/buckets/" + encodeURIComponent(sourceBucket);
-  const metadataResponse = await fetchStorageRestoreMetadataWithTimeout(fetch, metadataUrl, {
-    headers: { Authorization: "Bearer " + cloudflareToken, Accept: "application/json" }
-  });
-  const metadata = await metadataResponse.json().catch(() => null);
+  const { metadataResponse, metadata } = await fetchStorageRestoreMetadataWithTimeout(
+    fetch,
+    metadataUrl,
+    { headers: { Authorization: "Bearer " + cloudflareToken, Accept: "application/json" } },
+    undefined,
+    async (response) => ({
+      metadataResponse: response,
+      metadata: await response.json().catch(() => null),
+    }),
+  );
   if (!metadataResponse.ok || metadata?.success !== true || !metadata.result?.jurisdiction) {
     throw new Error("Unable to verify R2 bucket jurisdiction; refusing to guess endpoint");
   }
