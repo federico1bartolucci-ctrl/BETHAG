@@ -37,6 +37,25 @@ assert.deepEqual(retrySuccess, { ok: true, status: 204, attempts: 2 });
 assert.equal(calls, 2);
 
 calls = 0;
+const requestTimeoutRecovery = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return calls === 1 ? { ok: false, status: 408 } : { ok: true, status: 204 };
+}, "sk-test", "file_request_timeout");
+assert.deepEqual(requestTimeoutRecovery, { ok: true, status: 204, attempts: 2 });
+assert.equal(calls, 2);
+console.log("PASS runtime: HTTP 408 Request Timeout is retried once and recovers on the next attempt.");
+
+calls = 0;
+const requestTimeoutExhausted = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return { ok: false, status: 408 };
+}, "sk-test", "file_request_timeout_exhausted");
+assert.equal(requestTimeoutExhausted.ok, false);
+assert.equal(requestTimeoutExhausted.status, 408);
+assert.equal(requestTimeoutExhausted.attempts, 2);
+assert.equal(calls, 2);
+
+calls = 0;
 const permanentFailure = await deleteTemporaryOpenAIFile(async () => {
   calls += 1;
   return { ok: false, status: 401 };
