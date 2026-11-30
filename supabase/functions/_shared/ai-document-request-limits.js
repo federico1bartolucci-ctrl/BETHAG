@@ -115,3 +115,245 @@ export function addAiDocumentBlobSize(currentTotalBytes, fileBytes) {
 
   return { allowed: true, totalBytes: nextTotalBytes };
 }
+
+
+/**
+ * Preflight the authoritative Storage object size before downloading it, then
+ * stream the signed object through a hard byte cap. This prevents an oversized
+ * object from being fully materialized as a Blob before the AI size limits run.
+ */
+export async function downloadAiDocumentWithByteLimit(
+  storageBucket,
+  fetchImpl,
+  storagePath,
+  currentTotalBytes,
+  signal,
+) {
+  if (
+    !storageBucket ||
+    typeof storageBucket.info !== "function" ||
+    typeof storageBucket.createSignedUrl !== "function" ||
+    typeof fetchImpl !== "function"
+  ) {
+    throw new TypeError("A Supabase Storage bucket and fetch implementation are required");
+  }
+
+  if (!Number.isSafeInteger(currentTotalBytes) || currentTotalBytes < 0) {
+    return {
+      allowed: false,
+      status: 400,
+      code: "AI_DOCUMENT_SIZE_INVALID",
+      message: "La dimensione complessiva dei documenti non è valida.",
+    };
+  }
+
+  const remainingTotalBytes = AI_DOCUMENT_MAX_TOTAL_BYTES - currentTotalBytes;
+  if (remainingTotalBytes < 1) {
+    return {
+      allowed: false,
+      status: 413,
+      code: "AI_DOCUMENT_BATCH_TOO_LARGE",
+      message: "La dimensione complessiva dei documenti per una singola analisi AI non può superare 100 MB.",
+    };
+  }
+
+  let infoResult;
+  try {
+    infoResult = await storageBucket.info(storagePath);
+  } catch {
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_METADATA_UNAVAILABLE",
+      message: "Impossibile verificare la dimensione del documento memorizzato.",
+    };
+  }
+
+  if (infoResult?.error || !infoResult?.data) {
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_METADATA_UNAVAILABLE",
+      message: "Impossibile verificare la dimensione del documento memorizzato.",
+    };
+  }
+
+  const metadataSize = infoResult.data.size;
+  const metadataCheck = addAiDocumentBlobSize(currentTotalBytes, metadataSize);
+  if (!metadataCheck.allowed) {
+    if (metadataCheck.code === "AI_DOCUMENT_SIZE_INVALID") {
+      return {
+        allowed: false,
+        status: 502,
+        code: "AI_DOCUMENT_STORAGE_METADATA_INVALID",
+        message: "La dimensione restituita da Storage non è valida.",
+      };
+    }
+    return metadataCheck;
+  }
+
+  let signedUrlResult;
+  try {
+    signedUrlResult = await storageBucket.createSignedUrl(storagePath, 60);
+  } catch {
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_SIGNED_URL_FAILED",
+      message: "Impossibile preparare il download del documento memorizzato.",
+    };
+  }
+
+  const signedUrl = signedUrlResult?.data?.signedUrl;
+  if (signedUrlResult?.error || typeof signedUrl !== "string" || signedUrl.length === 0) {
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_SIGNED_URL_FAILED",
+      message: "Impossibile preparare il download del documento memorizzato.",
+    };
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(signedUrl, {
+      method: "GET",
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_DOWNLOAD_FAILED",
+      message: "Impossibile leggere il documento memorizzato.",
+    };
+  }
+
+  const cancelResponseBody = (reason) => {
+    try {
+      const cancellation = response?.body?.cancel(reason);
+      if (cancellation && typeof cancellation.catch === "function") {
+        void cancellation.catch(() => {});
+      }
+    } catch {
+      // The response may already be consumed or cancelled.
+    }
+  };
+
+  if (!response || !response.ok) {
+    cancelResponseBody();
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_DOWNLOAD_FAILED",
+      message: "Impossibile leggere il documento memorizzato.",
+    };
+  }
+
+  const contentLength = response.headers?.get?.("content-length");
+  if (typeof contentLength === "string" && /^\d+$/.test(contentLength.trim())) {
+    const declaredBytes = Number(contentLength);
+    if (Number.isSafeInteger(declaredBytes) && declaredBytes > AI_DOCUMENT_MAX_FILE_BYTES) {
+      cancelResponseBody();
+      return {
+        allowed: false,
+        status: 413,
+        code: "AI_DOCUMENT_FILE_TOO_LARGE",
+        message: "Ogni documento destinato all'analisi AI deve essere inferiore o uguale a 50 MB.",
+      };
+    }
+    if (
+      Number.isSafeInteger(declaredBytes) &&
+      currentTotalBytes + declaredBytes > AI_DOCUMENT_MAX_TOTAL_BYTES
+    ) {
+      cancelResponseBody();
+      return {
+        allowed: false,
+        status: 413,
+        code: "AI_DOCUMENT_BATCH_TOO_LARGE",
+        message: "La dimensione complessiva dei documenti per una singola analisi AI non può superare 100 MB.",
+      };
+    }
+  }
+
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    cancelResponseBody();
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_DOWNLOAD_FAILED",
+      message: "Il documento memorizzato non ha un flusso di lettura valido.",
+    };
+  }
+
+  const chunks = [];
+  let actualBytes = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      const chunk = part.value instanceof Uint8Array
+        ? part.value
+        : new Uint8Array(part.value);
+      actualBytes += chunk.byteLength;
+
+      if (actualBytes > AI_DOCUMENT_MAX_FILE_BYTES) {
+        void reader.cancel().catch(() => {});
+        return {
+          allowed: false,
+          status: 413,
+          code: "AI_DOCUMENT_FILE_TOO_LARGE",
+          message: "Ogni documento destinato all'analisi AI deve essere inferiore o uguale a 50 MB.",
+        };
+      }
+      if (currentTotalBytes + actualBytes > AI_DOCUMENT_MAX_TOTAL_BYTES) {
+        void reader.cancel().catch(() => {});
+        return {
+          allowed: false,
+          status: 413,
+          code: "AI_DOCUMENT_BATCH_TOO_LARGE",
+          message: "La dimensione complessiva dei documenti per una singola analisi AI non può superare 100 MB.",
+        };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    void reader.cancel().catch(() => {});
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_DOWNLOAD_FAILED",
+      message: "Il download del documento memorizzato è stato interrotto.",
+    };
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The stream may still be settling after cancellation.
+    }
+  }
+
+  if (actualBytes !== metadataSize) {
+    return {
+      allowed: false,
+      status: 409,
+      code: "AI_DOCUMENT_STORAGE_OBJECT_CHANGED",
+      message: "Il documento è cambiato durante la preparazione dell'analisi. Riprova.",
+    };
+  }
+
+  const actualSizeCheck = addAiDocumentBlobSize(currentTotalBytes, actualBytes);
+  if (!actualSizeCheck.allowed) return actualSizeCheck;
+
+  const contentType = response.headers?.get?.("content-type") ??
+    infoResult.data.contentType ??
+    "application/octet-stream";
+  const blob = new Blob(chunks, { type: contentType });
+
+  return {
+    allowed: true,
+    blob,
+    totalBytes: actualSizeCheck.totalBytes,
+  };
+}
