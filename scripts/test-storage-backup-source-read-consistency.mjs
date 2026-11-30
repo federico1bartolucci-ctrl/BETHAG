@@ -54,10 +54,6 @@ const replacement = {
 const oldUnconditionalGet = { Bucket: "bethag-documents", Key: "workspace/file.pdf" };
 assert.equal(oldUnconditionalGet.IfMatch, undefined);
 assert.equal(Number(replacement.ContentLength), Number(digestRead.ContentLength));
-console.log("PASS runtime: previous unconditional same-size source replacement is reproduced.");
-
-// Model S3's conditional GET behavior: If-Match fails before PutObject is reached.
-let putCalls = 0;
 async function fakeGetObject(input, currentObject) {
   if (input.IfMatch && input.IfMatch !== currentObject.ETag) {
     const error = new Error("Precondition Failed");
@@ -66,8 +62,22 @@ async function fakeGetObject(input, currentObject) {
   }
   return currentObject;
 }
+let legacyPutCalls = 0;
+const legacyUploadRead = await fakeGetObject(oldUnconditionalGet, replacement);
+if (Number(legacyUploadRead.ContentLength) === Number(digestRead.ContentLength)) legacyPutCalls += 1;
+assert.equal(legacyPutCalls, 1,
+  "the previous unconditional same-size read would have proceeded to PutObject");
+console.log("PASS runtime: previous unconditional same-size source replacement is reproduced.");
+
+// Model the production order: conditional GET, metadata comparison, then PutObject.
+let putCalls = 0;
+async function guardedUpload(input, currentObject) {
+  const uploadReadResult = await fakeGetObject(input, currentObject);
+  assertSourceObjectReadMatches(digestRead, uploadReadResult, "workspace/file.pdf");
+  putCalls += 1;
+}
 await assert.rejects(
-  fakeGetObject(secondGet, replacement),
+  guardedUpload(secondGet, replacement),
   (error) => error?.$metadata?.httpStatusCode === 412,
 );
 assert.equal(putCalls, 0, "a source replacement must be rejected before the content-addressed blob is written");
