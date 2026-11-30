@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
+import { validateHeaderName, validateHeaderValue } from "node:http";
 
 const MANIFEST_FORMAT = "bethag-storage-backup/v1";
 const MANIFEST_METADATA_FORMAT = "bethag-storage-backup-v1";
@@ -222,21 +223,28 @@ function validateManifestEntry(entry) {
       entry.blob_key.slice(OBJECT_PREFIX.length).split("/")[0] !== entry.sha256) {
     throw new Error("Manifest contains an invalid or unsafe object entry");
   }
-  const optionalStringFields = [
-    "content_type",
-    "cache_control",
-    "content_disposition",
-    "content_encoding",
-    "content_language",
+  const optionalHeaderFields = [
+    ["content_type", "Content-Type"],
+    ["cache_control", "Cache-Control"],
+    ["content_disposition", "Content-Disposition"],
+    ["content_encoding", "Content-Encoding"],
+    ["content_language", "Content-Language"],
   ];
-  for (const field of optionalStringFields) {
+  for (const [field, headerName] of optionalHeaderFields) {
     const value = entry[field];
     if (value !== undefined && value !== null && typeof value !== "string") {
       throw new Error("Manifest field " + field + " must be a string or null");
     }
+    if (typeof value === "string") {
+      try {
+        validateHeaderValue(headerName, value);
+      } catch {
+        throw new Error("Manifest field " + field + " contains an invalid HTTP header value");
+      }
+    }
   }
 
-  if (entry.expires !== undefined && entry.expires !== null && entry.expires !== "") {
+  if (entry.expires !== undefined && entry.expires !== null) {
     const canonicalIsoTimestamp = typeof entry.expires === "string" &&
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.expires) &&
       Number.isFinite(Date.parse(entry.expires)) &&
@@ -254,6 +262,13 @@ function validateManifestEntry(entry) {
     for (const [key, value] of Object.entries(entry.metadata)) {
       if (!key.trim() || typeof value !== "string") {
         throw new Error("Manifest contains an invalid user metadata entry");
+      }
+      const headerName = "x-amz-meta-" + key;
+      try {
+        validateHeaderName(headerName);
+        validateHeaderValue(headerName, value);
+      } catch {
+        throw new Error("Manifest contains an invalid user metadata HTTP header");
       }
       const normalizedKey = key.toLowerCase();
       if (normalizedMetadataKeys.has(normalizedKey)) {

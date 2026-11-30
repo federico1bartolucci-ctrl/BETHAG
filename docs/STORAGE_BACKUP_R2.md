@@ -129,3 +129,10 @@ The restore utility now requires Node 24 and streams the selected manifest throu
 Every manifest entry is now validated before source blobs are staged or recovery-target writes begin. Optional HTTP metadata fields must be strings or null; expires must be a canonical ISO-8601 UTC timestamp or null; user metadata values must be strings and keys must be unique case-insensitively. This prevents malformed metadata from reaching a PutObject and failing only during read-after-write verification after earlier objects have already been restored.
 
 The runtime regression proves malformed user metadata, duplicate case-insensitive keys, invalid content headers and invalid expiry values fail during manifest parsing, before any source blob read or target write. Exact-head CI is recorded in the corresponding audit PR. A real non-empty isolated recovery drill remains pending.
+
+
+## Restore metadata HTTP-header preflight — 1 December 2026
+
+Before any source staging or target write, the restore manifest parser validates every value that will be serialized as an HTTP header. Optional Content-Type, Cache-Control, Content-Disposition, Content-Encoding and Content-Language values are checked with Node's HTTP header-value validator. User metadata keys are checked as valid `x-amz-meta-*` header names and values are checked for invalid header characters. Empty-string `expires` values are rejected; the backup writer emits `null` when Expires is absent and otherwise emits canonical ISO-8601 UTC.
+
+This prevents a malformed header in a later manifest entry from failing only when its PutObject is serialized, after earlier objects have already been restored. Runtime tests cover invalid names, CR/LF/NUL header values, all five optional HTTP metadata fields and empty Expires. A real non-empty isolated recovery drill remains pending.
