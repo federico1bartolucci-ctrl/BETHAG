@@ -15,7 +15,12 @@ assert.doesNotMatch(workflow, /^        default:/m,
   "Manual Final QA must not silently select a stale default SHA.");
 assert.match(workflow, /^permissions:\n  contents: read$/m,
   "The workflow token must be read-only.");
-assert.match(workflow, /^    if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'$/m,
+assert.match(workflow, /^    if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.confirm_shared_qa_mutation == 'yes'$/m,
+assert.match(workflow, /^      confirm_shared_qa_mutation:$/m,
+  "Explicit shared-QA confirmation input must exist.");
+assert.match(workflow, /^        default: "no"$/m,
+  "Shared-QA confirmation must default to no.");
+
   "The workflow definition must be dispatched from main only.");
 assert.match(workflow, /^          ref: main$/m,
   "The initial checkout must come from the trusted main branch.");
