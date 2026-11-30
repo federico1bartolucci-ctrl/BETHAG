@@ -7,7 +7,7 @@ import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
 import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
-import { getInsurancePolicyRequestFailureMessage, runInsurancePolicyMutation, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
+import { getInsurancePolicyRequestFailureMessage, handleInsurancePolicyCreateFailure, runInsurancePolicyMutation, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
 import { restrictPortalPermissionsForMemberQualification } from "./lib/memberPortalPermissionPolicy.mjs";
 import { updateInsurancePolicy, deleteInsurancePolicy } from "./lib/insurancePolicyMutations.mjs";
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
@@ -17499,8 +17499,13 @@ function InsurancePoliciesSection({ workspaceId, condominiumId, isAdministrator 
         .from("condominium_insurance_policies")
         .insert(payload));
       if (insertOutcome.status !== "completed") {
-        console.error("BETHAG insurance policy insert error", insertOutcome.error);
-        alert(getInsurancePolicyRequestFailureMessage(insertOutcome, "create"));
+        console.error("BETHAG insurance policy insert outcome", insertOutcome.status, insertOutcome.error);
+        await handleInsurancePolicyCreateFailure({
+          outcome: insertOutcome,
+          resetForm,
+          reloadPolicies: loadPolicies,
+          notify: alert,
+        });
         return;
       }
     }
