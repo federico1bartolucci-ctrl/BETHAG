@@ -33,6 +33,7 @@ Extended `scripts/test-openai-temporary-file-cleanup.mjs`, already registered ex
 
 Coverage:
 - HTTP 429 with delta-seconds waits before retry and recovers on HTTP 204.
+- HTTP 429 with an invalid/missing Retry-After uses the bounded 250 ms fallback.
 - HTTP 429 with a delay beyond the budget is not retried early.
 - HTTP 503 with HTTP-date Retry-After is parsed and not retried before the requested interval.
 - Existing success, 404, 408, 503, transport, timeout, response-body cancellation and invalid-timeout scenarios remain covered.
