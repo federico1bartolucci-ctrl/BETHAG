@@ -15,7 +15,7 @@ assert.equal(
 assert.doesNotMatch(backupScript, /\bawait fetch\(/,
   "the backup preflight must not leave an unbounded direct Cloudflare fetch");
 assert.equal(
-  (backupScript.match(/payload: await response\.json\(\)(?=[,}])/g) || []).length,
+  (backupScript.match(/payload: await response\.json\(\)(?=\s*[,}])/g) || []).length,
   2,
   "bucket metadata and Bucket Lock JSON bodies must be consumed inside the deadline",
 );
