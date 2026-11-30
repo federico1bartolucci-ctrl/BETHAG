@@ -53,6 +53,68 @@ await assert.rejects(
   /omitted NextContinuationToken/,
 );
 
+// The previous paginator ignored contradictory KeyCount metadata and could accept a partial empty inventory.
+const legacyKeyCountMismatch = await legacyListAll(
+  fakeClient([{ IsTruncated: false, KeyCount: 1, Contents: [] }]),
+  "bethag-documents",
+);
+assert.deepEqual(legacyKeyCountMismatch, [],
+  "the previous implementation incorrectly accepted a non-empty inventory as empty");
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 1, Contents: [] }]),
+    "bethag-documents", undefined, FakeListObjectsV2Command,
+  ),
+  /inconsistent KeyCount metadata/,
+);
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [{ Key: "unexpected.pdf" }] }]),
+    "bethag-documents", undefined, FakeListObjectsV2Command,
+  ),
+  /inconsistent KeyCount metadata/,
+);
+for (const KeyCount of [-1, 1001, "1", null, 1.5]) {
+  await assert.rejects(
+    listAllStorageObjects(
+      fakeClient([{ IsTruncated: false, KeyCount, Contents: [] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command,
+    ),
+    /inconsistent KeyCount metadata/,
+  );
+}
+
+// Unique continuation tokens cannot make a malformed provider listing run forever.
+const unboundedPages = [
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-1", Contents: [] },
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-2", Contents: [] },
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-3", Contents: [] },
+  { IsTruncated: false, KeyCount: 0, Contents: [] },
+];
+const legacyUnboundedClient = fakeClient(unboundedPages);
+assert.deepEqual(await legacyListAll(legacyUnboundedClient, "bethag-documents"), []);
+assert.equal(legacyUnboundedClient.requests.length, 4,
+  "the previous paginator kept requesting pages while every continuation token was unique");
+
+const boundedClient = fakeClient(unboundedPages);
+await assert.rejects(
+  listAllStorageObjects(
+    boundedClient, "bethag-documents", undefined, FakeListObjectsV2Command, { maxPages: 2 },
+  ),
+  /exceeded the maximum page count/,
+);
+assert.equal(boundedClient.requests.length, 2,
+  "the bounded paginator must stop before requesting a page beyond its configured limit");
+for (const maxPages of [0, -1, 1.5, 10_001, Number.MAX_SAFE_INTEGER + 1]) {
+  await assert.rejects(
+    listAllStorageObjects(
+      fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command, { maxPages },
+    ),
+    /maxPages must be an integer/,
+  );
+}
+
 // Normal pagination returns every page and explicitly requests the S3 maximum page size.
 const normalClient = fakeClient([
   { IsTruncated: true, NextContinuationToken: "opaque-token-1", Contents: [{ Key: "a.pdf" }] },
@@ -107,7 +169,14 @@ await assert.rejects(
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: {} }]), "bethag-documents", undefined, FakeListObjectsV2Command),
-  /malformed Contents/,
+  /malformed or oversized Contents/,
+);
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, Contents: new Array(1001).fill({ Key: "too-many.pdf" }) }]),
+    "bethag-documents", undefined, FakeListObjectsV2Command,
+  ),
+  /malformed or oversized Contents/,
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: [{ Size: 12 }] }]), "bethag-documents", undefined, FakeListObjectsV2Command),
