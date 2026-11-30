@@ -1,6 +1,21 @@
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
 
+/**
+ * Preserve the backup preflight's established HTTP-status contract: metadata
+ * and Bucket Lock error responses are handled by status before their bodies
+ * are parsed. Successful responses are consumed inside the shared deadline.
+ */
+export async function consumeSuccessfulControlPlaneJson(response) {
+  if (!response || typeof response !== "object" || typeof response.ok !== "boolean") {
+    throw new TypeError("Cloudflare Storage control-plane response is invalid");
+  }
+  return {
+    response,
+    payload: response.ok ? await response.json() : null,
+  };
+}
+
 function controlPlaneTimeoutError(cause) {
   const error = new Error("Cloudflare Storage control-plane request exceeded its deadline", { cause });
   error.code = "STORAGE_CONTROL_PLANE_HTTP_TIMEOUT";
