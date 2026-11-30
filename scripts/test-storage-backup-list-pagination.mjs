@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
+import { iterateStorageObjects, listAllStorageObjects } from "./storage-backup-list-all.mjs";
 
 class FakeListObjectsV2Command {
   constructor(input) {
@@ -118,12 +118,41 @@ await assert.rejects(
   /S3 listing unavailable/,
 );
 
+// The production iterator yields each page before requesting the next one.
+const streamingClient = fakeClient([
+  { IsTruncated: true, NextContinuationToken: "stream-token-1", Contents: [{ Key: "a.pdf" }, { Key: "b.pdf" }] },
+  { IsTruncated: false, Contents: [{ Key: "c.pdf" }] },
+]);
+const streamingIterator = iterateStorageObjects(
+  streamingClient, "bethag-documents", undefined, FakeListObjectsV2Command,
+)[Symbol.asyncIterator]();
+assert.equal(streamingClient.requests.length, 0);
+assert.equal((await streamingIterator.next()).value.Key, "a.pdf");
+assert.equal(streamingClient.requests.length, 1, "only the first page is requested before its entries are consumed");
+assert.equal((await streamingIterator.next()).value.Key, "b.pdf");
+assert.equal(streamingClient.requests.length, 1, "the second page is not prefetched");
+assert.equal((await streamingIterator.next()).value.Key, "c.pdf");
+assert.equal(streamingClient.requests.length, 2, "the next page is fetched only when the consumer advances");
+assert.equal((await streamingIterator.next()).done, true);
+
+// The streaming iterator fails closed if a provider violates lexicographic ordering.
+await assert.rejects(
+  async () => {
+    for await (const ignored of iterateStorageObjects(
+      fakeClient([{ IsTruncated: false, Contents: [{ Key: "z.pdf" }, { Key: "a.pdf" }] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command,
+    )) void ignored;
+  },
+  /not in strictly increasing UTF-8 order/,
+);
+
 const script = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 const workflow = await readFile(".github/workflows/storage-backup-r2.yml", "utf8");
-assert.ok(script.includes('import { listAllStorageObjects } from "./storage-backup-list-all.mjs";'));
-assert.equal((script.match(/listAllStorageObjects\(/g) || []).length, 3,
-  "source, destination and source-recheck inventories must all use the fail-closed paginator");
+assert.ok(script.includes('import { iterateStorageObjects } from "./storage-backup-list-all.mjs";'));
+assert.equal((script.match(/iterateStorageObjects\(/g) || []).length, 3,
+  "source, destination and source-recheck inventories must all use the page-streaming paginator");
+assert.doesNotMatch(script, /listAllStorageObjects/);
 const pushPaths = workflow.match(/push:\s*\n\s*branches:[^\n]*\n\s*paths:\s*\n((?:\s+-[^\n]*\n?)+)/);
 assert.ok(pushPaths, "reviewed backup-code changes must have a main-branch push trigger");
 assert.ok(pushPaths[1].includes('"scripts/storage-backup-list-all.mjs"'),
