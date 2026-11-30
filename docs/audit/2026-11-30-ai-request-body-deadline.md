@@ -45,4 +45,4 @@ Draft follow-up stacked on PR #736 exact head `6e8994c29d526af7a15c76b3145913486
 - No QA or Production access/writes.
 - No external AI API calls.
 - No main modification, merge, deploy, reset or manual workflow dispatch.
-- PR remains Draft pending exact-head CI and authenticated Final QA remains a separate release gate.
+- Exact-head CI and authenticated Final QA status are tracked in the PR description and must be checked against the current head. The PR remains Draft until the required release gates are satisfied.
