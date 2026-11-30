@@ -49,3 +49,23 @@ The existing `scripts/test-insurance-policy-mutation-transport-outcomes.mjs` was
 ## Safety
 
 Follow-up branch is stacked on PR #710 exact head `6bdb14500a5d80b5c526bb1f52da38d470fb71c1`. No schema changes, no QA/Production access or writes, no main changes, merge, deploy, reset, or manual workflow dispatch.
+
+
+## Follow-up finding — uncertain INSERT was not reconciled in the active UI
+
+The active inline create handler classified a rejected or malformed INSERT response as `unknown`, and its message told the administrator to reload the policy list before retrying. Unlike the UPDATE and DELETE unknown-outcome branches, however, the create branch left the form open and did not reload authoritative policy state. If the INSERT had committed before the response was lost, the same form could be submitted again and create a duplicate policy.
+
+### Correction
+
+- On an `unknown` create outcome, close/reset the create form before another submission is possible.
+- Reload the workspace- and condominium-scoped authoritative policy list.
+- Notify the administrator only after the refresh attempt, preserving the warning that the original INSERT outcome was uncertain.
+- Keep a definite returned database error distinct: preserve the form for correction and do not perform an unnecessary refresh.
+
+### Runtime regression
+
+Extended `scripts/test-insurance-policy-mutation-transport-outcomes.mjs`, already registered exactly once in `npm test`. It executes the production orchestration helper and asserts the exact order: close form → refresh authoritative list → notify. A definite database rejection is separately verified to preserve the form and skip refresh.
+
+### Safety
+
+Same isolated current-main PR #727. No schema or migration changes, no QA/Production access or writes, no merge, deploy, reset or manual workflow dispatch.
