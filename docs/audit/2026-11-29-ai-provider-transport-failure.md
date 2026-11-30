@@ -43,10 +43,31 @@ It also verifies that both handlers use the phase-aware helper, do not parse pro
 
 The first PR-triggered Build stopped in the existing `test-ai-provider-config.mjs` contract check. That check searched for a direct `fetch("https://api.openai.com/v1/files")` expression and did not recognize the new phase-aware `requestAiProviderJson(fetch, ...)` call, even though the provider URL remains after the AI enablement gate. The assertion now checks the provider endpoint URL itself, preserving the gate-order requirement without requiring a specific transport implementation. No application behavior was changed by this test-only correction.
 
+## Additional audit finding — unbounded provider requests
 
-## CI diagnosis — superseded SHA
+### Reproduction
 
-Build [#46247772976](https://github.com/federico1bartolucci-ctrl/BETHAG/actions/runs/46247772976) on SHA `1ea7d5096883a8eec20cc702fad06e85f97b367e` passed the AI cost-gate assertion but failed Deno type-check in `bethag-ai-condominium/index.ts`: the JavaScript helper's caught `error` value is inferred as `{}`, so TypeScript rejected direct `.name` access. The shared helper now exposes a sanitized `errorName` field, and both Edge Functions log that field without inspecting the unknown error object. Runtime tests assert TypeError/SyntaxError classification. No provider behavior or public response contract changed.
+The phase-aware helper normalized rejected fetches and invalid JSON, but did not impose a deadline. A provider request that never returned headers, or returned headers and then stalled while the JSON body was being consumed, could keep either AI Edge Function waiting until the platform terminated the invocation. The same issue affected both file-upload and Responses API calls.
 
+### Correction
 
-Build [#46248513671](https://github.com/federico1bartolucci-ctrl/BETHAG/actions/runs/46248513671) on SHA `a7f23301b9bf62b9d73b7249f98a9ebe9542317d` passed the provider-gate, Deno type-check, and the existing AI plan/size regressions, then failed the older `test-ai-request-body.mjs` source-order assertion because it still searched for a direct `fetch()` URL. The assertion now locates the actual `requestAiProviderJson(fetch, .../files)` invocation, preserving the required ordering check without treating a helper declaration as a network call.
+- Add a 60-second default deadline and a validated maximum of 120 seconds per provider request.
+- Use an internal `AbortController` to abort stalled provider requests.
+- Keep the same deadline active through complete `response.json()` consumption.
+- Preserve an optional caller-provided `AbortSignal` by forwarding its cancellation to the internal controller rather than overwriting it.
+- Return a phase-specific sanitized failure with `kind: "timeout"` or `kind: "aborted"`; never expose provider credentials or raw transport messages in the public response.
+- Preserve the existing transport, invalid-JSON, HTTP and success result contracts.
+
+The deadline is per provider request, not a total invocation budget. The separate best-effort DELETE calls used to remove uploaded OpenAI files remain a follow-up item and are not represented as bounded by this change.
+
+### Runtime regression
+
+Extended the existing `scripts/test-ai-provider-transport-failure.mjs`, which remains registered exactly once in `npm test`. New deterministic cases verify:
+
+- a fetch that never returns headers is aborted at the configured deadline;
+- a response whose JSON body stalls after headers is aborted by the same deadline;
+- caller cancellation is forwarded to the provider fetch;
+- invalid and unbounded timeout values are rejected before network access;
+- phase-specific sanitized public errors remain unchanged.
+
+All new tests use injected fake fetch implementations; they do not call OpenAI, Supabase, QA or Production.
