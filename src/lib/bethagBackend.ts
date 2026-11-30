@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { normalizeInvoiceMatchText } from "./invoiceMatchNormalization.mjs";
+import { resolveInvoiceSupplierMatch } from "./invoiceSupplierMatching.mjs";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
 import { loadCondominiumWorkReconciliationRows } from "./workReconciliationPagination.mjs";
@@ -2471,39 +2472,7 @@ export async function confirmCondominiumInvoice(
         .from("suppliers").select("id,name,data,condominium_id").eq("workspace_id", workspaceId)
         .or(`condominium_id.eq.${condominium.id},condominium_id.is.null`);
       if (suppliersError) throw suppliersError;
-      const normalize = (value: string) => normalizeInvoiceMatchText(value);
-      const normalizeTaxId = (value: unknown) => String(value ?? "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
-      const target = normalize(supplierName);
-      const byVatMatches = supplierVatNumber
-        ? (supplierRows ?? []).filter((item: any) => {
-            const data = item.data && typeof item.data === "object" ? item.data : {};
-            const candidateVat = normalizeTaxId(data.vatNumber ?? data.partitaIva ?? data.vat ?? data.supplierVatNumber ?? data.piva);
-            return candidateVat && candidateVat === supplierVatNumber;
-          })
-        : [];
-      if (byVatMatches.length > 1) {
-        throw new Error(`La partita IVA ${supplierVatNumber} risulta associata a più fornitori. Seleziona manualmente il fornitore prima di confermare la fattura.`);
-      }
-      if (byVatMatches.length === 1) {
-        supplierId = byVatMatches[0].id;
-      } else if (supplierName) {
-        const exact = (supplierRows ?? []).find((item: any) => normalize(String(item.name ?? "")) === target);
-        const exactNameHasConflictingVat = Boolean(exact && supplierVatNumber && (() => {
-          const data = exact.data && typeof exact.data === "object" ? exact.data : {};
-          const exactVat = normalizeTaxId(data.vatNumber ?? data.partitaIva ?? data.vat ?? data.supplierVatNumber ?? data.piva);
-          return exactVat && exactVat !== supplierVatNumber;
-        })());
-        if (exactNameHasConflictingVat) {
-          throw new Error(`La partita IVA rilevata (${supplierVatNumber}) non coincide con quella del fornitore "${exact.name}". Verifica il fornitore prima di confermare la fattura.`);
-        }
-        const containedMatches = exact ? [exact] : (supplierRows ?? []).filter((item: any) => {
-          const candidate = normalize(String(item.name ?? ""));
-          return candidate && target && (candidate.includes(target) || target.includes(candidate));
-        });
-        if (!exact && containedMatches.length > 1) {
-          throw new Error(`Il nome del fornitore "${supplierName}" corrisponde a più anagrafiche. Seleziona manualmente il fornitore corretto prima di confermare la fattura.`);
-        }
-        supplierId = containedMatches[0]?.id ?? null;
+      supplierId = resolveInvoiceSupplierMatch({ supplierRows, supplierName, supplierVatNumber });
       }
     }
     if (!supplierId) throw new Error(supplierName ? `Il fornitore "${supplierName}" non è stato associato automaticamente. Seleziona/crea il fornitore in Anagrafica prima di confermare la fattura.` : "Il fornitore della fattura non è stato riconosciuto. Verificalo prima della conferma.");
