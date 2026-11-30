@@ -83,8 +83,8 @@ await assert.rejects(
 
 assert.equal(
   script.split("readAndVerifyBlobBody(").length - 1,
-  2,
-  "both reused and new blobs must be read back",
+  3,
+  "reused blobs, new blobs and the snapshot manifest must all be streamed and read back",
 );
 assert.ok(script.includes("readBlobBodyDigest(result.Body, listed.Key)"),
   "source objects must be hashed incrementally");
