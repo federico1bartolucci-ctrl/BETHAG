@@ -20,7 +20,7 @@ The runtime regression simulates a 20-file sequential upload batch. Each upload 
 - Return a stable HTTP 504 `AI_PROCESSING_DEADLINE_EXCEEDED` response when the shared budget expires.
 - Keep temporary OpenAI file cleanup outside the processing deadline, with the existing bounded per-attempt cleanup deadlines, so uploaded temporary files still receive cleanup attempts.
 
-The 110-second processing cap leaves a bounded cleanup reserve: temporary-file cleanup runs concurrently and retains its two 10-second attempts. This is an application-level budget; it does not claim that every external service will complete successfully.
+The 110-second processing cap leaves a bounded cleanup reserve: temporary-file cleanup runs concurrently and retains its two 10-second attempts. The per-request provider helper is given the lesser of its 60-second cap and the remaining batch budget, so a deadline-limited upload/analysis timeout is reported as HTTP 504 rather than misclassified as an ordinary provider timeout. This is an application-level budget; it does not claim that every external service will complete successfully.
 
 ## Runtime regression
 
