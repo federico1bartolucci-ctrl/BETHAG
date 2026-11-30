@@ -11,7 +11,7 @@ import { getInsurancePolicyRequestFailureMessage, runInsurancePolicyMutation, ru
 import { restrictPortalPermissionsForMemberQualification } from "./lib/memberPortalPermissionPolicy.mjs";
 import { updateInsurancePolicy, deleteInsurancePolicy } from "./lib/insurancePolicyMutations.mjs";
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
-import { applyInsurancePoliciesLoadFailure, selectVisibleInsurancePolicies } from "./lib/insurancePolicyLoadState.mjs";
+import { applyInsurancePoliciesLoadFailure } from "./lib/insurancePolicyLoadState.mjs";
 import { createAuthSessionRevision } from "./lib/auth-session-revision.mjs";
 import { applyCapLookupResponse } from "./lib/capLookup.mjs";
 import { filterCondominiumMembersToWorkspace, loadPaginatedRowsByInFilter, loadPaginatedWorkspaceRows } from "./lib/paginatedWorkspaceRows";
