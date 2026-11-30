@@ -73,7 +73,7 @@ assert.match(script, /LastModified/);
 assert.match(script, /head\.Metadata\?\.sha256 !== sha256/);
 assert.match(script, /hasSnapshotsExpiry/);
 assert.match(script, /hasBlobsExpiry/);
-assert.match(script, /for await \(const item of iterateStorageObjects\(destination/);
+assert.match(script, /for await \(const item of iterateStorageObjects\(\s*destination/);
 assert.match(script, /for await \(const listed of iterateStorageObjects\(source/);
 assert.doesNotMatch(script, /listAllStorageObjects|const sourceObjects =|const existingBlobObjects =|const sourceObjectsAfter =|const blobsByHash = new Map|const manifestObjects =/);
 assert.match(listingHelper, /MAX_LIST_PAGES = 10_000/);
