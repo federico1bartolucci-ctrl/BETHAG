@@ -2,8 +2,9 @@
  * Collect a complete S3 ListObjectsV2 inventory.
  *
  * A truncated page without a usable continuation token, a repeated token,
- * malformed page metadata, or duplicate keys is an incomplete/ambiguous
- * inventory and must abort the backup rather than publish a partial snapshot.
+ * malformed page metadata, inconsistent KeyCount, or duplicate keys is an
+ * incomplete/ambiguous inventory and must abort the backup rather than publish
+ * a partial snapshot.
  */
 export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV2Command) {
   if (!client || typeof client.send !== "function") {
@@ -41,9 +42,15 @@ export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV
     }
 
     const contents = page.Contents ?? [];
-    if (!Array.isArray(contents)) {
-      throw new Error("Storage listing page returned malformed Contents");
+    if (!Array.isArray(contents) || contents.length > 1000) {
+      throw new Error("Storage listing page returned malformed or oversized Contents");
     }
+    if (page.KeyCount !== undefined &&
+        (!Number.isSafeInteger(page.KeyCount) || page.KeyCount < 0 ||
+          page.KeyCount > 1000 || page.KeyCount !== contents.length)) {
+      throw new Error("Storage listing returned inconsistent KeyCount metadata; refusing an incomplete inventory");
+    }
+
     for (const item of contents) {
       if (!item || typeof item !== "object" || Array.isArray(item) ||
           typeof item.Key !== "string" || item.Key.length === 0) {
