@@ -111,6 +111,7 @@ async function main() {
     credentials: { accessKeyId: sourceAccessKey, secretAccessKey: sourceSecret },
     requestHandler: createS3RequestHandler(),
   });
+  let successSummary;
   await withStorageBackupClientLifecycle({
     source,
     createDestination: () => new S3Client({
@@ -256,7 +257,7 @@ async function main() {
     const verifiedBytes = Buffer.from(await verified.Body.transformToByteArray());
     if (!verifiedBytes.equals(manifestBytes)) throw new Error("R2 manifest read-after-write verification failed");
 
-    console.log(JSON.stringify({
+    successSummary = {
       status: "PASS",
       snapshot_id: snapshotId,
       source_bucket: SOURCE_BUCKET,
@@ -267,9 +268,10 @@ async function main() {
       blobs_reused: reused,
       manifest_sha256: createHash("sha256").update(manifestBytes).digest("hex"),
       retention_lock_seconds: RETENTION_SECONDS
-    }, null, 2));
+    };
     },
   });
+  console.log(JSON.stringify(successSummary, null, 2));
 }
 
 main().catch((error) => {
@@ -277,6 +279,9 @@ main().catch((error) => {
   const responseHeaders = error?.$response?.headers || {};
   const safeHeaders = ["cf-ray", "x-amz-request-id", "x-amz-id-2", "server", "date"]
     .map((name) => responseHeaders[name] ? name + "=" + responseHeaders[name] : null).filter(Boolean);
+  const cleanupErrors = Array.isArray(error?.storageBackupCleanupErrors)
+    ? error.storageBackupCleanupErrors.map((item) => item?.name + ": " + (item?.error?.message || String(item?.error))).join("; ")
+    : null;
   const details = [
     error?.name,
     error?.Code || error?.code,
@@ -285,6 +290,7 @@ main().catch((error) => {
     metadata.extendedRequestId ? "extendedRequestId=" + metadata.extendedRequestId : null,
     metadata.attempts ? "attempts=" + metadata.attempts : null,
     safeHeaders.join(" "),
+    cleanupErrors ? "clientCleanup=" + cleanupErrors : null,
     error?.message || String(error)
   ].filter(Boolean).join(" | ");
   console.error("BETHAG Storage backup failed at [" + currentStage + "]:", details);
