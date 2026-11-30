@@ -31,6 +31,12 @@ No source object is deleted or changed. The script does not call any delete API.
 
 The workflow pins `@aws-sdk/client-s3@3.1178.0`. Build CI installs that exact SDK in a temporary isolated package tree, runs `npm audit --json`, and blocks high or critical advisories; the protected backup workflow repeats the same audit before credential validation or Storage access. Both S3 clients use an explicit `NodeHttpHandler` with a 10-second connection timeout and 30-minute request/socket timeouts, so SDK default timeout changes cannot silently truncate large Storage transfers. The isolated audit does not alter the repository lockfile.
 
+## S3 client lifecycle on every exit
+
+The backup script creates a source S3 client and an R2 destination S3 client. Both clients are managed by `scripts/storage-backup-client-lifecycle.mjs`: the destination is created inside the managed scope, and both clients are destroyed in reverse creation order from `finally` after success or any failure. If destination-client construction fails, the already-created source client is still destroyed. Cleanup failures are retained alongside the primary backup error; when the backup operation itself succeeded, cleanup failures fail the run instead of being silently ignored.
+
+The runtime regression `scripts/test-storage-backup-client-lifecycle.mjs` covers success, operation failure, destination-construction failure, and cleanup failures. It is included exactly once in `npm test`. This is local SDK-resource cleanup only: it does not dispatch workflows, call R2, or modify source objects.
+
 ## Retention configuration required in Cloudflare
 
 Before the first scheduled run, create the R2 bucket manually and configure:
