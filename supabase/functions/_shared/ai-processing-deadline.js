@@ -21,6 +21,10 @@ function requestAbortError(signal) {
  * The second argument accepts either the legacy numeric duration or
  * { maxDurationMs, signal }.
  */
+/**
+ * @param {typeof fetch} fetchImpl
+ * @param {number | { maxDurationMs?: number, signal?: AbortSignal }} [options]
+ */
 export function createAiProcessingDeadline(
   fetchImpl,
   options = AI_PROCESSING_DEADLINE_MS,
