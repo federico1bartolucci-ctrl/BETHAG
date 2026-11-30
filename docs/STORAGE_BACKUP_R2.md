@@ -124,3 +124,8 @@ The first successful snapshot on 26 November 2026 contains zero objects because 
 The restore entry point creates the R2 source client and, for `--apply`, the separate recovery Supabase client inside `scripts/storage-restore-client-lifecycle.mjs`. The lifecycle owner releases the recovery client and R2 client independently on every exit path. If recovery-client construction fails, the already-created R2 client is still released. If either `destroy()` call fails, the other cleanup is still attempted and the command does not report a successful restore. When the restore operation and cleanup both fail, the resulting `AggregateError` preserves the original operation error and each cleanup failure.
 
 The lifecycle regression is `scripts/test-storage-restore-client-lifecycle.mjs` and is part of `npm test`. It uses fake SDK clients only; it does not contact R2 or Supabase.
+
+
+## Restore control-plane request deadline
+
+The Cloudflare R2 bucket-jurisdiction lookup runs before the S3 clients are constructed. It now uses `fetchStorageRestoreMetadataWithTimeout()` with a 30-second default deadline and a validated maximum of 120 seconds. A stalled control-plane request is aborted and fails the restore at the jurisdiction-lookup stage instead of waiting indefinitely for an external runner timeout. The runtime regression injects a stalled fetch and verifies abort/deadline handling without contacting Cloudflare, R2, Supabase, QA, or Production. Successful responses and ordinary transport failures retain their original behavior.
