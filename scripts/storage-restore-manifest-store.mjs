@@ -238,7 +238,7 @@ function validateManifestEntry(entry) {
 
   if (entry.expires !== undefined && entry.expires !== null && entry.expires !== "") {
     const canonicalIsoTimestamp = typeof entry.expires === "string" &&
-      /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(entry.expires) &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.expires) &&
       Number.isFinite(Date.parse(entry.expires)) &&
       new Date(entry.expires).toISOString() === entry.expires;
     if (!canonicalIsoTimestamp) {
