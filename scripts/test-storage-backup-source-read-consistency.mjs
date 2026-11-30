@@ -91,25 +91,27 @@ assert.throws(
 );
 console.log("PASS runtime: a provider that returns changed source metadata is rejected before upload.");
 
-// LastModified is the fail-closed validator only when the listing has no ETag.
+// LastModified alone is not a strong identity validator. Fail closed instead
+// of risking a same-second replacement on an S3-compatible endpoint.
 const noEtagListed = {
   LastModified: new Date("2026-11-30T10:00:00.000Z"),
   Size: 12,
 };
-const lastModifiedCondition = createConditionalSourceGetObjectInput(
-  "bethag-documents", "workspace/no-etag.pdf", noEtagListed,
+assert.throws(
+  () => createConditionalSourceGetObjectInput(
+    "bethag-documents", "workspace/no-etag.pdf", noEtagListed,
+  ),
+  /requires an ETag or VersionId validator/,
 );
-assert.equal(lastModifiedCondition.IfUnmodifiedSince.toISOString(), "2026-11-30T10:00:00.000Z");
-assert.equal(lastModifiedCondition.IfMatch, undefined);
 assert.throws(
   () => assertSourceObjectReadMatches(
     noEtagListed,
-    { LastModified: new Date("2026-11-30T10:01:00.000Z"), ContentLength: 12 },
+    { LastModified: new Date("2026-11-30T10:00:00.000Z"), ContentLength: 12 },
     "workspace/no-etag.pdf",
   ),
-  (error) => error?.code === "STORAGE_SOURCE_OBJECT_CHANGED_DURING_BACKUP",
+  /requires an ETag or VersionId validator/,
 );
-console.log("PASS runtime: LastModified fallback rejects a changed source when ETag is unavailable.");
+console.log("PASS runtime: source reads without a strong ETag or VersionId validator fail closed.");
 
 // Pin an explicit S3 VersionId as well as the ETag when the provider supplies one.
 const versionedCondition = createConditionalSourceGetObjectInput(
