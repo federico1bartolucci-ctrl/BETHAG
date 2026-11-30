@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   getInsurancePolicyRequestFailureMessage,
+  handleInsurancePolicyCreateFailure,
   runInsurancePolicyMutation,
   runInsurancePolicyRequest,
 } from "../src/lib/insurancePolicyMutationRequest.mjs";
@@ -23,6 +24,44 @@ assert.match(
   /Ricarica l'elenco delle polizze prima di riprovare/,
   "an uncertain insert must not invite an immediate duplicate retry",
 );
+
+const uncertainCreateEvents = [];
+const uncertainCreateResult = await handleInsurancePolicyCreateFailure({
+  outcome: rejectedInsert,
+  resetForm: () => uncertainCreateEvents.push("form-closed"),
+  reloadPolicies: async () => {
+    uncertainCreateEvents.push("refresh-start");
+    await Promise.resolve();
+    uncertainCreateEvents.push("refresh-complete");
+  },
+  notify: message => uncertainCreateEvents.push(`notify:${message}`),
+});
+assert.equal(uncertainCreateResult.status, "unknown");
+assert.deepEqual(
+  uncertainCreateEvents,
+  [
+    "form-closed",
+    "refresh-start",
+    "refresh-complete",
+    `notify:${getInsurancePolicyRequestFailureMessage(rejectedInsert, "create")}`,
+  ],
+  "an uncertain insert must close the form, refresh authoritative state, then notify before another attempt",
+);
+
+const definiteCreateEvents = [];
+const definiteCreateFailure = await handleInsurancePolicyCreateFailure({
+  outcome: failedInsert,
+  resetForm: () => definiteCreateEvents.push("form-closed"),
+  reloadPolicies: async () => definiteCreateEvents.push("refresh"),
+  notify: message => definiteCreateEvents.push(`notify:${message}`),
+});
+assert.equal(definiteCreateFailure.status, "failed");
+assert.deepEqual(
+  definiteCreateEvents,
+  [`notify:${getInsurancePolicyRequestFailureMessage(failedInsert, "create")}`],
+  "a definite database rejection must preserve the form for correction and must not perform an unnecessary refresh",
+);
+
 
 const returnedDatabaseError = { message: "permission denied" };
 const failedInsert = await runInsurancePolicyRequest(() => Promise.resolve({
@@ -81,6 +120,8 @@ assert.match(save, /const condominiumOutcome = await runInsurancePolicyRequest\(
 assert.match(save, /getInsurancePolicyRequestFailureMessage\(condominiumOutcome, "lookup"\)/);
 assert.match(save, /const insertOutcome = await runInsurancePolicyRequest\(\(\) => supabase[\s\S]*?\.insert\(payload\)\)/);
 assert.match(save, /getInsurancePolicyRequestFailureMessage\(insertOutcome, "create"\)/);
+assert.match(save, /await handleInsurancePolicyCreateFailure\(\{/);
+assert.doesNotMatch(save, /alert\(getInsurancePolicyRequestFailureMessage\(insertOutcome, "create"\)\)/, "uncertain insert handling must reconcile state instead of only asking the user to reload");
 assert.match(save, /if \(insertOutcome\.status !== "completed"\)/);
 assert.match(deletion, /const condominiumOutcome = await runInsurancePolicyRequest\(\(\) => supabase[\s\S]*?\.maybeSingle\(\)\)/);
 assert.match(deletion, /getInsurancePolicyRequestFailureMessage\(condominiumOutcome, "lookup"\)/);
