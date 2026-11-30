@@ -122,7 +122,7 @@ export async function deleteTemporaryOpenAIFile(
       return { ok: true, status: response.status, attempts: attempt };
     }
 
-    if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
       return {
         ok: false,
         status: response.status,
