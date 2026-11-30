@@ -75,9 +75,13 @@ console.log("PASS runtime: a stalled Cloudflare response body is aborted at the 
 
 
 let errorBodyRead = false;
+let errorBodyCancelCalls = 0;
 const forbiddenResponse = {
   ok: false,
   status: 403,
+  body: {
+    cancel: async () => { errorBodyCancelCalls += 1; },
+  },
   json: async () => {
     errorBodyRead = true;
     throw new SyntaxError("Cloudflare returned a non-JSON permission error");
@@ -93,8 +97,69 @@ const forbiddenResult = await fetchStorageControlPlaneWithTimeout(
 assert.equal(forbiddenResult.response.status, 403);
 assert.equal(forbiddenResult.payload, null);
 assert.equal(errorBodyRead, false,
-  "non-2xx bucket metadata and Bucket Lock responses must be handled by HTTP status without parsing the error body");
-console.log("PASS runtime: non-2xx bucket metadata and Bucket Lock responses preserve HTTP status without parsing error bodies.");
+  "non-2xx bucket metadata and Bucket Lock responses must preserve HTTP status without parsing the error body");
+assert.equal(errorBodyCancelCalls, 1,
+  "a non-2xx Fetch response body must be canceled exactly once to release the connection");
+console.log("PASS runtime: non-2xx control-plane responses preserve HTTP status, skip JSON parsing, and cancel the unread body.");
+
+const emptyErrorResponse = await fetchStorageControlPlaneWithTimeout(
+  async () => ({ ok: false, status: 401, body: null, json: async () => { throw new Error("must not parse"); } }),
+  "https://api.cloudflare.com/client/v4/test",
+  {},
+  100,
+  consumeSuccessfulControlPlaneJson,
+);
+assert.equal(emptyErrorResponse.response.status, 401);
+assert.equal(emptyErrorResponse.payload, null);
+console.log("PASS runtime: empty non-2xx responses preserve status without requiring a body.");
+
+const cancellationFailure = new Error("stream cancellation failed");
+await assert.rejects(
+  fetchStorageControlPlaneWithTimeout(
+    async () => ({
+      ok: false,
+      status: 403,
+      body: { cancel: async () => { throw cancellationFailure; } },
+    }),
+    "https://api.cloudflare.com/client/v4/test",
+    {},
+    100,
+    consumeSuccessfulControlPlaneJson,
+  ),
+  (error) => error?.code === "STORAGE_CONTROL_PLANE_ERROR_BODY_CANCEL_FAILED" &&
+    error.status === 403 && error.cause === cancellationFailure,
+  "failure to release an unread error body must fail closed and preserve the HTTP status",
+);
+console.log("PASS runtime: failed non-2xx body cancellation is surfaced with the original HTTP status.");
+
+let cancellationSignal;
+await assert.rejects(
+  fetchStorageControlPlaneWithTimeout(
+    async (_input, init) => ({
+      ok: false,
+      status: 403,
+      body: {
+        cancel: () => new Promise((_resolve, reject) => {
+          cancellationSignal = init.signal;
+          cancellationSignal.addEventListener(
+            "abort",
+            () => reject(cancellationSignal.reason || new Error("body cancellation aborted")),
+            { once: true },
+          );
+        }),
+      },
+    }),
+    "https://api.cloudflare.com/client/v4/test",
+    {},
+    25,
+    consumeSuccessfulControlPlaneJson,
+  ),
+  (error) => error?.code === "STORAGE_CONTROL_PLANE_HTTP_TIMEOUT",
+  "body cleanup must remain inside the original control-plane deadline",
+);
+assert.ok(cancellationSignal?.aborted,
+  "the shared request deadline must abort a stalled non-2xx body cancellation");
+console.log("PASS runtime: non-2xx body cancellation remains bounded by the shared deadline.");
 
 const expectedPayload = { success: true, result: { jurisdiction: "eu", rules: [] } };
 const success = await fetchStorageControlPlaneWithTimeout(
