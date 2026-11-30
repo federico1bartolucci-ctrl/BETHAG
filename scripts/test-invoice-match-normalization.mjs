@@ -22,7 +22,8 @@ const invoiceEnd = backend.indexOf("\nexport async function ", invoiceStart + 1)
 assert.ok(invoiceStart >= 0 && invoiceEnd > invoiceStart, "invoice confirmation function must exist");
 const invoiceBlock = backend.slice(invoiceStart, invoiceEnd);
 assert.match(backend, /import \{ normalizeInvoiceMatchText \} from "\.\/invoiceMatchNormalization\.mjs";/);
-assert.match(invoiceBlock, /const normalize = \(value: string\) => normalizeInvoiceMatchText\(value\);/);
+assert.match(backend, /import \{ resolveInvoiceSupplierMatch \} from "\.\/invoiceSupplierMatching\.mjs";/);
+assert.match(invoiceBlock, /resolveInvoiceSupplierMatch\(\{ supplierRows, supplierName, supplierVatNumber \}\)/);
 assert.match(invoiceBlock, /const normalizeWorkReference = \(value: unknown\) => normalizeInvoiceMatchText\(value\);/);
 assert.ok(
   !invoiceBlock.includes(String.raw`replace(/[\\u0300-\\u036f]/g`),
