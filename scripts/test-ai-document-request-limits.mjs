@@ -127,22 +127,26 @@ for (const path of [
   const planGate = source.indexOf("checkWorkspacePlanEntitlement(");
   const validationReturn = source.indexOf("if (!fileCountLimit.allowed)", countGate);
   const promptFileList = source.indexOf("files.map(", countGate);
-  const download = source.indexOf('.storage.from("bethag-documents").download(');
-  const sizeGate = source.indexOf("addAiDocumentBlobSize(totalDownloadedBytes, blob.size)");
+  const boundedDownload = source.indexOf("downloadAiDocumentWithByteLimit(");
+  const downloadResultGuard = source.indexOf("downloadResult.allowed", boundedDownload);
+  const blobAssignment = source.indexOf("downloadResult.blob", boundedDownload);
   const upload = source.search(/requestAiProviderJson\(\s*(?:fetch|aiProcessingDeadline\.fetch)\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 
   assert.ok(planGate >= 0, `${path} must enforce the server-side plan`);
   assert.ok(countGate > planGate, `${path} must check the request count after authorization and plan checks`);
   assert.ok(validationReturn > countGate, `${path} must return immediately when request-file validation fails`);
   assert.ok(promptFileList > validationReturn, `${path} must validate entries before reading their filenames`);
-  assert.ok(download > validationReturn, `${path} must reject malformed, duplicate or out-of-scope paths before Storage downloads`);
-  assert.ok(sizeGate > download, `${path} must validate actual downloaded Blob sizes`);
-  assert.ok(upload > sizeGate, `${path} must enforce byte limits before OpenAI uploads`);
+  assert.ok(boundedDownload > validationReturn, `${path} must reject malformed, duplicate or out-of-scope paths before Storage downloads`);
+  assert.ok(downloadResultGuard > boundedDownload, `${path} must reject Storage preflight/download failures before OpenAI uploads`);
+  assert.ok(blobAssignment > downloadResultGuard, `${path} must use the Blob only after bounded Storage download succeeds`);
+  assert.ok(upload > blobAssignment, `${path} must enforce streamed byte limits before OpenAI uploads`);
   assert.match(source, /let totalDownloadedBytes\s*=\s*0/);
-  assert.match(source, /totalDownloadedBytes\s*=\s*sizeCheck\.totalBytes/);
-  assert.match(source, /sizeCheck\.status/);
-  assert.match(source, /sizeCheck\.code/);
-  assert.match(source, /blob\.size/);
+  assert.match(source, /totalDownloadedBytes\s*=\s*downloadResult\.totalBytes/);
+  assert.match(source, /downloadResult\.status/);
+  assert.match(source, /downloadResult\.code/);
+  assert.match(source, /downloadResult\.blob/);
+  assert.doesNotMatch(source, /\.storage\.from\(["\']bethag-documents["\']\)\.download\(/,
+    `${path} must not materialize an unbounded Storage download Blob`);
   assert.doesNotMatch(source, /file\.size\s*\)\s*;/,
     "The server must not trust a client-supplied file size for the aggregate limit.");
 }

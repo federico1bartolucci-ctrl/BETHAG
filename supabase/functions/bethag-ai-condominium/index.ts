@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
-import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
+import { downloadAiDocumentWithByteLimit, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
 import { parseAiRequestBody, readAiRequestBodyWithDeadline } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
@@ -222,12 +222,21 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       const storagePath = String(file.storagePath ?? "");
       if (!storagePath) throw new Error("Percorso Storage mancante per " + filename + ".");
       if (!storagePath.startsWith(workspaceId + "/")) throw new Error("Percorso documento non valido.");
-      const { data: blob, error } = await supabase.storage.from("bethag-documents").download(storagePath);
+      const storageBucket = supabase.storage.from("bethag-documents");
+      const downloadResult = await downloadAiDocumentWithByteLimit(
+        storageBucket,
+        aiProcessingDeadline.fetch,
+        storagePath,
+        totalDownloadedBytes,
+        req.signal,
+      );
       if (aiProcessingDeadline.expired()) return deadlineResponse();
-      if (error || !blob) throw new Error("Impossibile leggere il documento memorizzato: " + (error?.message ?? "file non disponibile"));
-      const sizeCheck = addAiDocumentBlobSize(totalDownloadedBytes, blob.size);
-      if (!sizeCheck.allowed) return responseJson({ error: sizeCheck.message, code: sizeCheck.code }, sizeCheck.status);
-      totalDownloadedBytes = sizeCheck.totalBytes;
+      if (!downloadResult.allowed) return responseJson({
+        error: downloadResult.message,
+        code: downloadResult.code,
+      }, downloadResult.status);
+      const blob = downloadResult.blob;
+      totalDownloadedBytes = downloadResult.totalBytes;
       const mime = String(file.mimeType ?? blob.type ?? "application/octet-stream").toLowerCase();
       const purpose = mime.startsWith("image/") ? "vision" : "user_data";
       const form = new FormData();
