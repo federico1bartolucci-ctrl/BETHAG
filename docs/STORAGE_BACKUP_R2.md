@@ -122,3 +122,10 @@ The first successful snapshot on 26 November 2026 contains zero objects because 
 ## Restore manifest memory audit — 30 November 2026
 
 The restore utility now requires Node 24 and streams the selected manifest through SHA-256 verification into a temporary SQLite index. It keeps only one JSON entry and the current network chunk in memory while validating; manifest entries, staged paths and existing target-key state remain disk-backed. The index and staged files are removed on success or failure. A manifest exceeding the 4 GiB single-object safety ceiling or an individual entry exceeding the 1 MiB parser ceiling is rejected before target writes. A non-empty isolated recovery drill is still required; CI fixtures do not prove R2/Supabase interoperability or a real restore.
+
+
+## Restore manifest metadata preflight — 30 November 2026
+
+Every manifest entry is now validated before source blobs are staged or recovery-target writes begin. Optional HTTP metadata fields must be strings or null; expires must be a canonical ISO-8601 UTC timestamp or null; user metadata values must be strings and keys must be unique case-insensitively. This prevents malformed metadata from reaching a PutObject and failing only during read-after-write verification after earlier objects have already been restored.
+
+The runtime regression proves malformed user metadata, duplicate case-insensitive keys, invalid content headers and invalid expiry values fail during manifest parsing, before any source blob read or target write. Exact-head CI is recorded in the corresponding audit PR. A real non-empty isolated recovery drill remains pending.

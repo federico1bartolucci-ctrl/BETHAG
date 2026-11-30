@@ -153,6 +153,117 @@ try {
     assert.equal(largeStore.getObjectByKey("documents/bulk-04999.bin").size, Buffer.byteLength("payload-4999"));
   } finally { await largeStore.close(); }
 
+  const invalidMetadataEntry = { ...entries[0], metadata: { origin: 42 } };
+  const invalidMetadataManifest = {
+    ...manifest,
+    object_count: 1,
+    objects: [invalidMetadataEntry],
+  };
+  const invalidMetadataBytes = Buffer.from(JSON.stringify(invalidMetadataManifest));
+  let invalidManifestStore;
+  let invalidStaged;
+  let invalidSourceReads = 0;
+  let invalidTargetWrites = 0;
+  let invalidTargetBytes;
+  const invalidSourceClient = {
+    async send(command) {
+      invalidSourceReads += 1;
+      assert.equal(command.input.Key, invalidMetadataEntry.blob_key);
+      return { Body: Readable.from([payloads[0][1]]) };
+    },
+  };
+  const invalidTargetClient = {
+    async send(command) {
+      if (command instanceof ListObjectsV2Command) {
+        return { IsTruncated: false, KeyCount: 0, Contents: [] };
+      }
+      if (command instanceof PutObjectCommand) {
+        invalidTargetWrites += 1;
+        const chunks = [];
+        for await (const chunk of command.input.Body) chunks.push(Buffer.from(chunk));
+        invalidTargetBytes = Buffer.concat(chunks);
+        return {};
+      }
+      if (command instanceof GetObjectCommand) {
+        return {
+          ContentType: "application/pdf",
+          Metadata: { origin: 42 },
+          Body: Readable.from([invalidTargetBytes]),
+        };
+      }
+      throw new Error("Unexpected invalid-metadata target command");
+    },
+  };
+  try {
+    await assert.rejects(async () => {
+      invalidManifestStore = await createRestoreManifestStore({
+        body: Readable.from([invalidMetadataBytes]),
+        metadata: { sha256: hash(invalidMetadataBytes) },
+        tempRoot,
+      });
+      invalidStaged = await stageVerifiedRestoreObjects({
+        client: invalidSourceClient, bucket: "r2-backups", GetObjectCommand,
+        manifestStore: invalidManifestStore, tempRoot,
+      });
+      const invalidPreflight = await inspectExistingRestoreTarget({
+        client: invalidTargetClient, bucket: "recovery-bucket",
+        ListObjectsV2Command, GetObjectCommand,
+        manifestStore: invalidManifestStore, readBodyDigest,
+      });
+      await restoreMissingObjects({
+        client: invalidTargetClient, bucket: "recovery-bucket",
+        verifiedObjects: readStagedRestoreObjects(invalidManifestStore),
+        existingKeys: invalidPreflight.existingKeys,
+        PutObjectCommand, GetObjectCommand, readBodyDigest,
+      });
+    }, /invalid user metadata entry/);
+    assert.equal(invalidSourceReads, 0, "invalid manifest metadata must fail before source blob staging");
+    assert.equal(invalidTargetWrites, 0, "invalid manifest metadata must fail before any recovery target write");
+  } finally {
+    try { await invalidStaged?.cleanup(); }
+    finally { await invalidManifestStore?.close(); }
+  }
+
+  const invalidMetadataCases = [
+    {
+      entry: { ...entries[0], metadata: { origin: 42 } },
+      error: /invalid user metadata entry/,
+    },
+    {
+      entry: { ...entries[0], metadata: { Origin: "first", origin: "second" } },
+      error: /duplicate case-insensitive user metadata keys/,
+    },
+    {
+      entry: { ...entries[0], content_type: 42 },
+      error: /content_type must be a string or null/,
+    },
+    {
+      entry: { ...entries[0], cache_control: [] },
+      error: /cache_control must be a string or null/,
+    },
+    {
+      entry: { ...entries[0], expires: 1735689600000 },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], expires: "not-a-date" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], expires: "2026-02-31T00:00:00.000Z" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+  ];
+  for (const invalidCase of invalidMetadataCases) {
+    const invalidCaseManifest = { ...manifest, object_count: 1, objects: [invalidCase.entry] };
+    const invalidCaseBytes = Buffer.from(JSON.stringify(invalidCaseManifest));
+    await assert.rejects(() => createRestoreManifestStore({
+      body: Readable.from([invalidCaseBytes]),
+      metadata: { sha256: hash(invalidCaseBytes) },
+      tempRoot,
+    }), invalidCase.error);
+  }
+
   const sourceClient = {
     async send(command) {
       const index = entries.findIndex((item) => item.blob_key === command.input.Key);
