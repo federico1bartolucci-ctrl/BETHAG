@@ -4,6 +4,7 @@ import { readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
+import { withStorageBackupClientLifecycle } from "./storage-backup-client-lifecycle.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
@@ -110,163 +111,165 @@ async function main() {
     credentials: { accessKeyId: sourceAccessKey, secretAccessKey: sourceSecret },
     requestHandler: createS3RequestHandler(),
   });
-  const destination = new S3Client({
+  await withStorageBackupClientLifecycle({
+    source,
+    createDestination: () => new S3Client({
     endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
     // Use the AWS SDK's virtual-hosted addressing for R2. Path-style is retained only for Supabase's S3 endpoint.
     region: "auto",
     credentials: { accessKeyId: destinationAccessKey, secretAccessKey: destinationSecret },
     requestHandler: createS3RequestHandler(),
+    }),
+    run: async ({ source, destination }) => {
+    currentStage = "R2 destination bucket access";
+    // Bucket-scoped Object Read & Write tokens explicitly allow object listing.
+    // Use ListObjectsV2 as the access probe instead of HeadBucket, which is a
+    // bucket-level operation and can be rejected by a bucket-scoped token.
+    const existingBlobObjects = await listAllStorageObjects(destination, destinationBucket, DESTINATION_PREFIX + "objects/", ListObjectsV2Command);
+    currentStage = "R2 lifecycle configuration";
+    // Lifecycle is bucket configuration, not object access. Read it with the dedicated
+    // Cloudflare configuration token rather than the bucket-scoped S3 object token.
+    const lifecycleRules = await getLifecycleRules(accountId, destinationBucket, cloudflareReadToken, jurisdiction);
+    const hasSnapshotsExpiry = lifecycleRules.some((rule) =>
+      rule.enabled === true &&
+      rule.conditions?.prefix === DESTINATION_PREFIX + "snapshots/" &&
+      rule.deleteObjectsTransition?.condition?.type === "Age" &&
+      Number(rule.deleteObjectsTransition.condition.maxAge) >= 31 * 24 * 60 * 60
+    );
+    const hasBlobsExpiry = lifecycleRules.some((rule) =>
+      rule.enabled === true &&
+      rule.conditions?.prefix === DESTINATION_PREFIX + "objects/" &&
+      rule.deleteObjectsTransition?.condition?.type === "Age" &&
+      Number(rule.deleteObjectsTransition.condition.maxAge) >= 60 * 24 * 60 * 60
+    );
+    if (!hasSnapshotsExpiry || !hasBlobsExpiry) {
+      throw new Error("R2 lifecycle gate failed: require snapshots expiration >=31 days and objects expiration >=60 days. No backup was written.");
+    }
+    currentStage = "Supabase Storage source listing";
+    const sourceObjects = await listAllStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command);
+    currentStage = "R2 existing blob inventory indexing";
+    const blobsByHash = new Map();
+    for (const item of existingBlobObjects) {
+      const match = item.Key?.match(/^backups\/objects\/([a-f0-9]{64})\//);
+      if (!match) continue;
+      const group = blobsByHash.get(match[1]) || [];
+      group.push(item);
+      blobsByHash.set(match[1], group);
+    }
+    const snapshotId = new Date().toISOString().replace(/[-:.]/g, "").replace("T", "-").replace("Z", "Z");
+    const now = Date.now();
+    const manifestObjects = [];
+    let copied = 0;
+    let reused = 0;
+
+    for (const listed of sourceObjects) {
+      currentStage = "Supabase object read / R2 blob write and verification";
+      if (!listed.Key || listed.Key.endsWith("/")) continue;
+      const result = await source.send(new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key }));
+      const bytes = Buffer.from(await result.Body.transformToByteArray());
+      if (bytes.length !== Number(listed.Size)) {
+        throw new Error("Source size mismatch for object key " + JSON.stringify(listed.Key));
+      }
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const blobPrefix = DESTINATION_PREFIX + "objects/" + sha256 + "/";
+      const candidates = blobsByHash.get(sha256) || [];
+      const recent = candidates
+        .filter((item) => item.Key && item.LastModified &&
+          now - new Date(item.LastModified).getTime() < BLOB_REFRESH_SECONDS)
+        .sort((a, b) => new Date(b.LastModified) - new Date(a.LastModified))[0];
+
+      let blobKey;
+      if (recent) {
+        blobKey = recent.Key;
+        const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
+        if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== bytes.length) {
+          throw new Error("Existing R2 blob failed SHA-256/size metadata verification for " + blobKey);
+        }
+        const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
+        await readAndVerifyBlobBody(stored.Body, sha256, bytes.length, blobKey);
+        reused += 1;
+      } else {
+        blobKey = blobPrefix + snapshotId;
+        await destination.send(new PutObjectCommand({
+          Bucket: destinationBucket, Key: blobKey, Body: bytes,
+          ContentLength: bytes.length,
+          ContentType: result.ContentType || "application/octet-stream",
+          Metadata: { sha256 }
+        }));
+        const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
+        if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== bytes.length) {
+          throw new Error("New R2 blob failed SHA-256/size metadata verification for " + blobKey);
+        }
+        const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
+        await readAndVerifyBlobBody(stored.Body, sha256, bytes.length, blobKey);
+        copied += 1;
+        const group = blobsByHash.get(sha256) || [];
+        group.push({ Key: blobKey, LastModified: new Date() });
+        blobsByHash.set(sha256, group);
+      }
+
+      manifestObjects.push({
+        key: listed.Key,
+        blob_key: blobKey,
+        size: bytes.length,
+        sha256,
+        etag: listed.ETag || null,
+        last_modified: listed.LastModified?.toISOString?.() || null,
+        content_type: result.ContentType || null,
+        cache_control: result.CacheControl || null,
+        content_disposition: result.ContentDisposition || null,
+        content_encoding: result.ContentEncoding || null,
+        content_language: result.ContentLanguage || null,
+        expires: result.Expires?.toISOString?.() || null,
+        metadata: result.Metadata || {}
+      });
+    }
+
+    currentStage = "Supabase source consistency recheck";
+    const sourceObjectsAfter = await listAllStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command);
+    if (sourceObjectSignature(sourceObjects) !== sourceObjectSignature(sourceObjectsAfter)) {
+      throw new Error("Source bucket changed (key, size, ETag, or LastModified) during backup; no snapshot manifest was written. Retry on the next scheduled run.");
+    }
+
+    const manifest = {
+      format: "bethag-storage-backup/v1",
+      snapshot_id: snapshotId,
+      created_at: new Date().toISOString(),
+      source_bucket: SOURCE_BUCKET,
+      object_count: manifestObjects.length,
+      objects: manifestObjects
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+    const manifestKey = DESTINATION_PREFIX + "snapshots/" + snapshotId + ".json";
+    currentStage = "R2 snapshot manifest write";
+    await destination.send(new PutObjectCommand({
+      Bucket: destinationBucket, Key: manifestKey, Body: manifestBytes,
+      ContentLength: manifestBytes.length, ContentType: "application/json",
+      Metadata: {
+        format: "bethag-storage-backup-v1",
+        sha256: createHash("sha256").update(manifestBytes).digest("hex")
+      }
+    }));
+
+    currentStage = "R2 manifest read-after-write verification";
+    const verified = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: manifestKey }));
+    const verifiedBytes = Buffer.from(await verified.Body.transformToByteArray());
+    if (!verifiedBytes.equals(manifestBytes)) throw new Error("R2 manifest read-after-write verification failed");
+
+    console.log(JSON.stringify({
+      status: "PASS",
+      snapshot_id: snapshotId,
+      source_bucket: SOURCE_BUCKET,
+      destination_bucket: destinationBucket,
+      manifest_key: manifestKey,
+      source_object_count: manifestObjects.length,
+      blobs_uploaded: copied,
+      blobs_reused: reused,
+      manifest_sha256: createHash("sha256").update(manifestBytes).digest("hex"),
+      retention_lock_seconds: RETENTION_SECONDS
+    }, null, 2));
+    },
   });
-
-  currentStage = "R2 destination bucket access";
-  // Bucket-scoped Object Read & Write tokens explicitly allow object listing.
-  // Use ListObjectsV2 as the access probe instead of HeadBucket, which is a
-  // bucket-level operation and can be rejected by a bucket-scoped token.
-  const existingBlobObjects = await listAllStorageObjects(destination, destinationBucket, DESTINATION_PREFIX + "objects/", ListObjectsV2Command);
-  currentStage = "R2 lifecycle configuration";
-  // Lifecycle is bucket configuration, not object access. Read it with the dedicated
-  // Cloudflare configuration token rather than the bucket-scoped S3 object token.
-  const lifecycleRules = await getLifecycleRules(accountId, destinationBucket, cloudflareReadToken, jurisdiction);
-  const hasSnapshotsExpiry = lifecycleRules.some((rule) =>
-    rule.enabled === true &&
-    rule.conditions?.prefix === DESTINATION_PREFIX + "snapshots/" &&
-    rule.deleteObjectsTransition?.condition?.type === "Age" &&
-    Number(rule.deleteObjectsTransition.condition.maxAge) >= 31 * 24 * 60 * 60
-  );
-  const hasBlobsExpiry = lifecycleRules.some((rule) =>
-    rule.enabled === true &&
-    rule.conditions?.prefix === DESTINATION_PREFIX + "objects/" &&
-    rule.deleteObjectsTransition?.condition?.type === "Age" &&
-    Number(rule.deleteObjectsTransition.condition.maxAge) >= 60 * 24 * 60 * 60
-  );
-  if (!hasSnapshotsExpiry || !hasBlobsExpiry) {
-    throw new Error("R2 lifecycle gate failed: require snapshots expiration >=31 days and objects expiration >=60 days. No backup was written.");
-  }
-  currentStage = "Supabase Storage source listing";
-  const sourceObjects = await listAllStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command);
-  currentStage = "R2 existing blob inventory indexing";
-  const blobsByHash = new Map();
-  for (const item of existingBlobObjects) {
-    const match = item.Key?.match(/^backups\/objects\/([a-f0-9]{64})\//);
-    if (!match) continue;
-    const group = blobsByHash.get(match[1]) || [];
-    group.push(item);
-    blobsByHash.set(match[1], group);
-  }
-  const snapshotId = new Date().toISOString().replace(/[-:.]/g, "").replace("T", "-").replace("Z", "Z");
-  const now = Date.now();
-  const manifestObjects = [];
-  let copied = 0;
-  let reused = 0;
-
-  for (const listed of sourceObjects) {
-    currentStage = "Supabase object read / R2 blob write and verification";
-    if (!listed.Key || listed.Key.endsWith("/")) continue;
-    const result = await source.send(new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key }));
-    const bytes = Buffer.from(await result.Body.transformToByteArray());
-    if (bytes.length !== Number(listed.Size)) {
-      throw new Error("Source size mismatch for object key " + JSON.stringify(listed.Key));
-    }
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const blobPrefix = DESTINATION_PREFIX + "objects/" + sha256 + "/";
-    const candidates = blobsByHash.get(sha256) || [];
-    const recent = candidates
-      .filter((item) => item.Key && item.LastModified &&
-        now - new Date(item.LastModified).getTime() < BLOB_REFRESH_SECONDS)
-      .sort((a, b) => new Date(b.LastModified) - new Date(a.LastModified))[0];
-
-    let blobKey;
-    if (recent) {
-      blobKey = recent.Key;
-      const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== bytes.length) {
-        throw new Error("Existing R2 blob failed SHA-256/size metadata verification for " + blobKey);
-      }
-      const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      await readAndVerifyBlobBody(stored.Body, sha256, bytes.length, blobKey);
-      reused += 1;
-    } else {
-      blobKey = blobPrefix + snapshotId;
-      await destination.send(new PutObjectCommand({
-        Bucket: destinationBucket, Key: blobKey, Body: bytes,
-        ContentLength: bytes.length,
-        ContentType: result.ContentType || "application/octet-stream",
-        Metadata: { sha256 }
-      }));
-      const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== bytes.length) {
-        throw new Error("New R2 blob failed SHA-256/size metadata verification for " + blobKey);
-      }
-      const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      await readAndVerifyBlobBody(stored.Body, sha256, bytes.length, blobKey);
-      copied += 1;
-      const group = blobsByHash.get(sha256) || [];
-      group.push({ Key: blobKey, LastModified: new Date() });
-      blobsByHash.set(sha256, group);
-    }
-
-    manifestObjects.push({
-      key: listed.Key,
-      blob_key: blobKey,
-      size: bytes.length,
-      sha256,
-      etag: listed.ETag || null,
-      last_modified: listed.LastModified?.toISOString?.() || null,
-      content_type: result.ContentType || null,
-      cache_control: result.CacheControl || null,
-      content_disposition: result.ContentDisposition || null,
-      content_encoding: result.ContentEncoding || null,
-      content_language: result.ContentLanguage || null,
-      expires: result.Expires?.toISOString?.() || null,
-      metadata: result.Metadata || {}
-    });
-  }
-
-  currentStage = "Supabase source consistency recheck";
-  const sourceObjectsAfter = await listAllStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command);
-  if (sourceObjectSignature(sourceObjects) !== sourceObjectSignature(sourceObjectsAfter)) {
-    throw new Error("Source bucket changed (key, size, ETag, or LastModified) during backup; no snapshot manifest was written. Retry on the next scheduled run.");
-  }
-
-  const manifest = {
-    format: "bethag-storage-backup/v1",
-    snapshot_id: snapshotId,
-    created_at: new Date().toISOString(),
-    source_bucket: SOURCE_BUCKET,
-    object_count: manifestObjects.length,
-    objects: manifestObjects
-  };
-  const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
-  const manifestKey = DESTINATION_PREFIX + "snapshots/" + snapshotId + ".json";
-  currentStage = "R2 snapshot manifest write";
-  await destination.send(new PutObjectCommand({
-    Bucket: destinationBucket, Key: manifestKey, Body: manifestBytes,
-    ContentLength: manifestBytes.length, ContentType: "application/json",
-    Metadata: {
-      format: "bethag-storage-backup-v1",
-      sha256: createHash("sha256").update(manifestBytes).digest("hex")
-    }
-  }));
-
-  currentStage = "R2 manifest read-after-write verification";
-  const verified = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: manifestKey }));
-  const verifiedBytes = Buffer.from(await verified.Body.transformToByteArray());
-  if (!verifiedBytes.equals(manifestBytes)) throw new Error("R2 manifest read-after-write verification failed");
-
-  console.log(JSON.stringify({
-    status: "PASS",
-    snapshot_id: snapshotId,
-    source_bucket: SOURCE_BUCKET,
-    destination_bucket: destinationBucket,
-    manifest_key: manifestKey,
-    source_object_count: manifestObjects.length,
-    blobs_uploaded: copied,
-    blobs_reused: reused,
-    manifest_sha256: createHash("sha256").update(manifestBytes).digest("hex"),
-    retention_lock_seconds: RETENTION_SECONDS
-  }, null, 2));
-  source.destroy();
-  destination.destroy();
 }
 
 main().catch((error) => {
