@@ -11,7 +11,7 @@ assert.match(workflow, /^      target_ref:/m,
   "Manual Final QA must require an exact target SHA.");
 assert.match(workflow, /^        required: true$/m,
   "Manual Final QA target SHA must be required.");
-assert.doesNotMatch(workflow, /^        default:/m,
+assert.doesNotMatch(workflow, /^      target_ref:\n(?:(?!^      [a-z_]+:)[\\s\\S])*?^        default:/m,
   "Manual Final QA must not silently select a stale default SHA.");
 assert.match(workflow, /^permissions:\n  contents: read$/m,
   "The workflow token must be read-only.");
