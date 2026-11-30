@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
+import { iterateStorageObjects, listAllStorageObjects } from "./storage-backup-list-all.mjs";
 
 class FakeListObjectsV2Command {
   constructor(input) {
@@ -52,6 +52,68 @@ await assert.rejects(
   ),
   /omitted NextContinuationToken/,
 );
+
+// The previous paginator ignored contradictory KeyCount metadata and could accept a partial empty inventory.
+const legacyKeyCountMismatch = await legacyListAll(
+  fakeClient([{ IsTruncated: false, KeyCount: 1, Contents: [] }]),
+  "bethag-documents",
+);
+assert.deepEqual(legacyKeyCountMismatch, [],
+  "the previous implementation incorrectly accepted a non-empty inventory as empty");
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 1, Contents: [] }]),
+    "bethag-documents", undefined, FakeListObjectsV2Command,
+  ),
+  /inconsistent KeyCount metadata/,
+);
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [{ Key: "unexpected.pdf" }] }]),
+    "bethag-documents", undefined, FakeListObjectsV2Command,
+  ),
+  /inconsistent KeyCount metadata/,
+);
+for (const KeyCount of [-1, 1001, "1", null, 1.5]) {
+  await assert.rejects(
+    listAllStorageObjects(
+      fakeClient([{ IsTruncated: false, KeyCount, Contents: [] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command,
+    ),
+    /inconsistent KeyCount metadata/,
+  );
+}
+
+// Unique continuation tokens cannot make a malformed provider listing run forever.
+const unboundedPages = [
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-1", Contents: [] },
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-2", Contents: [] },
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-3", Contents: [] },
+  { IsTruncated: false, KeyCount: 0, Contents: [] },
+];
+const legacyUnboundedClient = fakeClient(unboundedPages);
+assert.deepEqual(await legacyListAll(legacyUnboundedClient, "bethag-documents"), []);
+assert.equal(legacyUnboundedClient.requests.length, 4,
+  "the previous paginator kept requesting pages while every continuation token was unique");
+
+const boundedClient = fakeClient(unboundedPages);
+await assert.rejects(
+  listAllStorageObjects(
+    boundedClient, "bethag-documents", undefined, FakeListObjectsV2Command, { maxPages: 2 },
+  ),
+  /exceeded the maximum page count/,
+);
+assert.equal(boundedClient.requests.length, 2,
+  "the bounded paginator must stop before requesting a page beyond its configured limit");
+for (const maxPages of [0, -1, 1.5, 10_001, Number.MAX_SAFE_INTEGER + 1]) {
+  await assert.rejects(
+    listAllStorageObjects(
+      fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command, { maxPages },
+    ),
+    /maxPages must be an integer/,
+  );
+}
 
 // Normal pagination returns every page and explicitly requests the S3 maximum page size.
 const normalClient = fakeClient([
@@ -107,7 +169,14 @@ await assert.rejects(
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: {} }]), "bethag-documents", undefined, FakeListObjectsV2Command),
-  /malformed Contents/,
+  /malformed or oversized Contents/,
+);
+await assert.rejects(
+  listAllStorageObjects(
+    fakeClient([{ IsTruncated: false, Contents: new Array(1001).fill({ Key: "too-many.pdf" }) }]),
+    "bethag-documents", undefined, FakeListObjectsV2Command,
+  ),
+  /malformed or oversized Contents/,
 );
 await assert.rejects(
   listAllStorageObjects(fakeClient([{ IsTruncated: false, Contents: [{ Size: 12 }] }]), "bethag-documents", undefined, FakeListObjectsV2Command),
@@ -118,12 +187,41 @@ await assert.rejects(
   /S3 listing unavailable/,
 );
 
+// The production iterator yields each page before requesting the next one.
+const streamingClient = fakeClient([
+  { IsTruncated: true, NextContinuationToken: "stream-token-1", Contents: [{ Key: "a.pdf" }, { Key: "b.pdf" }] },
+  { IsTruncated: false, Contents: [{ Key: "c.pdf" }] },
+]);
+const streamingIterator = iterateStorageObjects(
+  streamingClient, "bethag-documents", undefined, FakeListObjectsV2Command,
+)[Symbol.asyncIterator]();
+assert.equal(streamingClient.requests.length, 0);
+assert.equal((await streamingIterator.next()).value.Key, "a.pdf");
+assert.equal(streamingClient.requests.length, 1, "only the first page is requested before its entries are consumed");
+assert.equal((await streamingIterator.next()).value.Key, "b.pdf");
+assert.equal(streamingClient.requests.length, 1, "the second page is not prefetched");
+assert.equal((await streamingIterator.next()).value.Key, "c.pdf");
+assert.equal(streamingClient.requests.length, 2, "the next page is fetched only when the consumer advances");
+assert.equal((await streamingIterator.next()).done, true);
+
+// The streaming iterator fails closed if a provider violates lexicographic ordering.
+await assert.rejects(
+  async () => {
+    for await (const ignored of iterateStorageObjects(
+      fakeClient([{ IsTruncated: false, Contents: [{ Key: "z.pdf" }, { Key: "a.pdf" }] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command,
+    )) void ignored;
+  },
+  /not in strictly increasing UTF-8 order/,
+);
+
 const script = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 const workflow = await readFile(".github/workflows/storage-backup-r2.yml", "utf8");
-assert.ok(script.includes('import { listAllStorageObjects } from "./storage-backup-list-all.mjs";'));
-assert.equal((script.match(/listAllStorageObjects\(/g) || []).length, 3,
-  "source, destination and source-recheck inventories must all use the fail-closed paginator");
+assert.ok(script.includes('import { iterateStorageObjects } from "./storage-backup-list-all.mjs";'));
+assert.equal((script.match(/iterateStorageObjects\(/g) || []).length, 3,
+  "source, destination and source-recheck inventories must all use the page-streaming paginator");
+assert.doesNotMatch(script, /listAllStorageObjects/);
 const pushPaths = workflow.match(/push:\s*\n\s*branches:[^\n]*\n\s*paths:\s*\n((?:\s+-[^\n]*\n?)+)/);
 assert.ok(pushPaths, "reviewed backup-code changes must have a main-branch push trigger");
 assert.ok(pushPaths[1].includes('"scripts/storage-backup-list-all.mjs"'),

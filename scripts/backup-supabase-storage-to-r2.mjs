@@ -1,16 +1,19 @@
-import { createHash } from "node:crypto";
-import { sourceObjectSignature } from "./storage-backup-source-signature.mjs";
+import { createSourceObjectSignatureAccumulator } from "./storage-backup-source-signature.mjs";
 import { createConditionalSourceGetObjectInput, assertSourceObjectReadMatches } from "./storage-backup-source-read-consistency.mjs";
 import { readBlobBodyDigest, toStreamingBody, readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
-import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
+import { iterateStorageObjects } from "./storage-backup-list-all.mjs";
+import { createBackupDiskState } from "./storage-backup-disk-state.mjs";
+import { createReadStream } from "node:fs";
+import { withStorageBackupClientLifecycle } from "./storage-backup-client-lifecycle.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
 const SOURCE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || "bethag-documents";
 const DESTINATION_PREFIX = "backups/";
 let currentStage = "initialization";
+let backupDiskState;
 
 function createS3RequestHandler() {
   // Explicit long timeouts avoid SDK-version default changes truncating large Storage object transfers.
@@ -111,19 +114,35 @@ async function main() {
     credentials: { accessKeyId: sourceAccessKey, secretAccessKey: sourceSecret },
     requestHandler: createS3RequestHandler(),
   });
-  const destination = new S3Client({
-    endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
-    // Use the AWS SDK's virtual-hosted addressing for R2. Path-style is retained only for Supabase's S3 endpoint.
-    region: "auto",
-    credentials: { accessKeyId: destinationAccessKey, secretAccessKey: destinationSecret },
-    requestHandler: createS3RequestHandler(),
-  });
-
+  const successSummary = await withStorageBackupClientLifecycle({
+    source,
+    createDestination: () => new S3Client({
+      endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
+      // Use the AWS SDK's virtual-hosted addressing for R2. Path-style is retained only for Supabase's S3 endpoint.
+      region: "auto",
+      credentials: { accessKeyId: destinationAccessKey, secretAccessKey: destinationSecret },
+      requestHandler: createS3RequestHandler(),
+    }),
+    run: async ({ source, destination }) => {
   currentStage = "R2 destination bucket access";
   // Bucket-scoped Object Read & Write tokens explicitly allow object listing.
   // Use ListObjectsV2 as the access probe instead of HeadBucket, which is a
   // bucket-level operation and can be rejected by a bucket-scoped token.
-  const existingBlobObjects = await listAllStorageObjects(destination, destinationBucket, DESTINATION_PREFIX + "objects/", ListObjectsV2Command);
+  backupDiskState = await createBackupDiskState();
+  currentStage = "R2 existing blob inventory indexing";
+  backupDiskState.beginExistingBlobIndex();
+  for await (const item of iterateStorageObjects(
+    destination, destinationBucket, DESTINATION_PREFIX + "objects/", ListObjectsV2Command,
+  )) {
+    const match = item.Key?.match(/^backups\/objects\/([a-f0-9]{64})\//);
+    if (!match || !item.LastModified) continue;
+    const lastModifiedMs = item.LastModified instanceof Date
+      ? item.LastModified.getTime()
+      : new Date(item.LastModified).getTime();
+    if (!Number.isSafeInteger(lastModifiedMs)) continue;
+    backupDiskState.addExistingBlob(match[1], item.Key, lastModifiedMs);
+  }
+  backupDiskState.finishExistingBlobIndex();
   currentStage = "R2 lifecycle configuration";
   // Lifecycle is bucket configuration, not object access. Read it with the dedicated
   // Cloudflare configuration token rather than the bucket-scoped S3 object token.
@@ -144,23 +163,14 @@ async function main() {
     throw new Error("R2 lifecycle gate failed: require snapshots expiration >=31 days and objects expiration >=60 days. No backup was written.");
   }
   currentStage = "Supabase Storage source listing";
-  const sourceObjects = await listAllStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command);
-  currentStage = "R2 existing blob inventory indexing";
-  const blobsByHash = new Map();
-  for (const item of existingBlobObjects) {
-    const match = item.Key?.match(/^backups\/objects\/([a-f0-9]{64})\//);
-    if (!match) continue;
-    const group = blobsByHash.get(match[1]) || [];
-    group.push(item);
-    blobsByHash.set(match[1], group);
-  }
   const snapshotId = new Date().toISOString().replace(/[-:.]/g, "").replace("T", "-").replace("Z", "Z");
   const now = Date.now();
-  const manifestObjects = [];
+  const sourceSignatureBefore = createSourceObjectSignatureAccumulator();
   let copied = 0;
   let reused = 0;
 
-  for (const listed of sourceObjects) {
+  for await (const listed of iterateStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command)) {
+    sourceSignatureBefore.update(listed);
     currentStage = "Supabase object read / R2 blob write and verification";
     if (!listed.Key || listed.Key.endsWith("/")) continue;
     const result = await source.send(new GetObjectCommand(
@@ -174,11 +184,9 @@ async function main() {
     }
     const sha256 = sourceDigest.sha256;
     const blobPrefix = DESTINATION_PREFIX + "objects/" + sha256 + "/";
-    const candidates = blobsByHash.get(sha256) || [];
-    const recent = candidates
-      .filter((item) => item.Key && item.LastModified &&
-        now - new Date(item.LastModified).getTime() < BLOB_REFRESH_SECONDS)
-      .sort((a, b) => new Date(b.LastModified) - new Date(a.LastModified))[0];
+    const recent = backupDiskState.findRecentBlob(
+      sha256, now, BLOB_REFRESH_SECONDS * 1000,
+    );
 
     let blobKey;
     if (recent) {
@@ -217,12 +225,10 @@ async function main() {
       const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
       await readAndVerifyBlobBody(stored.Body, sha256, sourceDigest.size, blobKey);
       copied += 1;
-      const group = blobsByHash.get(sha256) || [];
-      group.push({ Key: blobKey, LastModified: new Date() });
-      blobsByHash.set(sha256, group);
+      backupDiskState.addExistingBlob(sha256, blobKey, Date.now());
     }
 
-    manifestObjects.push({
+    await backupDiskState.appendManifestEntry({
       key: listed.Key,
       blob_key: blobKey,
       size: sourceDigest.size,
@@ -239,51 +245,55 @@ async function main() {
     });
   }
 
+  if (backupDiskState.manifestCount !== sourceSignatureBefore.count) {
+    throw new Error("Storage backup manifest entry count does not match the streamed source inventory");
+  }
   currentStage = "Supabase source consistency recheck";
-  const sourceObjectsAfter = await listAllStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command);
-  if (sourceObjectSignature(sourceObjects) !== sourceObjectSignature(sourceObjectsAfter)) {
+  const sourceSignatureBeforeDigest = sourceSignatureBefore.digest();
+  const sourceSignatureAfter = createSourceObjectSignatureAccumulator();
+  for await (const item of iterateStorageObjects(source, SOURCE_BUCKET, undefined, ListObjectsV2Command)) {
+    sourceSignatureAfter.update(item);
+  }
+  if (sourceSignatureBeforeDigest !== sourceSignatureAfter.digest()) {
     throw new Error("Source bucket changed (key, size, ETag, or LastModified) during backup; no snapshot manifest was written. Retry on the next scheduled run.");
   }
 
-  const manifest = {
-    format: "bethag-storage-backup/v1",
-    snapshot_id: snapshotId,
-    created_at: new Date().toISOString(),
-    source_bucket: SOURCE_BUCKET,
-    object_count: manifestObjects.length,
-    objects: manifestObjects
-  };
-  const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+  currentStage = "R2 snapshot manifest disk assembly";
+  const manifest = await backupDiskState.writeManifest({
+    snapshotId,
+    createdAt: new Date().toISOString(),
+    sourceBucket: SOURCE_BUCKET,
+  });
   const manifestKey = DESTINATION_PREFIX + "snapshots/" + snapshotId + ".json";
   currentStage = "R2 snapshot manifest write";
   await destination.send(new PutObjectCommand({
-    Bucket: destinationBucket, Key: manifestKey, Body: manifestBytes,
-    ContentLength: manifestBytes.length, ContentType: "application/json",
+    Bucket: destinationBucket, Key: manifestKey, Body: createReadStream(manifest.path),
+    ContentLength: manifest.size, ContentType: "application/json",
     Metadata: {
       format: "bethag-storage-backup-v1",
-      sha256: createHash("sha256").update(manifestBytes).digest("hex")
+      sha256: manifest.sha256
     }
   }));
 
   currentStage = "R2 manifest read-after-write verification";
   const verified = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: manifestKey }));
-  const verifiedBytes = Buffer.from(await verified.Body.transformToByteArray());
-  if (!verifiedBytes.equals(manifestBytes)) throw new Error("R2 manifest read-after-write verification failed");
+  await readAndVerifyBlobBody(verified.Body, manifest.sha256, manifest.size, manifestKey);
 
-  console.log(JSON.stringify({
-    status: "PASS",
-    snapshot_id: snapshotId,
-    source_bucket: SOURCE_BUCKET,
-    destination_bucket: destinationBucket,
-    manifest_key: manifestKey,
-    source_object_count: manifestObjects.length,
-    blobs_uploaded: copied,
-    blobs_reused: reused,
-    manifest_sha256: createHash("sha256").update(manifestBytes).digest("hex"),
-    retention_lock_seconds: RETENTION_SECONDS
-  }, null, 2));
-  source.destroy();
-  destination.destroy();
+      return {
+        status: "PASS",
+        snapshot_id: snapshotId,
+        source_bucket: SOURCE_BUCKET,
+        destination_bucket: destinationBucket,
+        manifest_key: manifestKey,
+        source_object_count: manifest.objectCount,
+        blobs_uploaded: copied,
+        blobs_reused: reused,
+        manifest_sha256: manifest.sha256,
+        retention_lock_seconds: RETENTION_SECONDS
+      };
+    },
+  });
+  console.log(JSON.stringify(successSummary, null, 2));
 }
 
 main().catch((error) => {
@@ -291,6 +301,9 @@ main().catch((error) => {
   const responseHeaders = error?.$response?.headers || {};
   const safeHeaders = ["cf-ray", "x-amz-request-id", "x-amz-id-2", "server", "date"]
     .map((name) => responseHeaders[name] ? name + "=" + responseHeaders[name] : null).filter(Boolean);
+  const cleanupErrors = Array.isArray(error?.storageBackupCleanupErrors)
+    ? error.storageBackupCleanupErrors.map((item) => item?.name + ": " + (item?.error?.message || String(item?.error))).join("; ")
+    : null;
   const details = [
     error?.name,
     error?.Code || error?.code,
@@ -299,8 +312,16 @@ main().catch((error) => {
     metadata.extendedRequestId ? "extendedRequestId=" + metadata.extendedRequestId : null,
     metadata.attempts ? "attempts=" + metadata.attempts : null,
     safeHeaders.join(" "),
+    cleanupErrors ? "clientCleanup=" + cleanupErrors : null,
     error?.message || String(error)
   ].filter(Boolean).join(" | ");
   console.error("BETHAG Storage backup failed at [" + currentStage + "]:", details);
   process.exitCode = 1;
+}).finally(async () => {
+  try {
+    await backupDiskState?.close();
+  } catch (error) {
+    console.error("BETHAG Storage backup temporary disk-state cleanup failed:", error?.message || String(error));
+    process.exitCode = 1;
+  }
 });
