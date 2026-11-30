@@ -93,13 +93,13 @@ assert.ok(script.includes("Body: uploadBody"),
 assert.ok(script.includes("ContentLength: sourceDigest.size"),
   "streamed PutObject must retain the verified content length");
 assert.equal(
-  (script.match(/new GetObjectCommand\\(\\s*createConditionalSourceGetObjectInput\\(/g) || []).length,
+  (script.match(/new GetObjectCommand\(\s*createConditionalSourceGetObjectInput\(/g) || []).length,
   2,
   "both source reads must be conditional and the upload read must follow the digest pass",
 );
 assert.doesNotMatch(
   script,
-  /new GetObjectCommand\\(\\{\\s*Bucket:\\s*SOURCE_BUCKET,\\s*Key:\\s*listed\\.Key/,
+  /new GetObjectCommand\(\{\s*Bucket:\s*SOURCE_BUCKET,\s*Key:\s*listed\.Key/,
   "source reads must not use an unconditional GetObject request",
 );
 assert.doesNotMatch(script, /result\.Body\.transformToByteArray|stored\.Body\.transformToByteArray/,
