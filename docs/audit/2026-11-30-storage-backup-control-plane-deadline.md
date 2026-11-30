@@ -52,3 +52,21 @@ This Draft PR is stacked on PR #733 exact head `effc30fddc76445c0aea1256aff172d5
 - No workflow dispatch or workflow definition changes.
 - No merge, deploy, reset or main modification.
 - CI must pass on the final branch head before this audit point is closed.
+
+
+## Additional audit finding — preserve non-2xx HTTP status handling
+
+### Reproduction
+
+The original backup preflight checked `response.ok` before parsing the bucket metadata and Bucket Lock JSON bodies. The first deadline integration moved `response.json()` into the bounded consumer before the caller checked the HTTP status. A 401/403 response with a non-JSON body therefore threw a JSON `SyntaxError` instead of the established, actionable HTTP-status error; a stalled error body could also consume the full request deadline even though the non-2xx status was already available.
+
+### Correction
+
+- Add `consumeSuccessfulControlPlaneJson()` to return the response without reading its body when `response.ok` is false.
+- Use that consumer for bucket metadata and Bucket Lock requests, keeping successful JSON parsing inside the shared deadline.
+- Preserve the lifecycle endpoint's existing behavior of attempting to read its error JSON for Cloudflare API diagnostics.
+- Keep the caller's existing HTTP-status checks and messages unchanged.
+
+### Runtime regression
+
+Extend `scripts/test-storage-backup-control-plane-deadline.mjs` to simulate a 403 response whose `json()` method throws if called. The runtime test verifies that the response/status is returned to the caller, the error body is not consumed, and the backup entry point uses the successful-only consumer for both metadata and Bucket Lock requests. The test remains registered exactly once in `npm test`.
