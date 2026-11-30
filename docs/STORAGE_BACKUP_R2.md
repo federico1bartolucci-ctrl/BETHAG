@@ -126,6 +126,6 @@ The restore utility now requires Node 24 and streams the selected manifest throu
 
 ## Restore manifest metadata preflight — 30 November 2026
 
-Every manifest entry is now validated before source blobs are staged or recovery-target writes begin. Optional HTTP metadata fields must be strings or null; expires must be a parseable date string or null; user metadata values must be strings and keys must be unique case-insensitively. This prevents malformed metadata from reaching a PutObject and failing only during read-after-write verification after earlier objects have already been restored.
+Every manifest entry is now validated before source blobs are staged or recovery-target writes begin. Optional HTTP metadata fields must be strings or null; expires must be a canonical ISO-8601 UTC timestamp or null; user metadata values must be strings and keys must be unique case-insensitively. This prevents malformed metadata from reaching a PutObject and failing only during read-after-write verification after earlier objects have already been restored.
 
 The runtime regression proves malformed user metadata, duplicate case-insensitive keys, invalid content headers and invalid expiry values fail during manifest parsing, before any source blob read or target write. Exact-head CI is recorded in the corresponding audit PR. A real non-empty isolated recovery drill remains pending.
