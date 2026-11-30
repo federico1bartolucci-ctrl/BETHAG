@@ -56,6 +56,69 @@ assert.equal(requestTimeoutExhausted.attempts, 2);
 assert.equal(calls, 2);
 
 calls = 0;
+const retryAfterStartedAt = Date.now();
+const retryAfterSuccess = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return calls === 1
+    ? { ok: false, status: 429, headers: new Headers({ "Retry-After": "1" }) }
+    : { ok: true, status: 204 };
+}, "sk-test", "file_retry_after");
+assert.deepEqual(retryAfterSuccess, { ok: true, status: 204, attempts: 2 });
+assert.equal(calls, 2);
+assert.ok(Date.now() - retryAfterStartedAt >= 900,
+  "a 429 Retry-After delta-seconds value must be honored before the second DELETE");
+console.log("PASS runtime: OpenAI HTTP 429 honors Retry-After delta-seconds before retrying.");
+
+calls = 0;
+const longRetryAfter = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return {
+    ok: false,
+    status: 429,
+    headers: new Headers({ "Retry-After": "60" }),
+  };
+}, "sk-test", "file_retry_after_over_budget");
+assert.equal(longRetryAfter.ok, false);
+assert.equal(longRetryAfter.status, 429);
+assert.equal(longRetryAfter.attempts, 1);
+assert.equal(longRetryAfter.kind, "rate-limited");
+assert.equal(longRetryAfter.errorCode, "OPENAI_TEMP_FILE_DELETE_RETRY_AFTER_EXCEEDS_BUDGET");
+assert.equal(longRetryAfter.retryAfterMs, 60_000);
+assert.equal(calls, 1, "cleanup must not retry before a Retry-After delay that exceeds its bounded budget");
+
+calls = 0;
+const retryAfterDate = new Date(Date.now() + 60_000).toUTCString();
+const dateRetryAfter = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return {
+    ok: false,
+    status: 503,
+    headers: new Headers({ "Retry-After": retryAfterDate }),
+  };
+}, "sk-test", "file_retry_after_date");
+assert.equal(dateRetryAfter.ok, false);
+assert.equal(dateRetryAfter.status, 503);
+assert.equal(dateRetryAfter.attempts, 1);
+assert.ok(dateRetryAfter.retryAfterMs >= 50_000 && dateRetryAfter.retryAfterMs <= 60_000,
+  "HTTP-date Retry-After values must be parsed and bounded");
+assert.equal(calls, 1);
+console.log("PASS runtime: HTTP-date Retry-After is parsed and delays beyond the cleanup budget are not retried early.");
+
+calls = 0;
+const fallbackRetryStartedAt = Date.now();
+const fallbackRetry = await deleteTemporaryOpenAIFile(async () => {
+  calls += 1;
+  return calls === 1
+    ? { ok: false, status: 429, headers: new Headers({ "Retry-After": "invalid" }) }
+    : { ok: true, status: 204 };
+}, "sk-test", "file_retry_after_fallback");
+assert.deepEqual(fallbackRetry, { ok: true, status: 204, attempts: 2 });
+assert.equal(calls, 2);
+assert.ok(Date.now() - fallbackRetryStartedAt >= 200,
+  "an absent or invalid HTTP 429 Retry-After must use the bounded fallback delay");
+console.log("PASS runtime: HTTP 429 with an invalid Retry-After uses the bounded fallback delay.");
+
+calls = 0;
 const permanentFailure = await deleteTemporaryOpenAIFile(async () => {
   calls += 1;
   return { ok: false, status: 401 };
