@@ -221,7 +221,10 @@ const storageSigningDisconnect = {
 };
 const signedPending = downloadAiDocumentWithByteLimit(
   storageSigningDisconnect,
-  signedDeadline.fetch,
+  (...args) => {
+    signedObjectFetchCalls += 1;
+    return signedDeadline.fetch(...args);
+  },
   "workspace-a/invoice.pdf",
   0,
   signedDisconnect.signal,
