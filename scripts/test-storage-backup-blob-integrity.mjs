@@ -1,18 +1,102 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
+import {
+  readBlobBodyDigest,
+  readAndVerifyBlobBody,
+} from "./storage-backup-blob-integrity.mjs";
 
 const script = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
 const expected = Buffer.from("BETHAG immutable backup payload");
 const sha = createHash("sha256").update(expected).digest("hex");
-const body = (bytes) => ({ transformToByteArray: async () => new Uint8Array(bytes) });
-assert.deepEqual(await readAndVerifyBlobBody(body(expected), sha, expected.length, "blob"), expected);
-const corrupted = Buffer.from(expected); corrupted[0] ^= 0xff;
-await assert.rejects(()=>readAndVerifyBlobBody(body(corrupted),sha,expected.length,"blob"),/SHA-256 mismatch/);
-await assert.rejects(()=>readAndVerifyBlobBody(body(Buffer.from("short")),sha,expected.length,"blob"),/size mismatch/);
-await assert.rejects(()=>readAndVerifyBlobBody(null,sha,expected.length,"blob"),/no readable body/);
-await assert.rejects(()=>readAndVerifyBlobBody({transformToByteArray:async()=>{throw new Error("simulated R2 read failure");}},sha,expected.length,"blob"),/simulated R2 read failure/);
-assert.equal(script.split("readAndVerifyBlobBody(").length-1,2,"both reused and new blobs must be read back");
-assert.ok(script.indexOf("readAndVerifyBlobBody")<script.indexOf("manifestObjects.push"),"verify before manifest reference");
-console.log("PASS: Storage backup blob-integrity runtime regression");
+
+function streamingBody(bytes, chunkSize = 7) {
+  let materializationCalls = 0;
+  return {
+    get materializationCalls() { return materializationCalls; },
+    async *[Symbol.asyncIterator]() {
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        yield bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
+      }
+    },
+    async transformToByteArray() {
+      materializationCalls += 1;
+      throw new Error("full-object materialization must not be used");
+    },
+  };
+}
+
+// Reproduce the previous failure mode: a streaming SDK body has no
+// transformToByteArray requirement and must still be hashable.
+const sourceBody = streamingBody(expected);
+assert.equal(typeof sourceBody.transformToByteArray, "function");
+assert.deepEqual(await readBlobBodyDigest(sourceBody, "source/object.pdf"), {
+  size: expected.length,
+  sha256: sha,
+});
+assert.equal(sourceBody.materializationCalls, 0);
+
+const r2ReadBackBody = streamingBody(expected, 5);
+assert.deepEqual(
+  await readAndVerifyBlobBody(r2ReadBackBody, sha, expected.length, "blob"),
+  { size: expected.length, sha256: sha },
+);
+assert.equal(r2ReadBackBody.materializationCalls, 0);
+
+const corrupted = Buffer.from(expected);
+corrupted[0] ^= 0xff;
+await assert.rejects(
+  () => readAndVerifyBlobBody(streamingBody(corrupted), sha, expected.length, "blob"),
+  /SHA-256 mismatch/,
+);
+await assert.rejects(
+  () => readAndVerifyBlobBody(streamingBody(Buffer.from("short")), sha, expected.length, "blob"),
+  /size mismatch/,
+);
+await assert.rejects(
+  () => readAndVerifyBlobBody(null, sha, expected.length, "blob"),
+  /readable streaming body/,
+);
+await assert.rejects(
+  () => readAndVerifyBlobBody(streamingBody(expected), "invalid", expected.length, "blob"),
+  /valid SHA-256/,
+);
+await assert.rejects(
+  () => readAndVerifyBlobBody(streamingBody(expected), sha, -1, "blob"),
+  /valid byte length/,
+);
+await assert.rejects(
+  () => readBlobBodyDigest({
+    async *[Symbol.asyncIterator]() { yield "not bytes"; },
+  }, "malformed"),
+  /non-byte chunk/,
+);
+await assert.rejects(
+  () => readBlobBodyDigest({
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from("partial");
+      throw new Error("simulated source stream failure");
+    },
+  }, "interrupted"),
+  /simulated source stream failure/,
+);
+
+assert.equal(
+  script.split("readAndVerifyBlobBody(").length - 1,
+  2,
+  "both reused and new blobs must be read back",
+);
+assert.ok(script.includes("readBlobBodyDigest(result.Body, listed.Key)"),
+  "source objects must be hashed incrementally");
+assert.ok(script.includes("Body: uploadBody"),
+  "new blobs must be uploaded from a stream, not a full-object Buffer");
+assert.ok(script.includes("ContentLength: sourceDigest.size"),
+  "streamed PutObject must retain the verified content length");
+assert.equal(
+  script.split("new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key })").length - 1,
+  2,
+  "new content-addressed blobs require a second source stream after the digest pass",
+);
+assert.doesNotMatch(script, /result\.Body\.transformToByteArray|stored\.Body\.transformToByteArray/,
+  "source and R2 blob bodies must not be fully materialized");
+console.log("PASS: Storage backup blob-integrity streaming runtime regression");
