@@ -70,8 +70,12 @@ for (const path of [
     path + " must not return raw OpenAI analysis error messages");
   assert.doesNotMatch(source, /error:\s*(?:e|error)\s+instanceof\s+Error\s*\?\s*(?:e|error)\.message/,
     path + " must not serialize caught internal exception messages");
-  assert.ok(source.includes("parseAiRequestBody(await req.text())"),
+  assert.match(source, /readAiRequestBodyWithDeadline\(req,\s*aiProcessingDeadline\)/,
+    path + " must read the request body under the shared processing deadline");
+  assert.match(source, /parseAiRequestBody\(requestBody\.text\)/,
     path + " must retain the strict request-body parser from the parent PR");
+  assert.doesNotMatch(source, /req\.text\(\)|req\.json\(\)/,
+    path + " must not bypass bounded request-body consumption");
   assert.ok(source.includes("validateAiDocumentRequestFiles(files, workspaceId)"),
     path + " must retain the server-side file/workspace validation");
 }
