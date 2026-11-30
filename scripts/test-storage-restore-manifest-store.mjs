@@ -110,7 +110,7 @@ try {
     maxEntryBytes: 64,
   }), /object entry exceeds the configured streaming limit/);
 
-  const malformedJsonBytes = Buffer.from(JSON.stringify(manifest).replace(/\]$/, ",]}"));
+  const malformedJsonBytes = Buffer.from(JSON.stringify(manifest).replace(/\]\}$/, ",]}"));
   await assert.rejects(() => createRestoreManifestStore({
     body: Readable.from([malformedJsonBytes]),
     metadata: { sha256: hash(malformedJsonBytes) },
