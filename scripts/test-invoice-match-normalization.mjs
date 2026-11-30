@@ -24,7 +24,10 @@ const invoiceBlock = backend.slice(invoiceStart, invoiceEnd);
 assert.match(backend, /import \{ normalizeInvoiceMatchText \} from "\.\/invoiceMatchNormalization\.mjs";/);
 assert.match(invoiceBlock, /const normalize = \(value: string\) => normalizeInvoiceMatchText\(value\);/);
 assert.match(invoiceBlock, /const normalizeWorkReference = \(value: unknown\) => normalizeInvoiceMatchText\(value\);/);
-assert.doesNotMatch(invoiceBlock, /replace\(\/\[\\\\u0300-\\\\u036f\]\/g/);
+assert.ok(
+  !invoiceBlock.includes(String.raw`replace(/[\\u0300-\\u036f]/g`),
+  "invoice matching must not retain the over-escaped Unicode character class",
+);
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.equal(
