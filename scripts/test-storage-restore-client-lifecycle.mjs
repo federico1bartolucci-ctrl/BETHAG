@@ -7,6 +7,7 @@ const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 
 assert.match(script, /withStorageRestoreClientLifecycle/);
 assert.ok(script.includes("fetchStorageRestoreMetadataWithTimeout(fetch, metadataUrl,"), "the Cloudflare jurisdiction lookup must use the bounded fetch helper");
+assert.ok(script.includes("metadata: await response.json().catch(() => null)"), "the response body must be consumed inside the bounded request lifecycle");
 assert.match(script, /createR2Client:\s*\(\)\s*=>\s*new S3Client/);
 assert.match(script, /createSupabaseClient:\s*apply\s*\?\s*\(\)\s*=>\s*new S3Client/);
 assert.doesNotMatch(script, /\b(?:r2|supabase)\??\.destroy\(/);
@@ -169,6 +170,55 @@ const successResponse = await fetchStorageRestoreMetadataWithTimeout(async (_inp
 }, "https://api.cloudflare.com/client/v4/test", {}, 100);
 assert.equal(successResponse, expectedResponse, "successful metadata responses must pass through unchanged");
 console.log("PASS runtime: a jurisdiction response received before the deadline is preserved.");
+
+// A response whose headers arrive promptly must still be bounded while its JSON body is read.
+let bodyReadSignal;
+const bodyTimeoutError = await (async () => {
+  try {
+    await fetchStorageRestoreMetadataWithTimeout(
+      async (_input, init) => ({
+        ok: true,
+        json: () => new Promise((_resolve, reject) => {
+          bodyReadSignal = init.signal;
+          bodyReadSignal.addEventListener(
+            "abort",
+            () => reject(bodyReadSignal.reason || new Error("body read aborted")),
+            { once: true },
+          );
+        }),
+      }),
+      "https://api.cloudflare.com/client/v4/test",
+      {},
+      20,
+      async (response) => ({
+        metadataResponse: response,
+        metadata: await response.json().catch(() => null),
+      }),
+    );
+    return null;
+  } catch (error) {
+    return error;
+  }
+})();
+assert.equal(bodyTimeoutError?.code, "STORAGE_RESTORE_HTTP_TIMEOUT");
+assert.ok(bodyReadSignal?.aborted, "a stalled response body must receive the same abort signal");
+console.log("PASS runtime: a response body that stalls after headers is aborted at the same jurisdiction deadline.");
+
+const expectedMetadata = { success: true, result: { jurisdiction: "eu" } };
+const consumed = await fetchStorageRestoreMetadataWithTimeout(
+  async () => ({ ok: true, json: async () => expectedMetadata }),
+  "https://api.cloudflare.com/client/v4/test",
+  {},
+  100,
+  async (response) => ({
+    metadataResponse: response,
+    metadata: await response.json().catch(() => null),
+  }),
+);
+assert.deepEqual(consumed.metadata, expectedMetadata);
+assert.equal(consumed.metadataResponse.ok, true);
+console.log("PASS runtime: jurisdiction JSON is fully consumed and returned before the shared deadline.");
+
 
 const transportFailure = new Error("connection reset");
 await assert.rejects(
