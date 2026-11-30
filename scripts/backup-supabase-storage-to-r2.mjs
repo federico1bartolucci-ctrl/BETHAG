@@ -4,7 +4,7 @@ import { readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
-import { fetchStorageControlPlaneWithTimeout } from "./storage-control-plane-request.mjs";
+import { fetchStorageControlPlaneWithTimeout, consumeSuccessfulControlPlaneJson } from "./storage-control-plane-request.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
@@ -44,7 +44,7 @@ async function assertBucketLock(accountId, bucketName, token) {
     baseUrl,
     { headers },
     undefined,
-    async (response) => ({ response, payload: await response.json() }),
+    consumeSuccessfulControlPlaneJson,
   );
   if (!bucketResponse.ok) {
     throw new Error("Cannot read R2 bucket metadata (HTTP " + bucketResponse.status +
@@ -62,7 +62,7 @@ async function assertBucketLock(accountId, bucketName, token) {
     baseUrl + "/lock",
     { headers: lockHeaders },
     undefined,
-    async (response) => ({ response, payload: await response.json() }),
+    consumeSuccessfulControlPlaneJson,
   );
   if (!response.ok) {
     throw new Error("Cannot verify R2 Bucket Lock rules for jurisdiction '" + jurisdiction +
