@@ -228,7 +228,7 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
         headers: { Authorization: "Bearer " + openaiKey },
         body: form,
       }, "upload", uploadTimeoutMs);
-      if (aiProcessingDeadline.expired()) return deadlineResponse();
+      if (aiProcessingDeadline.expired() || (uploadTimeoutMs < AI_PROVIDER_REQUEST_TIMEOUT_MS && uploadResult.kind === "timeout")) return deadlineResponse();
       const uploaded = uploadResult.data;
       if (!uploadResult.ok || !uploaded?.id) {
         console.error("OpenAI file upload failed", {
@@ -268,7 +268,7 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
         }
       })
     }, "analysis", analysisTimeoutMs);
-    if (aiProcessingDeadline.expired()) return deadlineResponse();
+    if (aiProcessingDeadline.expired() || (analysisTimeoutMs < AI_PROVIDER_REQUEST_TIMEOUT_MS && analysisResult.kind === "timeout")) return deadlineResponse();
 
     if (!analysisResult.ok) {
       console.error("OpenAI condominium analysis failed", {
