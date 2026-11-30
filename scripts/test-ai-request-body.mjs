@@ -190,7 +190,7 @@ for (const path of [
   const membershipLookup = source.indexOf('.from("workspace_members")');
   const entitlementCheck = source.indexOf("checkWorkspacePlanEntitlement(");
   const fileValidation = source.indexOf("validateAiDocumentRequestFiles(files, workspaceId)");
-  const storageDownload = source.indexOf('.storage.from("bethag-documents").download(');
+  const storageDownload = source.indexOf("downloadAiDocumentWithByteLimit(");
   const openAiUpload = source.search(/requestAiProviderJson\(\s*(?:fetch|aiProcessingDeadline\.fetch)\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 
   assert.ok(bodyParse >= 0, path + " must use the tested JSON request parser");
@@ -198,7 +198,9 @@ for (const path of [
   assert.ok(membershipLookup > bodyParse, path + " must validate the request before workspace database lookup");
   assert.ok(entitlementCheck > bodyParse, path + " must validate the request before plan lookup");
   assert.ok(fileValidation > bodyParse, path + " must validate the request before file checks");
-  assert.ok(storageDownload > bodyParse, path + " must validate the request before Storage downloads");
+  assert.ok(storageDownload > bodyParse, path + " must validate the request before bounded Storage downloads");
+  assert.doesNotMatch(source, /\.storage\.from\(["']bethag-documents["']\)\.download\(/,
+    path + " must not materialize unbounded Storage downloads");
   assert.ok(openAiUpload > bodyParse, path + " must validate the request before OpenAI uploads");
   assert.doesNotMatch(source, /await req\.json\(\)/, path + " must not bypass the tested parser");
   assert.doesNotMatch(source, /String\(\s*(?:payload|p)\.workspaceId/, path + " must not coerce non-string workspace IDs");
