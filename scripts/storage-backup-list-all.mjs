@@ -6,7 +6,12 @@
  * incomplete/ambiguous inventory and must abort the backup rather than publish
  * a partial snapshot.
  */
-export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV2Command) {
+const MAX_LIST_PAGES = 10_000;
+
+export async function listAllStorageObjects(
+  client, bucket, prefix, ListObjectsV2Command,
+  { maxPages = MAX_LIST_PAGES } = {},
+) {
   if (!client || typeof client.send !== "function") {
     throw new TypeError("Storage listing requires an S3-compatible client");
   }
@@ -19,13 +24,22 @@ export async function listAllStorageObjects(client, bucket, prefix, ListObjectsV
   if (typeof ListObjectsV2Command !== "function") {
     throw new TypeError("Storage listing requires the ListObjectsV2 command constructor");
   }
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > MAX_LIST_PAGES) {
+    throw new TypeError("Storage listing maxPages must be an integer from 1 to " + MAX_LIST_PAGES);
+  }
 
   const objects = [];
   const seenKeys = new Set();
   const seenContinuationTokens = new Set();
   let continuationToken;
+  let pageCount = 0;
 
   while (true) {
+    pageCount += 1;
+    if (pageCount > maxPages) {
+      throw new Error("Storage listing exceeded the maximum page count; refusing to assume completeness");
+    }
+
     const input = {
       Bucket: bucket,
       MaxKeys: 1000,
