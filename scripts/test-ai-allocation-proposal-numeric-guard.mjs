@@ -42,6 +42,7 @@ const buildHandler = accounting.slice(buildStart, buildEnd);
 assert.ok(buildHandler.includes("validateAiAllocationProposalRows"), "AI proposal builder must call the runtime validator");
 assert.ok(buildHandler.includes("extractedExpenseAmount"), "blank extracted amounts must fall back to the selected ledger amount");
 assert.ok(buildHandler.includes("sourceRows.some"), "malformed extracted row numbers must be rejected before normalization");
+assert.ok(buildHandler.includes("sourceRows.length !== extractedRows.length"), "AI rows that cannot be mapped into the selected condominium/table scope must fail closed instead of being silently discarded");
 
 const saveStart = accounting.indexOf("async function saveAllocationIntake()");
 const saveEnd = accounting.indexOf("async function confirmAllocationIntake", saveStart);
