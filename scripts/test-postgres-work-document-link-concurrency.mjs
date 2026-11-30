@@ -80,6 +80,7 @@ const setup = [
   "CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text) RETURNS boolean LANGUAGE sql STABLE AS $function$ SELECT auth.uid() IS NOT NULL $function$;",
   "CREATE TABLE public.condominium_works (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, title text NOT NULL);",
   "CREATE TABLE public.documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, condominium_id uuid, legacy_id bigint, title text NOT NULL);",
+  "CREATE UNIQUE INDEX documents_workspace_legacy_unique ON public.documents(workspace_id, legacy_id) WHERE legacy_id IS NOT NULL;",
   "CREATE TABLE public.condominium_work_documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, condominium_id uuid NOT NULL, work_id uuid NOT NULL, document_id bigint, title text NOT NULL DEFAULT '', notes text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now());",
   "CREATE UNIQUE INDEX condominium_work_documents_work_document_key ON public.condominium_work_documents(work_id, document_id);",
   "GRANT USAGE ON SCHEMA public, auth, private TO authenticated;",
