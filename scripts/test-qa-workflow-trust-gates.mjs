@@ -30,7 +30,7 @@ for (const path of workflows) {
     path + ": an exact candidate SHA must be required.");
   assert.match(workflow, /^        required: true$/m,
     path + ": target_ref must be required.");
-  assert.doesNotMatch(workflow, /^      target_ref:\n(?:(?!^      [a-z_]+:)[\\s\\S])*?^        default:/m,
+  assert.doesNotMatch(workflow, /^      target_ref:\n(?:(?!^      [a-z_]+:)[\s\S])*?^        default:/m,
     path + ": target_ref must not have an implicit default.");
   assert.match(workflow, /^    if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.confirm_shared_qa_mutation == 'yes'$/m,
 
