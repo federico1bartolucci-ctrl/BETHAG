@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createAiProcessingDeadline } from "../supabase/functions/_shared/ai-processing-deadline.js";
 import {
   AI_DOCUMENT_MAX_FILE_BYTES,
   AI_DOCUMENT_MAX_TOTAL_BYTES,
@@ -159,6 +160,79 @@ const downloadFailure = await downloadAiDocumentWithByteLimit(
 );
 assert.equal(downloadFailure.allowed, false);
 assert.equal(downloadFailure.code, "AI_DOCUMENT_STORAGE_DOWNLOAD_FAILED");
+
+const infoDisconnect = new AbortController();
+let infoTransportSignal = null;
+let infoSignedUrlCalls = 0;
+const infoDeadline = createAiProcessingDeadline(async (_input, init) => {
+  infoTransportSignal = init.signal;
+  return new Promise((_resolve, reject) => {
+    init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+  });
+}, { maxDurationMs: 1000, signal: infoDisconnect.signal });
+infoDeadline.start();
+const storageInfoDisconnect = {
+  async info() {
+    await infoDeadline.fetch("https://supabase.invalid/storage/object/info/workspace-a/invoice.pdf", {
+      headers: { "x-sdk-operation": "storage-info" },
+    });
+    return { data: { size: 4, contentType: "application/pdf" }, error: null };
+  },
+  async createSignedUrl() {
+    infoSignedUrlCalls += 1;
+    return { data: { signedUrl: "https://signed.invalid/object" }, error: null };
+  },
+};
+const infoPending = downloadAiDocumentWithByteLimit(
+  storageInfoDisconnect,
+  infoDeadline.fetch,
+  "workspace-a/invoice.pdf",
+  0,
+  infoDisconnect.signal,
+);
+await new Promise((resolve) => setTimeout(resolve, 0));
+infoDisconnect.abort(new DOMException("client disconnected during Storage info", "AbortError"));
+const infoAbortResult = await infoPending;
+assert.equal(infoAbortResult.code, "AI_DOCUMENT_STORAGE_METADATA_UNAVAILABLE");
+assert.equal(infoTransportSignal.aborted, true);
+assert.equal(infoSignedUrlCalls, 0);
+console.log("PASS runtime: client disconnect cancels Storage metadata lookup before signed URL creation.");
+
+const signedDisconnect = new AbortController();
+let signedTransportSignal = null;
+let signedObjectFetchCalls = 0;
+const signedDeadline = createAiProcessingDeadline(async (_input, init) => {
+  signedTransportSignal = init.signal;
+  return new Promise((_resolve, reject) => {
+    init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+  });
+}, { maxDurationMs: 1000, signal: signedDisconnect.signal });
+signedDeadline.start();
+const storageSigningDisconnect = {
+  async info() {
+    return { data: { size: 4, contentType: "application/pdf" }, error: null };
+  },
+  async createSignedUrl() {
+    await signedDeadline.fetch("https://supabase.invalid/storage/object/sign/workspace-a/invoice.pdf", {
+      headers: { "x-sdk-operation": "storage-sign" },
+    });
+    return { data: { signedUrl: "https://signed.invalid/object" }, error: null };
+  },
+};
+const signedPending = downloadAiDocumentWithByteLimit(
+  storageSigningDisconnect,
+  signedDeadline.fetch,
+  "workspace-a/invoice.pdf",
+  0,
+  signedDisconnect.signal,
+);
+await new Promise((resolve) => setTimeout(resolve, 0));
+signedDisconnect.abort(new DOMException("client disconnected during signed URL creation", "AbortError"));
+const signedAbortResult = await signedPending;
+assert.equal(signedAbortResult.code, "AI_DOCUMENT_STORAGE_SIGNED_URL_FAILED");
+assert.equal(signedTransportSignal.aborted, true);
+assert.equal(signedObjectFetchCalls, 0);
+console.log("PASS runtime: client disconnect cancels Storage signed-URL creation before object download.");
 
 for (const path of [
   "../supabase/functions/bethag-ai-document/index.ts",
