@@ -237,8 +237,12 @@ function validateManifestEntry(entry) {
   }
 
   if (entry.expires !== undefined && entry.expires !== null && entry.expires !== "") {
-    if (typeof entry.expires !== "string" || !Number.isFinite(Date.parse(entry.expires))) {
-      throw new Error("Manifest field expires must be a valid date string or null");
+    const canonicalIsoTimestamp = typeof entry.expires === "string" &&
+      /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(entry.expires) &&
+      Number.isFinite(Date.parse(entry.expires)) &&
+      new Date(entry.expires).toISOString() === entry.expires;
+    if (!canonicalIsoTimestamp) {
+      throw new Error("Manifest field expires must be a canonical ISO-8601 UTC timestamp or null");
     }
   }
 
