@@ -10,6 +10,13 @@ import { requestAiProviderJson } from "../supabase/functions/_shared/ai-provider
 assert.equal(AI_PROCESSING_DEADLINE_MS, 110_000);
 assert.equal(AI_PROVIDER_REQUEST_TIMEOUT_MS, 60_000);
 
+for (const invalidDuration of [0, -1, 1.5, AI_PROCESSING_DEADLINE_MS + 1, Number.MAX_SAFE_INTEGER, NaN, Infinity]) {
+  assert.throws(() => createAiProcessingDeadline(fetch, invalidDuration), TypeError);
+}
+const startOnce = createAiProcessingDeadline(fetch, 100);
+startOnce.start();
+assert.throws(() => startOnce.start(), TypeError);
+
 let passthroughCalls = 0;
 const notStarted = createAiProcessingDeadline(async (_input, init) => {
   passthroughCalls += 1;
