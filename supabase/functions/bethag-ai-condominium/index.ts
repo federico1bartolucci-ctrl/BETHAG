@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
-import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
+import { parseAiRequestBody, readAiRequestBodyWithDeadline } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
 import { deleteTemporaryOpenAIFile } from "../_shared/openai-file-cleanup.js";
@@ -148,7 +148,15 @@ Deno.serve(async (req: Request) => {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) return responseJson({ error: "Sessione non valida." }, 401);
 
-    const parsedBody = parseAiRequestBody(await req.text());
+    const requestBody = await readAiRequestBodyWithDeadline(req, aiProcessingDeadline);
+    if (!requestBody.ok) {
+      if (requestBody.code === "AI_PROCESSING_DEADLINE_EXCEEDED") return deadlineResponse();
+      return responseJson({
+        error: "Corpo della richiesta troppo grande.",
+        code: requestBody.code,
+      }, 413);
+    }
+    const parsedBody = parseAiRequestBody(requestBody.text);
     if (!parsedBody.ok) {
       const message = parsedBody.code === "AI_REQUEST_BODY_INVALID"
         ? "Corpo JSON non valido."
