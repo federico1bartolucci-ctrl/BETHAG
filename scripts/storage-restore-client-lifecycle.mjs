@@ -92,6 +92,7 @@ export async function fetchStorageRestoreMetadataWithTimeout(
   input,
   init = {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  consumeResponse = (response) => response,
 ) {
   if (typeof fetchImpl !== "function") {
     throw new TypeError("Storage restore HTTP request requires a fetch function");
@@ -102,20 +103,35 @@ export async function fetchStorageRestoreMetadataWithTimeout(
   if (!init || typeof init !== "object" || Array.isArray(init)) {
     throw new TypeError("Storage restore HTTP request options must be an object");
   }
+  if (typeof consumeResponse !== "function") {
+    throw new TypeError("Storage restore response consumer must be a function");
+  }
 
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error("Storage restore HTTP request timed out"));
-  }, timeoutMs);
+  let timer;
+  const timeoutPromise = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      const timeoutError = storageRestoreTimeoutError();
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+  });
 
   try {
-    const response = await fetchImpl(input, { ...init, signal: controller.signal });
-    if (timedOut) throw storageRestoreTimeoutError();
-    return response;
+    const operationPromise = (async () => {
+      const response = await fetchImpl(input, { ...init, signal: controller.signal });
+      if (timedOut) throw storageRestoreTimeoutError();
+      const result = await consumeResponse(response);
+      if (timedOut) throw storageRestoreTimeoutError();
+      return result;
+    })();
+    return await Promise.race([operationPromise, timeoutPromise]);
   } catch (error) {
-    if (timedOut) throw storageRestoreTimeoutError(error);
+    if (timedOut && error?.code !== "STORAGE_RESTORE_HTTP_TIMEOUT") {
+      throw storageRestoreTimeoutError(error);
+    }
     throw error;
   } finally {
     clearTimeout(timer);
