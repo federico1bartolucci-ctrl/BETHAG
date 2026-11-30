@@ -9,68 +9,55 @@ export function canCloseWork(status) {
   return typeof status === "string" && CLOSABLE_WORK_STATUSES.has(status);
 }
 
-function errorMessage(error) {
-  return error?.message || String(error || "errore non specificato");
-}
-
-async function rollbackHistory(deleteHistory, eventId, cause) {
-  let rollback;
-  try {
-    rollback = await deleteHistory(eventId);
-  } catch (rollbackError) {
-    throw new Error(
-      `Chiusura non applicata: ${errorMessage(cause)}. Rollback dello storico fallito: ${errorMessage(rollbackError)}.`,
-    );
-  }
-
-  if (rollback?.error || !rollback?.data?.id) {
-    const rollbackError = rollback?.error || new Error("Nessuna riga restituita dal rollback.");
-    throw new Error(
-      `Chiusura non applicata: ${errorMessage(cause)}. Rollback dello storico non confermato: ${errorMessage(rollbackError)}.`,
-    );
-  }
-
-  throw cause;
-}
-
 /**
- * Persist the closure event first, then perform a conditional work-state
- * transition. If the row is no longer closable or the update fails, remove
- * the event and require confirmation that the compensating delete succeeded.
+ * Invoke the database transaction that changes the work state and writes its
+ * closure event atomically. The request ID makes a retry after a lost response
+ * idempotent; the database row lock serializes different concurrent attempts.
  */
-export async function closeWorkWithHistory({ insertHistory, updateWork, deleteHistory }) {
+export async function closeWorkAtomically({
+  invoke,
+  workspaceId,
+  condominiumId,
+  workId,
+  closureRequestId,
+  actualEndDate,
+}) {
+  if (typeof invoke !== "function") {
+    throw new TypeError("An atomic work-closure RPC is required.");
+  }
+  if (!workspaceId || !condominiumId || !workId || !closureRequestId || !actualEndDate) {
+    throw new Error("WORK_CLOSURE_ARGUMENTS_REQUIRED");
+  }
+
+  const response = await invoke({
+    p_workspace_id: workspaceId,
+    p_condominium_id: condominiumId,
+    p_work_id: workId,
+    p_closure_request_id: closureRequestId,
+    p_actual_end_date: actualEndDate,
+  });
+
+  if (response?.error) throw response.error;
+
+  const rows = Array.isArray(response?.data)
+    ? response.data
+    : response?.data && typeof response.data === "object"
+      ? [response.data]
+      : [];
+
+  if (rows.length !== 1) {
+    throw new Error("WORK_CLOSURE_RESPONSE_UNCONFIRMED");
+  }
+
+  const row = rows[0];
   if (
-    typeof insertHistory !== "function" ||
-    typeof updateWork !== "function" ||
-    typeof deleteHistory !== "function"
+    !row ||
+    String(row.work_id ?? "") !== String(workId) ||
+    typeof row.event_id !== "string" ||
+    !row.event_id.trim()
   ) {
-    throw new TypeError("Work closure requires history insert, conditional update and rollback functions.");
+    throw new Error("WORK_CLOSURE_RESPONSE_UNCONFIRMED");
   }
 
-  const inserted = await insertHistory();
-  if (inserted?.error) throw inserted.error;
-  const eventId = inserted?.data?.id;
-  if (eventId === undefined || eventId === null || eventId === "") {
-    throw new Error("WORK_CLOSURE_HISTORY_NOT_CONFIRMED");
-  }
-
-  let updated;
-  try {
-    updated = await updateWork();
-  } catch (updateError) {
-    await rollbackHistory(deleteHistory, eventId, updateError);
-  }
-
-  if (updated?.error) {
-    await rollbackHistory(deleteHistory, eventId, updated.error);
-  }
-  if (!updated?.data?.id) {
-    await rollbackHistory(
-      deleteHistory,
-      eventId,
-      new Error("WORK_NOT_CLOSABLE_OR_NOT_FOUND"),
-    );
-  }
-
-  return updated.data;
+  return row;
 }
