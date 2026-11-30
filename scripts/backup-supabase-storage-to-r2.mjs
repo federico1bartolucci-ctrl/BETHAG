@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { sourceObjectSignature } from "./storage-backup-source-signature.mjs";
+import { createConditionalSourceGetObjectInput, assertSourceObjectReadMatches } from "./storage-backup-source-read-consistency.mjs";
 import { readBlobBodyDigest, toStreamingBody, readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
@@ -162,7 +163,10 @@ async function main() {
   for (const listed of sourceObjects) {
     currentStage = "Supabase object read / R2 blob write and verification";
     if (!listed.Key || listed.Key.endsWith("/")) continue;
-    const result = await source.send(new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key }));
+    const result = await source.send(new GetObjectCommand(
+      createConditionalSourceGetObjectInput(SOURCE_BUCKET, listed.Key, listed),
+    ));
+    assertSourceObjectReadMatches(listed, result, listed.Key);
     const sourceDigest = await readBlobBodyDigest(result.Body, listed.Key);
     const listedSize = Number(listed.Size);
     if (!Number.isSafeInteger(listedSize) || listedSize < 0 || sourceDigest.size !== listedSize) {
@@ -190,7 +194,10 @@ async function main() {
       blobKey = blobPrefix + snapshotId;
       // The digest pass above consumed its source stream. Fetch a fresh stream for
       // upload so the content-addressed key is known without buffering the object.
-      const uploadSource = await source.send(new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key }));
+      const uploadSource = await source.send(new GetObjectCommand(
+        createConditionalSourceGetObjectInput(SOURCE_BUCKET, listed.Key, result),
+      ));
+      assertSourceObjectReadMatches(result, uploadSource, listed.Key);
       if (uploadSource.ContentLength !== undefined && uploadSource.ContentLength !== null &&
           Number(uploadSource.ContentLength) !== sourceDigest.size) {
         throw new Error("Source size changed between digest and upload for object key " +
