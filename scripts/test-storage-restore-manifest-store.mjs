@@ -141,11 +141,7 @@ try {
   };
   const largeBytes = Buffer.from(JSON.stringify(largeManifest));
   const largeStore = await createRestoreManifestStore({
-    body: Readable.from((async function* () {
-      for (let offset = 0; offset < largeBytes.length; offset += 4096) {
-        yield largeBytes.subarray(offset, Math.min(offset + 4096, largeBytes.length));
-      }
-    })()),
+    body: Readable.from([largeBytes]),
     metadata: { sha256: hash(largeBytes) }, tempRoot,
   });
   try {

@@ -9,6 +9,7 @@ const MANIFEST_FORMAT = "bethag-storage-backup/v1";
 const MANIFEST_METADATA_FORMAT = "bethag-storage-backup-v1";
 const DEFAULT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024;
+const PARSER_CHUNK_BYTES = 16 * 1024;
 const OBJECT_PREFIX = "backups/objects/";
 
 function isJsonWhitespace(char) {
@@ -297,12 +298,15 @@ export async function createRestoreManifestStore({
       else if (ArrayBuffer.isView(chunk)) bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
       else if (chunk instanceof ArrayBuffer) bytes = Buffer.from(chunk);
       else throw new TypeError("R2 manifest stream emitted a non-byte chunk");
-      manifestBytes += bytes.length;
-      if (!Number.isSafeInteger(manifestBytes) || manifestBytes > maxManifestBytes) {
-        throw new Error("R2 manifest exceeds the configured streaming size limit");
+      for (let offset = 0; offset < bytes.length; offset += PARSER_CHUNK_BYTES) {
+        const part = bytes.subarray(offset, Math.min(offset + PARSER_CHUNK_BYTES, bytes.length));
+        manifestBytes += part.length;
+        if (!Number.isSafeInteger(manifestBytes) || manifestBytes > maxManifestBytes) {
+          throw new Error("R2 manifest exceeds the configured streaming size limit");
+        }
+        hash.update(part);
+        parser.push(decoder.decode(part, { stream: true }));
       }
-      hash.update(bytes);
-      parser.push(decoder.decode(bytes, { stream: true }));
     }
     parser.push(decoder.decode(), true);
     const fields = parser.finish();
