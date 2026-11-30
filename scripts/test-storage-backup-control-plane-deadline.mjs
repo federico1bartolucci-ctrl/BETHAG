@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fetchStorageControlPlaneWithTimeout } from "./storage-control-plane-request.mjs";
+
+const backupScript = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
+const restoreScript = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
+const restoreLifecycle = await readFile("scripts/storage-restore-client-lifecycle.mjs", "utf8");
+const packageJson = JSON.parse(await readFile("package.json", "utf8"));
+
+assert.equal(
+  (backupScript.match(/fetchStorageControlPlaneWithTimeout\(/g) || []).length,
+  3,
+  "bucket metadata, Bucket Lock and lifecycle preflight must all use the bounded helper",
+);
+assert.doesNotMatch(backupScript, /\bawait fetch\(/,
+  "the backup preflight must not leave an unbounded direct Cloudflare fetch");
+assert.equal(
+  (backupScript.match(/payload: await response\.json\(\)/g) || []).length,
+  2,
+  "bucket metadata and Bucket Lock JSON bodies must be consumed inside the deadline",
+);
+assert.equal(
+  (backupScript.match(/payload: await response\.json\(\)\.catch\(\(\) => null\)/g) || []).length,
+  1,
+  "lifecycle JSON body parsing must remain inside the deadline",
+);
+assert.match(restoreLifecycle, /fetchStorageControlPlaneWithTimeout as fetchStorageRestoreMetadataWithTimeout/,
+  "the restore-specific compatibility export must delegate to the shared helper");
+assert.match(restoreScript, /fetchStorageRestoreMetadataWithTimeout/,
+  "the restore jurisdiction lookup must continue using the shared deadline");
+assert.equal(
+  (packageJson.scripts.test.match(/node scripts\/test-storage-backup-control-plane-deadline\.mjs/g) || []).length,
+  1,
+  "the backup control-plane deadline regression must be registered exactly once",
+);
+
+let requestSignal;
+await assert.rejects(
+  fetchStorageControlPlaneWithTimeout((_input, init) => new Promise((_resolve, reject) => {
+    requestSignal = init.signal;
+    requestSignal.addEventListener(
+      "abort",
+      () => reject(requestSignal.reason || new Error("request aborted")),
+      { once: true },
+    );
+  }), "https://api.cloudflare.com/client/v4/test", { headers: { Accept: "application/json" } }, 25),
+  (error) => error?.code === "STORAGE_CONTROL_PLANE_HTTP_TIMEOUT" && /deadline/.test(error.message),
+);
+assert.ok(requestSignal?.aborted, "a stalled control-plane fetch must receive an abort signal");
+console.log("PASS runtime: a stalled Cloudflare control-plane request is aborted at its deadline.");
+
+let bodySignal;
+await assert.rejects(
+  fetchStorageControlPlaneWithTimeout(
+    async (_input, init) => ({
+      ok: true,
+      json: () => new Promise((_resolve, reject) => {
+        bodySignal = init.signal;
+        bodySignal.addEventListener(
+          "abort",
+          () => reject(bodySignal.reason || new Error("response body aborted")),
+          { once: true },
+        );
+      }),
+    }),
+    "https://api.cloudflare.com/client/v4/test",
+    {},
+    25,
+    async (response) => ({ response, payload: await response.json() }),
+  ),
+  (error) => error?.code === "STORAGE_CONTROL_PLANE_HTTP_TIMEOUT",
+);
+assert.ok(bodySignal?.aborted, "a response body that stalls after headers must receive the same abort signal");
+console.log("PASS runtime: a stalled Cloudflare response body is aborted at the same deadline.");
+
+const expectedPayload = { success: true, result: { jurisdiction: "eu", rules: [] } };
+const success = await fetchStorageControlPlaneWithTimeout(
+  async (_input, init) => {
+    assert.ok(init.signal instanceof AbortSignal);
+    assert.equal(init.signal.aborted, false);
+    return { ok: true, json: async () => expectedPayload };
+  },
+  "https://api.cloudflare.com/client/v4/test",
+  {},
+  100,
+  async (response) => ({ response, payload: await response.json() }),
+);
+assert.deepEqual(success.payload, expectedPayload);
+assert.equal(success.response.ok, true);
+console.log("PASS runtime: successful control-plane responses and fully consumed JSON bodies are preserved.");
+
+const transportFailure = new Error("connection reset");
+await assert.rejects(
+  fetchStorageControlPlaneWithTimeout(async () => { throw transportFailure; },
+    "https://api.cloudflare.com/client/v4/test", {}, 100),
+  (error) => error === transportFailure,
+  "ordinary transport failures must not be mislabeled as timeouts",
+);
+console.log("PASS runtime: ordinary transport failures preserve their original error.");
+
+let invalidTimeoutFetchCalled = false;
+for (const timeout of [0, -1, 1.5, 120_001, Number.MAX_SAFE_INTEGER, NaN, Infinity]) {
+  await assert.rejects(
+    fetchStorageControlPlaneWithTimeout(async () => {
+      invalidTimeoutFetchCalled = true;
+      return {};
+    }, "https://api.cloudflare.com/client/v4/test", {}, timeout),
+    TypeError,
+  );
+}
+assert.equal(invalidTimeoutFetchCalled, false,
+  "invalid timeout values must be rejected before any network request");
+console.log("PASS runtime: invalid and unbounded timeout values are rejected before fetch.");
