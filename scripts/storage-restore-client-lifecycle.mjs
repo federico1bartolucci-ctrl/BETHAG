@@ -70,3 +70,54 @@ export async function withStorageRestoreClientLifecycle({
   if (operationFailed) throw operationError;
   return result;
 }
+
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 120_000;
+
+function storageRestoreTimeoutError(cause) {
+  const error = new Error("Storage restore R2 jurisdiction lookup exceeded its request deadline", { cause });
+  error.code = "STORAGE_RESTORE_HTTP_TIMEOUT";
+  return error;
+}
+
+/**
+ * Bound the Cloudflare control-plane request made before S3 clients exist.
+ * A stalled jurisdiction lookup must fail closed rather than wait indefinitely
+ * for an external runner timeout. The fetch implementation is injectable for
+ * deterministic, network-free runtime tests.
+ */
+export async function fetchStorageRestoreMetadataWithTimeout(
+  fetchImpl,
+  input,
+  init = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+) {
+  if (typeof fetchImpl !== "function") {
+    throw new TypeError("Storage restore HTTP request requires a fetch function");
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new TypeError("Storage restore HTTP timeout must be an integer from 1 to 120000 milliseconds");
+  }
+  if (!init || typeof init !== "object" || Array.isArray(init)) {
+    throw new TypeError("Storage restore HTTP request options must be an object");
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("Storage restore HTTP request timed out"));
+  }, timeoutMs);
+
+  try {
+    const response = await fetchImpl(input, { ...init, signal: controller.signal });
+    if (timedOut) throw storageRestoreTimeoutError();
+    return response;
+  } catch (error) {
+    if (timedOut) throw storageRestoreTimeoutError(error);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
