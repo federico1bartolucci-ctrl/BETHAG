@@ -149,7 +149,7 @@ for (const path of [
 ]) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   assert.ok(source.includes('readAiRequestBodyWithDeadline } from "../_shared/ai-request-body.mjs"'));
-  const bodyRead = source.indexOf("readAiRequestBodyWithDeadline(req, aiProcessingDeadline)");
+  const bodyRead = source.search(/readAiRequestBodyWithDeadline\\(req,\\s*aiProcessingDeadline\\)/);
   const bodyParse = source.indexOf("parseAiRequestBody(requestBody.text)", bodyRead);
   const bodyGuard = source.indexOf("AI_REQUEST_BODY_INVALID", bodyParse);
   assert.ok(bodyRead >= 0, path + " must stream the request body through the shared deadline");
