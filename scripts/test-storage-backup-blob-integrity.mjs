@@ -93,9 +93,14 @@ assert.ok(script.includes("Body: uploadBody"),
 assert.ok(script.includes("ContentLength: sourceDigest.size"),
   "streamed PutObject must retain the verified content length");
 assert.equal(
-  script.split("new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key })").length - 1,
+  (script.match(/new GetObjectCommand\\(\\s*createConditionalSourceGetObjectInput\\(/g) || []).length,
   2,
-  "new content-addressed blobs require a second source stream after the digest pass",
+  "both source reads must be conditional and the upload read must follow the digest pass",
+);
+assert.doesNotMatch(
+  script,
+  /new GetObjectCommand\\(\\{\\s*Bucket:\\s*SOURCE_BUCKET,\\s*Key:\\s*listed\\.Key/,
+  "source reads must not use an unconditional GetObject request",
 );
 assert.doesNotMatch(script, /result\.Body\.transformToByteArray|stored\.Body\.transformToByteArray/,
   "source and R2 blob bodies must not be fully materialized");
