@@ -87,7 +87,36 @@ assert.deepEqual(streamedOversizeRead, {
   ok: false,
   code: "AI_REQUEST_BODY_TOO_LARGE",
 });
+
 assert.equal(streamedOversizeCancelled, true, "streamed bytes must be counted even when Content-Length is absent");
+
+let clientAbortedBodyCancelled = false;
+const clientAbortedBody = new ReadableStream({
+  start(controller) {
+    controller.enqueue(new TextEncoder().encode('{"workspaceId":"workspace-a",'));
+  },
+  cancel() {
+    clientAbortedBodyCancelled = true;
+  },
+});
+const clientAbortController = new AbortController();
+const clientAbortedRequest = new Request("https://bethag.invalid/ai", {
+  method: "POST",
+  body: clientAbortedBody,
+  duplex: "half",
+  signal: clientAbortController.signal,
+});
+const clientAbortDeadline = createAiProcessingDeadline(fetch, 1000);
+clientAbortDeadline.start();
+const clientAbortRead = readAiRequestBodyWithDeadline(clientAbortedRequest, clientAbortDeadline);
+clientAbortController.abort(new DOMException("client disconnected", "AbortError"));
+await assert.rejects(clientAbortRead);
+assert.equal(clientAbortedBodyCancelled, true, "client disconnect must cancel the incoming request body");
+
+console.log("PASS runtime: stalled incoming AI request bodies are cancelled by the shared deadline.");
+console.log("PASS runtime: AI request bodies are capped at 256 KiB using Content-Length and actual streamed bytes.");
+console.log("PASS runtime: client abort cancels incoming AI request-body consumption.");
+
 
 const validBody = JSON.stringify({
   workspaceId: "workspace-a",
