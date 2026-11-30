@@ -113,7 +113,7 @@ for (const path of [
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   assert.ok(source.includes('import { createAiProcessingDeadline, AI_PROVIDER_REQUEST_TIMEOUT_MS } from "../_shared/ai-processing-deadline.js"'));
   assert.ok(source.includes("createAiProcessingDeadline(fetch)"));
-  assert.ok(source.includes("fetch: aiProcessingDeadline.fetch"));
+  assert.match(source, /fetch:\s*aiProcessingDeadline\.fetch/);
   assert.ok(source.includes("aiProcessingDeadline.start()"));
   assert.equal(source.split("requestAiProviderJson(aiProcessingDeadline.fetch").length - 1, 2);
   assert.ok(source.includes("aiProcessingDeadline.remainingMs()"));
