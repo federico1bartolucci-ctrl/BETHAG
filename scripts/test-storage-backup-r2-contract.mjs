@@ -44,7 +44,6 @@ assert.equal(script.split("createConditionalSourceGetObjectInput(").length - 1, 
 assert.match(script, /assertSourceObjectReadMatches\(listed, result, listed\.Key\)/);
 assert.match(script, /assertSourceObjectReadMatches\(result, uploadSource, listed\.Key\)/);
 assert.match(sourceReadConsistency, /IfMatch/);
-assert.match(sourceReadConsistency, /IfMatch/);
 assert.match(sourceReadConsistency, /VersionId/);
 assert.match(sourceReadConsistency, /requires an ETag or VersionId validator/);
 assert.match(script, /Body: uploadBody/);
