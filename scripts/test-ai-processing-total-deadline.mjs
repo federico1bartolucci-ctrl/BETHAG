@@ -150,7 +150,8 @@ for (const path of [
 ]) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   assert.ok(source.includes('import { createAiProcessingDeadline, AI_PROVIDER_REQUEST_TIMEOUT_MS } from "../_shared/ai-processing-deadline.js"'));
-  assert.ok(source.includes("createAiProcessingDeadline(fetch, { signal: req.signal })"));\n  assert.ok(source.indexOf("createAiProcessingDeadline(fetch, { signal: req.signal })") < source.indexOf("createClient("), "request cancellation must be wired before the Supabase client is constructed");
+  assert.ok(source.includes("createAiProcessingDeadline(fetch, { signal: req.signal })"));
+  assert.ok(source.indexOf("createAiProcessingDeadline(fetch, { signal: req.signal })") < source.indexOf("createClient("), "request cancellation must be wired before the Supabase client is constructed");
   assert.match(source, /fetch:\s*aiProcessingDeadline\.fetch/);
   assert.ok(source.includes("aiProcessingDeadline.start()"));
   assert.equal(source.split("requestAiProviderJson(aiProcessingDeadline.fetch").length - 1, 2);
