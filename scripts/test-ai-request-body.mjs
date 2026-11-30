@@ -52,12 +52,11 @@ const declaredOversizeBody = new ReadableStream({
     declaredOversizeCancelled = true;
   },
 });
-const declaredOversizeRequest = new Request("https://bethag.invalid/ai", {
-  method: "POST",
-  headers: { "Content-Length": String(AI_REQUEST_BODY_MAX_BYTES + 1) },
+const declaredOversizeRequest = {
+  headers: new Headers({ "Content-Length": String(AI_REQUEST_BODY_MAX_BYTES + 1) }),
   body: declaredOversizeBody,
-  duplex: "half",
-});
+  signal: new AbortController().signal,
+};
 const declaredOversizeDeadline = createAiProcessingDeadline(fetch, 1000);
 declaredOversizeDeadline.start();
 const declaredOversizeRead = await readAiRequestBodyWithDeadline(declaredOversizeRequest, declaredOversizeDeadline);
@@ -76,11 +75,11 @@ const streamedOversizeBody = new ReadableStream({
     streamedOversizeCancelled = true;
   },
 });
-const streamedOversizeRequest = new Request("https://bethag.invalid/ai", {
-  method: "POST",
+const streamedOversizeRequest = {
+  headers: new Headers(),
   body: streamedOversizeBody,
-  duplex: "half",
-});
+  signal: new AbortController().signal,
+};
 const streamedOversizeDeadline = createAiProcessingDeadline(fetch, 1000);
 streamedOversizeDeadline.start();
 const streamedOversizeRead = await readAiRequestBodyWithDeadline(streamedOversizeRequest, streamedOversizeDeadline, 32);
