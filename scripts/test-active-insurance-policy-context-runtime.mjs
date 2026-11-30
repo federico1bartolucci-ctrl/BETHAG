@@ -127,8 +127,8 @@ function mockClient(seed) {
   assert.ok(start >= 0, "active local InsurancePoliciesSection must exist");
   const section = main.slice(start, start + 12000);
   assert.match(main, /import \{ updateInsurancePolicy, deleteInsurancePolicy \} from ["']\.\/lib\/insurancePolicyMutations\.mjs["']/);
-  assert.match(section, /await updateInsurancePolicy\(/, "active component must use scoped update helper");
-  assert.match(section, /await deleteInsurancePolicy\(/, "active component must use scoped delete helper");
+  assert.match(section, /runInsurancePolicyMutation\(\(\) => updateInsurancePolicy\(/, "active component must wrap the scoped update helper and classify uncertain outcomes");
+  assert.match(section, /runInsurancePolicyMutation\(\(\) => deleteInsurancePolicy\(/, "active component must wrap the scoped delete helper and classify uncertain outcomes");
   assert.match(section, /condominiumId:\s*condominium\.id/, "both mutations must pass the current condominium scope");
   assert.doesNotMatch(section, /\.from\(["']condominium_insurance_policies["']\)\s*\.update\(/, "active component must not keep direct unscoped updates");
   assert.doesNotMatch(section, /\.from\(["']condominium_insurance_policies["']\)\s*\.delete\(/, "active component must not keep direct unscoped deletes");
