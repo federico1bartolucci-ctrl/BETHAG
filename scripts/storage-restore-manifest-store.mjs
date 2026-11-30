@@ -222,9 +222,41 @@ function validateManifestEntry(entry) {
       entry.blob_key.slice(OBJECT_PREFIX.length).split("/")[0] !== entry.sha256) {
     throw new Error("Manifest contains an invalid or unsafe object entry");
   }
-  if (entry.metadata !== undefined && entry.metadata !== null &&
-      (typeof entry.metadata !== "object" || Array.isArray(entry.metadata))) {
-    throw new Error("Manifest contains invalid user metadata");
+  const optionalStringFields = [
+    "content_type",
+    "cache_control",
+    "content_disposition",
+    "content_encoding",
+    "content_language",
+  ];
+  for (const field of optionalStringFields) {
+    const value = entry[field];
+    if (value !== undefined && value !== null && typeof value !== "string") {
+      throw new Error("Manifest field " + field + " must be a string or null");
+    }
+  }
+
+  if (entry.expires !== undefined && entry.expires !== null && entry.expires !== "") {
+    if (typeof entry.expires !== "string" || !Number.isFinite(Date.parse(entry.expires))) {
+      throw new Error("Manifest field expires must be a valid date string or null");
+    }
+  }
+
+  if (entry.metadata !== undefined && entry.metadata !== null) {
+    if (typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+      throw new Error("Manifest contains invalid user metadata");
+    }
+    const normalizedMetadataKeys = new Set();
+    for (const [key, value] of Object.entries(entry.metadata)) {
+      if (!key.trim() || typeof value !== "string") {
+        throw new Error("Manifest contains an invalid user metadata entry");
+      }
+      const normalizedKey = key.toLowerCase();
+      if (normalizedMetadataKeys.has(normalizedKey)) {
+        throw new Error("Manifest contains duplicate case-insensitive user metadata keys");
+      }
+      normalizedMetadataKeys.add(normalizedKey);
+    }
   }
 }
 function toReadableBody(body) {
