@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { withStorageRestoreClientLifecycle } from "./storage-restore-client-lifecycle.mjs";
+import { withStorageRestoreClientLifecycle, fetchStorageRestoreMetadataWithTimeout } from "./storage-restore-client-lifecycle.mjs";
 
 const script = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 
 assert.match(script, /withStorageRestoreClientLifecycle/);
+assert.match(script, /fetchStorageRestoreMetadataWithTimeout\\(fetch,\\s*metadataUrl/);
 assert.match(script, /createR2Client:\s*\(\)\s*=>\s*new S3Client/);
 assert.match(script, /createSupabaseClient:\s*apply\s*\?\s*\(\)\s*=>\s*new S3Client/);
 assert.doesNotMatch(script, /\b(?:r2|supabase)\??\.destroy\(/);
@@ -146,3 +147,46 @@ function fakeClient(name, events, destroyError) {
 
 console.log("PASS: R2 restore S3 clients are cleaned up after success, operation failure, and recovery-client construction failure.");
 console.log("PASS: R2 restore attempts every client cleanup and never reports success when cleanup fails.");
+
+
+// The Cloudflare control-plane lookup must not hang indefinitely before S3 clients exist.
+let observedSignal;
+await assert.rejects(
+  fetchStorageRestoreMetadataWithTimeout((_input, init) => new Promise((_resolve, reject) => {
+    observedSignal = init.signal;
+    observedSignal.addEventListener("abort", () => reject(observedSignal.reason || new Error("aborted")), { once: true });
+  }), "https://api.cloudflare.com/client/v4/test", { headers: { Accept: "application/json" } }, 20),
+  (error) => error?.code === "STORAGE_RESTORE_HTTP_TIMEOUT" && /deadline/.test(error.message),
+);
+assert.ok(observedSignal?.aborted, "the stalled jurisdiction request must receive an abort signal");
+console.log("PASS runtime: a stalled Cloudflare R2 jurisdiction lookup is aborted at the configured deadline.");
+
+const expectedResponse = { ok: true, status: 200 };
+const successResponse = await fetchStorageRestoreMetadataWithTimeout(async (_input, init) => {
+  assert.ok(init.signal instanceof AbortSignal);
+  assert.equal(init.signal.aborted, false);
+  return expectedResponse;
+}, "https://api.cloudflare.com/client/v4/test", {}, 100);
+assert.equal(successResponse, expectedResponse, "successful metadata responses must pass through unchanged");
+console.log("PASS runtime: a jurisdiction response received before the deadline is preserved.");
+
+const transportFailure = new Error("connection reset");
+await assert.rejects(
+  fetchStorageRestoreMetadataWithTimeout(async () => { throw transportFailure; }, "https://api.cloudflare.com/client/v4/test", {}, 100),
+  (error) => error === transportFailure,
+  "ordinary transport failures must remain unchanged",
+);
+console.log("PASS runtime: ordinary transport failures are not mislabeled as timeouts.");
+
+let invalidTimeoutFetchCalled = false;
+for (const invalid of [0, -1, 1.5, 120001, Number.MAX_SAFE_INTEGER, NaN, Infinity]) {
+  await assert.rejects(
+    fetchStorageRestoreMetadataWithTimeout(async () => {
+      invalidTimeoutFetchCalled = true;
+      return {};
+    }, "https://example.test", {}, invalid),
+    TypeError,
+  );
+}
+assert.equal(invalidTimeoutFetchCalled, false, "invalid timeout values must be rejected before fetch");
+console.log("PASS runtime: invalid or unbounded jurisdiction timeout values are rejected before network access.");
