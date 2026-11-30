@@ -52,12 +52,10 @@ export function createConditionalSourceGetObjectInput(bucket, key, expected) {
   const etag = normalizedETag(expected.ETag);
   if (etag) {
     input.IfMatch = etag;
-  } else {
-    const lastModified = normalizedDate(expected.LastModified, "Source object LastModified", key);
-    if (!lastModified) {
-      throw new TypeError("Conditional source read requires an ETag or LastModified validator");
-    }
-    input.IfUnmodifiedSince = lastModified;
+  } else if (!versionId) {
+    // LastModified is not a strong identity validator: a same-second replacement
+    // could satisfy If-Unmodified-Since and still poison a content-addressed key.
+    throw new TypeError("Conditional source read requires an ETag or VersionId validator");
   }
   return input;
 }
@@ -74,11 +72,14 @@ export function assertSourceObjectReadMatches(expected, actual, key) {
 
   const expectedETag = normalizedETag(expected.ETag);
   const actualETag = normalizedETag(actual.ETag);
+  const expectedVersionId = expected.VersionId;
+  if (!expectedETag && (expectedVersionId === null || expectedVersionId === undefined)) {
+    throw new TypeError("Source object read consistency requires an ETag or VersionId validator");
+  }
   if (expectedETag && actualETag !== expectedETag) {
     throw sourceChangedError(key, "ETag changed");
   }
 
-  const expectedVersionId = expected.VersionId;
   if (expectedVersionId !== null && expectedVersionId !== undefined &&
       actual.VersionId !== expectedVersionId) {
     throw sourceChangedError(key, "VersionId changed");
@@ -89,10 +90,6 @@ export function assertSourceObjectReadMatches(expected, actual, key) {
   if (expectedLastModified && actualLastModified &&
       expectedLastModified.getTime() !== actualLastModified.getTime()) {
     throw sourceChangedError(key, "LastModified changed");
-  }
-  if (!expectedETag && expectedLastModified &&
-      (!actualLastModified || actualLastModified.getTime() !== expectedLastModified.getTime())) {
-    throw sourceChangedError(key, "LastModified validator did not match");
   }
 
   const expectedLengthValue = expected.ContentLength ?? expected.Size;
