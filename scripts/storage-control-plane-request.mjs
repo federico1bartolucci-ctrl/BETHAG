@@ -10,10 +10,32 @@ export async function consumeSuccessfulControlPlaneJson(response) {
   if (!response || typeof response !== "object" || typeof response.ok !== "boolean") {
     throw new TypeError("Cloudflare Storage control-plane response is invalid");
   }
-  return {
-    response,
-    payload: response.ok ? await response.json() : null,
-  };
+  if (!response.ok) {
+    const body = response.body;
+    if (body !== null && body !== undefined) {
+      const status = Number.isInteger(response.status) ? "HTTP " + response.status : "non-2xx HTTP";
+      if (typeof body.cancel !== "function") {
+        const error = new Error("Cloudflare Storage control-plane " + status +
+          " error body cannot be canceled safely");
+        error.code = "STORAGE_CONTROL_PLANE_ERROR_BODY_CANCEL_FAILED";
+        if (Number.isInteger(response.status)) error.status = response.status;
+        throw error;
+      }
+      try {
+        // Release the unread Fetch body so repeated 401/403 preflight failures
+        // do not retain an undrained connection in the Node/Undici pool.
+        await body.cancel();
+      } catch (cause) {
+        const error = new Error("Cloudflare Storage control-plane " + status +
+          " error body could not be canceled safely", { cause });
+        error.code = "STORAGE_CONTROL_PLANE_ERROR_BODY_CANCEL_FAILED";
+        if (Number.isInteger(response.status)) error.status = response.status;
+        throw error;
+      }
+    }
+    return { response, payload: null };
+  }
+  return { response, payload: await response.json() };
 }
 
 function controlPlaneTimeoutError(cause) {
