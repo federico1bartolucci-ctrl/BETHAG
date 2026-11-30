@@ -138,6 +138,39 @@ await assert.rejects(
   /repeated a continuation token/,
 );
 
+// Reproduce the old unbounded-pagination behavior: unique continuation tokens
+// can keep a malformed provider response alive indefinitely even though token-cycle
+// detection is present. The legacy loop consumes every supplied page.
+const unboundedPages = [
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-1", Contents: [] },
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-2", Contents: [] },
+  { IsTruncated: true, KeyCount: 0, NextContinuationToken: "unique-token-3", Contents: [] },
+  { IsTruncated: false, KeyCount: 0, Contents: [] },
+];
+const legacyUnboundedClient = fakeClient(unboundedPages);
+assert.deepEqual(await legacyListAll(legacyUnboundedClient, "bethag-documents"), []);
+assert.equal(legacyUnboundedClient.requests.length, 4,
+  "the previous paginator kept requesting pages while every continuation token was unique");
+
+const boundedClient = fakeClient(unboundedPages);
+await assert.rejects(
+  listAllStorageObjects(
+    boundedClient, "bethag-documents", undefined, FakeListObjectsV2Command, { maxPages: 2 },
+  ),
+  /exceeded the maximum page count/,
+);
+assert.equal(boundedClient.requests.length, 2,
+  "the bounded paginator must stop before requesting a page beyond its configured limit");
+for (const maxPages of [0, -1, 1.5, 10_001, Number.MAX_SAFE_INTEGER + 1]) {
+  await assert.rejects(
+    listAllStorageObjects(
+      fakeClient([{ IsTruncated: false, KeyCount: 0, Contents: [] }]),
+      "bethag-documents", undefined, FakeListObjectsV2Command, { maxPages },
+    ),
+    /maxPages must be an integer/,
+  );
+}
+
 // Duplicate keys across pages make the inventory ambiguous and must fail closed.
 await assert.rejects(
   listAllStorageObjects(fakeClient([
@@ -185,5 +218,6 @@ assert.ok(packageJson.scripts.test.includes("test-storage-backup-list-pagination
 console.log("Storage backup pagination runtime regression: PASS");
 console.log("Legacy truncated listing without continuation token reproduced: PASS");
 console.log("Malformed KeyCount false-empty inventory reproduced and rejected: PASS");
+console.log("Unique-token pagination exhaustion reproduced and bounded by the maximum page count: PASS");
 console.log("All pages and continuation tokens are consumed: PASS");
 console.log("Missing/repeated/cyclic tokens and duplicate keys fail closed: PASS");
