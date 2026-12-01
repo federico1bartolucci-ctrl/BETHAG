@@ -10,6 +10,7 @@ import {
 import { readStagedRestoreObjects, stageVerifiedRestoreObjects } from "./storage-restore-staging.mjs";
 import { createRestoreManifestStore } from "./storage-restore-manifest-store.mjs";
 import { assertSafeRestoreTarget } from "./storage-restore-target-safety.mjs";
+import { buildCloudflareR2Endpoint, normalizeCloudflareR2AccountId, normalizeCloudflareR2Jurisdiction } from "./storage-r2-endpoint.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -53,7 +54,7 @@ async function main() {
   if (apply && process.env.RESTORE_CONFIRM_TARGET !== targetBucket) {
     throw new Error("For --apply, set RESTORE_CONFIRM_TARGET to exactly the target bucket name");
   }
-  const accountId = required("R2_ACCOUNT_ID");
+  const accountId = normalizeCloudflareR2AccountId(required("R2_ACCOUNT_ID"));
   const r2AccessKey = required("R2_ACCESS_KEY_ID");
   const r2Secret = required("R2_SECRET_ACCESS_KEY");
   const cloudflareToken = required("CLOUDFLARE_R2_READ_TOKEN");
@@ -83,9 +84,9 @@ async function main() {
   if (!metadataResponse.ok || metadata?.success !== true || !metadata.result?.jurisdiction) {
     throw new Error("Unable to verify R2 bucket jurisdiction; refusing to guess endpoint");
   }
-  const jurisdiction = metadata.result.jurisdiction;
+  const jurisdiction = normalizeCloudflareR2Jurisdiction(metadata.result.jurisdiction);
   const r2 = new S3Client({
-    endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
+    endpoint: buildCloudflareR2Endpoint(accountId, jurisdiction),
     region: "auto",
     credentials: { accessKeyId: r2AccessKey, secretAccessKey: r2Secret }
   });

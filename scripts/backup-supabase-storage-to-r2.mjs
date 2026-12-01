@@ -4,6 +4,7 @@ import { readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
+import { buildCloudflareR2Endpoint, normalizeCloudflareR2AccountId, normalizeCloudflareR2Jurisdiction } from "./storage-r2-endpoint.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
@@ -47,7 +48,7 @@ async function assertBucketLock(accountId, bucketName, token) {
   if (bucketPayload.success !== true || !bucketPayload.result?.jurisdiction) {
     throw new Error("Cloudflare did not return the R2 bucket jurisdiction; refusing to guess it.");
   }
-  const jurisdiction = bucketPayload.result.jurisdiction;
+  const jurisdiction = normalizeCloudflareR2Jurisdiction(bucketPayload.result.jurisdiction);
   const lockHeaders = { ...headers };
   if (jurisdiction !== "default") lockHeaders["cf-r2-jurisdiction"] = jurisdiction;
 
@@ -96,7 +97,7 @@ async function main() {
   const sourceRegion = required("SUPABASE_S3_REGION");
   const sourceAccessKey = required("SUPABASE_S3_ACCESS_KEY_ID");
   const sourceSecret = required("SUPABASE_S3_SECRET_ACCESS_KEY");
-  const accountId = required("R2_ACCOUNT_ID");
+  const accountId = normalizeCloudflareR2AccountId(required("R2_ACCOUNT_ID"));
   const destinationBucket = required("R2_BUCKET");
   const destinationAccessKey = required("R2_ACCESS_KEY_ID");
   const destinationSecret = required("R2_SECRET_ACCESS_KEY");
@@ -111,7 +112,7 @@ async function main() {
     requestHandler: createS3RequestHandler(),
   });
   const destination = new S3Client({
-    endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
+    endpoint: buildCloudflareR2Endpoint(accountId, jurisdiction),
     // Use the AWS SDK's virtual-hosted addressing for R2. Path-style is retained only for Supabase's S3 endpoint.
     region: "auto",
     credentials: { accessKeyId: destinationAccessKey, secretAccessKey: destinationSecret },
