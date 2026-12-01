@@ -26,3 +26,15 @@ This is distinct from the existing skipped-number test, which starts with rows 1
 Stacked on PR #707 exact head `d0dae0b1de3fef9333c8508dc6645bbba51aeee4`. No protected historical SHA is changed or re-run.
 
 No canonical migration, QA, Production, R2, secrets, or live Supabase data is modified. No merge, deploy, reset, or manual workflow dispatch.
+
+
+## Parent/child inter-session race verification
+
+The dedicated PostgreSQL 17 test now forces both lock orderings using independent `psql` sessions against the disposable local database only:
+
+1. A child SAL insert acquires the parent-work row lock; a parent start-date update starts while that lock is held, is observed waiting in `pg_stat_activity`, then must reject after the SAL commits.
+2. A parent start-date update acquires the row lock; a child SAL insert starts while it is held, is observed waiting, then must reject against the updated parent date after the update commits.
+
+The test checks the committed parent/child state after each interleaving. The existing `npm test` PGlite contract additionally checks that both trigger functions remain `VOLATILE` (required for fresh READ COMMITTED snapshots in their post-lock SPI queries) and that both PostgreSQL inter-session cases remain wired into the dedicated PostgreSQL test.
+
+No QA or Production database is used. The proposed SQL remains outside the canonical migration chain.
