@@ -248,6 +248,31 @@ try {
   }
   console.log("PASS runtime: Supabase-invalid object keys are rejected before source staging or recovery target writes.");
 
+
+  const unsafeKeyCases = [
+    "documents/../private.pdf",
+    "documents/./file.pdf",
+    "documents//file.pdf",
+    "documents/subfolder/../private.pdf",
+    "documents/" + String.fromCharCode(0) + "private.pdf",
+    "documents/" + String.fromCharCode(10) + "private.pdf",
+  ];
+  for (const unsafeKey of unsafeKeyCases) {
+    const unsafeManifest = {
+      ...manifest,
+      object_count: 1,
+      objects: [{ ...entries[0], key: unsafeKey }],
+    };
+    const unsafeBytes = Buffer.from(JSON.stringify(unsafeManifest));
+    await assert.rejects(() => createRestoreManifestStore({
+      body: Readable.from([unsafeBytes]),
+      metadata: { sha256: hash(unsafeBytes) },
+      tempRoot,
+    }), /invalid or unsafe object entry/,
+      "unsafe Storage object key must fail during manifest parsing: " + JSON.stringify(unsafeKey));
+  }
+  console.log("PASS runtime: R2 restore manifest rejects dot segments, empty path segments and control characters.");
+
   const invalidFormatBytes = Buffer.from(JSON.stringify(manifest));
   await assert.rejects(() => createRestoreManifestStore({
     body: Readable.from([invalidFormatBytes]),
