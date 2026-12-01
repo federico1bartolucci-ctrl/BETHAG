@@ -103,7 +103,7 @@ console.log("PASS: stale concurrent SAL edits reproduce a cumulative inversion; 
         expected_end_date date
       );
       CREATE TABLE public.condominium_work_progress (
-        id uuid PRIMARY KEY,
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         workspace_id uuid NOT NULL,
         condominium_id uuid NOT NULL,
         work_id uuid NOT NULL REFERENCES public.condominium_works(id) ON DELETE CASCADE,
