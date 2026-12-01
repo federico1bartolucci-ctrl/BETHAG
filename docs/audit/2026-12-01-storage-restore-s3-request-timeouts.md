@@ -4,7 +4,7 @@
 
 The restore entry point constructed the R2 source S3 client and the optional recovery Supabase S3 client without a custom Node.js request handler. The restore lifecycle correctly destroyed both clients on success and failure, and the Cloudflare jurisdiction lookup already had a 30-second fetch/body deadline, but S3 connection establishment and idle socket behavior remained on SDK defaults.
 
-A stalled connection or an idle S3 response stream could therefore wait on an SDK default rather than an explicit restore policy. The backup utility already configured a 10-second connection timeout and 30-minute request/socket windows for large Storage transfers; the restore path was inconsistent.
+A stalled connection or idle S3 response stream could therefore wait on an SDK default rather than an explicit restore policy. These options do not impose a total wall-clock limit on a stream that continues to deliver data. The backup utility already configured a 10-second connection timeout and 30-minute request/socket windows for large Storage transfers; the restore path was inconsistent.
 
 ## Correction
 
