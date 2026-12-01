@@ -168,3 +168,7 @@ Runtime coverage includes duplicate entry fields, exact duplicate nested metadat
 ## Streaming JSON nesting bound — 1 December 2026
 
 The manifest delimiter-isolation pass now enforces the same 64-level nested-container limit as the duplicate-property structural scan. The limit is checked before pushing each nested delimiter onto the scanner stack, so an attacker-controlled entry cannot make the isolation pass allocate a stack proportional to its full (up to 1 MiB) nesting depth before the later validator rejects it. Runtime coverage uses 100,000 nested arrays inside an entry smaller than the existing 1 MiB limit and verifies rejection during delimiter scanning. The manifest format and existing duplicate-property checks are unchanged.
+
+## Restore target object-key preflight
+
+Before any R2 source blob is staged, every manifest object key is checked against the accepted character set used by Supabase Storage's S3 mustBeValidKey validator, in addition to BETHAG's existing leading/trailing slash and backslash restrictions. This avoids a later PutObject rejection after earlier entries have already been restored. Legacy manifests containing unsupported characters (including #, %, or non-ASCII characters) fail closed during manifest parsing; do not bypass the guard. If such legacy objects must be recovered, prepare a separately reviewed key-renaming plan.
