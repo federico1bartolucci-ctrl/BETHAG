@@ -31,11 +31,28 @@ export async function loadPortalRegistrationRequests(client: any, workspaceId: s
     workspaceCondominiumNames.has(normalizeCondominiumName(row?.condominium_name))
   );
 
-  return [...assigned, ...scopedUnassigned]
+  // The assigned and unassigned queries have independent database snapshots.
+  // A concurrent workspace_id reassignment can therefore return the same request
+  // in both result sets. Prefer the selected-workspace assigned row and dedupe by ID.
+  const uniqueRequests = new Map<string, any>();
+  for (const row of assigned) {
+    uniqueRequests.set(requestIdKey(row), row);
+  }
+  for (const row of scopedUnassigned) {
+    const key = requestIdKey(row);
+    if (!uniqueRequests.has(key)) uniqueRequests.set(key, row);
+  }
+
+  return [...uniqueRequests.values()]
     .sort((a, b) =>
       String(b.created_at || "").localeCompare(String(a.created_at || "")) ||
       compareIds(a.id, b.id)
     );
+}
+
+function requestIdKey(row: any) {
+  const id = validateCursor(row);
+  return String(typeof id) + ":" + String(id).toLowerCase();
 }
 
 function normalizeCondominiumName(value: unknown) {
