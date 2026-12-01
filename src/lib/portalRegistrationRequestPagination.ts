@@ -74,3 +74,74 @@ async function loadPages(queryFactory: () => any) {
 
   return rows;
 }
+
+
+export type PortalRegistrationRequestSnapshot<T> = {
+  workspaceId: string;
+  rows: T[];
+};
+
+/**
+ * Return only rows loaded for the currently selected administrator workspace.
+ * This check runs during render, so a previous workspace's rows are hidden
+ * before the next effect has a chance to execute.
+ */
+export function getPortalRegistrationRequestsForWorkspace<T>(
+  snapshot: PortalRegistrationRequestSnapshot<T> | null,
+  workspaceId: string | null | undefined,
+  isAdministrator: boolean,
+): T[] {
+  if (
+    !isAdministrator ||
+    typeof workspaceId !== "string" ||
+    workspaceId.length === 0 ||
+    !snapshot ||
+    snapshot.workspaceId !== workspaceId ||
+    !Array.isArray(snapshot.rows)
+  ) {
+    return [];
+  }
+  return snapshot.rows;
+}
+
+/**
+ * Clear the visible snapshot synchronously, then publish only the result for
+ * this workspace. Cleanup invalidates a pending load so an older workspace
+ * cannot overwrite the current workspace after a late response.
+ */
+export function startPortalRegistrationRequestLoad<T>({
+  workspaceId,
+  load,
+  onSnapshot,
+  onError,
+}: {
+  workspaceId: string;
+  load: () => Promise<T[]>;
+  onSnapshot: (snapshot: PortalRegistrationRequestSnapshot<T> | null) => void;
+  onError: (error: unknown) => void;
+}) {
+  let cancelled = false;
+  onSnapshot({ workspaceId, rows: [] });
+
+  const promise = Promise.resolve()
+    .then(load)
+    .then((rows) => {
+      if (!Array.isArray(rows)) {
+        throw new Error("Risultato richieste portale non valido.");
+      }
+      if (!cancelled) onSnapshot({ workspaceId, rows });
+    })
+    .catch((error) => {
+      if (!cancelled) {
+        onSnapshot({ workspaceId, rows: [] });
+        onError(error);
+      }
+    });
+
+  return Object.freeze({
+    promise,
+    cancel() {
+      cancelled = true;
+    },
+  });
+}
