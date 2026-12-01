@@ -5,6 +5,7 @@ import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, Hea
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
 import { buildCloudflareR2Endpoint, normalizeCloudflareR2AccountId, normalizeCloudflareR2Jurisdiction } from "./storage-r2-endpoint.mjs";
+import { normalizeSupabaseS3Endpoint } from "./storage-restore-target-safety.mjs";
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const BLOB_REFRESH_SECONDS = 25 * 24 * 60 * 60;
@@ -25,12 +26,6 @@ function required(name) {
   const value = process.env[name];
   if (!value || !value.trim()) throw new Error("Missing required environment variable: " + name);
   return value.trim();
-}
-
-function safeEndpoint(value, label) {
-  const url = new URL(value);
-  if (url.protocol !== "https:") throw new Error(label + " must use HTTPS");
-  return url.toString().replace(/\/$/, "");
 }
 
 async function assertBucketLock(accountId, bucketName, token) {
@@ -90,10 +85,10 @@ async function getLifecycleRules(accountId, bucketName, token, jurisdiction) {
 }
 
 async function main() {
-  const sourceEndpoint = safeEndpoint(required("SUPABASE_S3_ENDPOINT"), "SUPABASE_S3_ENDPOINT");
-  if (!sourceEndpoint.endsWith("/storage/v1/s3")) {
-    throw new Error("SUPABASE_S3_ENDPOINT must end exactly with /storage/v1/s3");
-  }
+  const sourceEndpoint = normalizeSupabaseS3Endpoint(
+    required("SUPABASE_S3_ENDPOINT"),
+    "SUPABASE_S3_ENDPOINT",
+  );
   const sourceRegion = required("SUPABASE_S3_REGION");
   const sourceAccessKey = required("SUPABASE_S3_ACCESS_KEY_ID");
   const sourceSecret = required("SUPABASE_S3_SECRET_ACCESS_KEY");
