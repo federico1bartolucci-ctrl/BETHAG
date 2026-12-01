@@ -265,7 +265,7 @@ const signedDeadline = createAiProcessingDeadline(async (_input, init) => {
 signedDeadline.start();
 const storageSigningDisconnect = {
   async info() {
-    return { data: { size: 4, contentType: "application/pdf" }, error: null };
+    return { data: { size: 4, contentType: "application/pdf", etag: '"source-etag-v1"' }, error: null };
   },
   async createSignedUrl() {
     await signedDeadline.fetch("https://supabase.invalid/storage/object/sign/workspace-a/invoice.pdf", {
