@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isValidSupabaseStorageObjectKey } from "./storage-restore-manifest-store.mjs";
 
 const DEFAULT_MAX_KEYS = 1000;
 const MAX_LIST_PAGES = 10000;
@@ -57,8 +58,7 @@ function validateManifestObjects(manifestObjects) {
   }
   const expected = new Map();
   for (const item of manifestObjects) {
-    if (!item || typeof item.key !== "string" || item.key.length === 0 ||
-        item.key.startsWith("/") || item.key.endsWith("/") || item.key.includes("\\") ||
+    if (!item || !isValidSupabaseStorageObjectKey(item.key) ||
         !/^[a-f0-9]{64}$/.test(item.sha256) ||
         !Number.isSafeInteger(item.size) || item.size < 0) {
       throw new Error("Restore manifest contains an invalid object entry");
@@ -307,6 +307,13 @@ export async function restoreMissingObjects({
       (!(existingKeys instanceof Set) && !storeMode)) {
     throw new TypeError("Restore resume requires a client, commands, verified objects and existing-key index");
   }
+  if (Array.isArray(verifiedObjects)) {
+    for (const entry of verifiedObjects) {
+      if (!entry?.item || !isValidSupabaseStorageObjectKey(entry.item.key)) {
+        throw new Error("Restore source contains an invalid or unsafe object key");
+      }
+    }
+  }
   const hasExisting = (key) => storeMode ? existingKeys.hasExistingTargetKey(key) : existingKeys.has(key);
   const markExisting = (key) => storeMode ? existingKeys.markExistingTargetKey(key) : existingKeys.add(key);
   let written = 0;
@@ -317,6 +324,10 @@ export async function restoreMissingObjects({
     const body = entry?.body;
     if (!item || (bytes === undefined && (!body || (typeof body.pipe !== "function" && typeof body[Symbol.asyncIterator] !== "function")))) {
       throw new TypeError("Restore source iterator yielded an invalid verified object");
+    }
+    if (!isValidSupabaseStorageObjectKey(item.key)) {
+      body?.destroy?.();
+      throw new Error("Restore source contains an invalid or unsafe object key");
     }
     if (hasExisting(item.key)) {
       body?.destroy?.();
