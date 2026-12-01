@@ -175,3 +175,13 @@ The manifest delimiter-isolation pass now enforces the same 64-level nested-cont
 The restore staging pipeline now compares a source response's declared ContentLength with the manifest size before consuming its body when the header is present. It also enforces the manifest-declared size incrementally in the streaming meter, before forwarding an over-limit chunk to the private staging file. This prevents a corrupt or hostile R2 object from consuming disk far beyond the capacity preflight calculated from the manifest.
 
 Runtime coverage supplies an eight-byte manifest entry followed by an additional 1 MiB source chunk and verifies that no more than the expected eight bytes reach disk before rejection and cleanup. A second case verifies that a mismatched ContentLength is rejected before the response body is consumed. The existing staging test remains registered exactly once in npm test. No real R2, Supabase, QA or Production calls are made by these regressions.
+
+
+
+## R2 restore target verification byte ceiling — 1 December 2026
+
+Existing-target preflight, read-after-write verification and final target inventory verification now compare any available S3 ContentLength with the manifest entry before consuming the response body. Their streaming SHA-256 reader also enforces the manifest-declared byte ceiling incrementally, so a target object that is larger than the selected snapshot is rejected as soon as the next chunk would exceed the expected size. This applies even when the response omits ContentLength.
+
+The bound prevents an unexpectedly large or corrupted target object from being fully downloaded and hashed before the restore discovers that its size cannot match the selected manifest. The same reader remains streaming and does not buffer the complete object in memory.
+
+Runtime coverage checks early ContentLength rejection, early termination of oversized streams, read-after-write verification, final inventory verification and invalid byte limits. The test uses local fake S3 clients and streams only; it does not contact R2, Supabase, QA or Production. A real non-empty isolated R2-to-Supabase restore remains a separate pending gate.
