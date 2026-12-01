@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 const DEFAULT_MAX_KEYS = 1000;
 const MAX_LIST_PAGES = 10000;
 
-export async function readBodyDigest(body) {
+export async function readBodyDigest(body, { maxBytes = Number.MAX_SAFE_INTEGER } = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new TypeError("Storage object digest maxBytes must be a non-negative safe integer");
+  }
   let stream = body;
   if (typeof stream?.[Symbol.asyncIterator] !== "function" &&
       typeof stream?.transformToWebStream === "function") {
@@ -17,13 +20,22 @@ export async function readBodyDigest(body) {
   let size = 0;
   try {
     for await (const chunk of stream) {
+      let chunkLength;
+      if (Buffer.isBuffer(chunk)) chunkLength = chunk.length;
+      else if (typeof chunk === "string") chunkLength = Buffer.byteLength(chunk);
+      else if (ArrayBuffer.isView(chunk) || chunk instanceof ArrayBuffer) chunkLength = chunk.byteLength;
+      else throw new TypeError("Storage object stream emitted a non-byte chunk");
+
+      if (size > maxBytes - chunkLength) {
+        throw new Error("Storage object stream exceeds its manifest-declared byte limit");
+      }
+
       let bytes;
       if (Buffer.isBuffer(chunk)) bytes = chunk;
       else if (typeof chunk === "string") bytes = Buffer.from(chunk);
       else if (ArrayBuffer.isView(chunk)) {
         bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-      } else if (chunk instanceof ArrayBuffer) bytes = Buffer.from(chunk);
-      else throw new TypeError("Storage object stream emitted a non-byte chunk");
+      } else bytes = Buffer.from(chunk);
 
       size += bytes.length;
       if (!Number.isSafeInteger(size)) {
@@ -37,6 +49,20 @@ export async function readBodyDigest(body) {
   }
 
   return { size, sha256: hash.digest("hex") };
+}
+
+function readExpectedRestoreObjectDigest(response, item, key) {
+  if (!item || !Number.isSafeInteger(item.size) || item.size < 0) {
+    throw new TypeError("Restore manifest object has an invalid expected byte size");
+  }
+  const contentLength = response?.ContentLength;
+  if (contentLength !== undefined && contentLength !== null) {
+    const declared = Number(contentLength);
+    if (!Number.isSafeInteger(declared) || declared !== item.size) {
+      throw new Error("Restore target ContentLength does not match the manifest for " + JSON.stringify(key));
+    }
+  }
+  return readBodyDigest(response?.Body, { maxBytes: item.size });
 }
 
 function validateClient(client, bucket, ListObjectsV2Command) {
@@ -271,7 +297,7 @@ export async function inspectExistingRestoreTarget({
   async function verifyListedTarget(listed, item) {
     if (!item) throw new Error("Restore target contains an unexpected object; refusing to mix snapshots: " + JSON.stringify(listed.Key));
     const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
-    const actual = await readBodyDigest(response?.Body);
+    const actual = await readExpectedRestoreObjectDigest(response, item, listed.Key);
     if (actual.size !== item.size || actual.sha256 !== item.sha256) {
       throw new Error("Existing restore target object does not match the selected snapshot: " + JSON.stringify(listed.Key));
     }
@@ -335,7 +361,7 @@ export async function restoreMissingObjects({
         ...(item.metadata && Object.keys(item.metadata).length ? { Metadata: item.metadata } : {}),
       }));
       const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.key }));
-      const restored = await readBodyDigest(response?.Body);
+      const restored = await readExpectedRestoreObjectDigest(response, item, item.key);
       if (restored.size !== item.size || restored.sha256 !== item.sha256) {
         throw new Error("Restored target object failed read-after-write SHA-256/size verification: " + JSON.stringify(item.key));
       }
@@ -361,7 +387,7 @@ export async function assertRestoreTargetComplete({
       const item = manifestStore.getObjectByKey(listed.Key);
       if (!item) throw new Error("Restore target contains an unexpected object; refusing to mix snapshots: " + JSON.stringify(listed.Key));
       const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
-      const actual = await readBodyDigest(response?.Body);
+      const actual = await readExpectedRestoreObjectDigest(response, item, listed.Key);
       if (actual.size !== item.size || actual.sha256 !== item.sha256) {
         throw new Error("Restore target completion verification found a content mismatch for " + JSON.stringify(listed.Key));
       }
@@ -383,7 +409,7 @@ export async function assertRestoreTargetComplete({
   for (const listed of targetObjects) {
     const item = expected.get(listed.Key);
     const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: listed.Key }));
-    const actual = await readBodyDigest(response?.Body);
+    const actual = await readExpectedRestoreObjectDigest(response, item, listed.Key);
     if (actual.size !== item.size || actual.sha256 !== item.sha256) {
       throw new Error("Restore target completion verification found a content mismatch for " + JSON.stringify(listed.Key));
     }
