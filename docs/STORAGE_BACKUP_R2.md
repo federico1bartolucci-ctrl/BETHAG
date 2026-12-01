@@ -145,3 +145,5 @@ This prevents a malformed header in a later manifest entry from failing only whe
 ## Cloudflare R2 endpoint validation
 
 The backup and restore utilities accept only a 32-character hexadecimal Cloudflare account ID and the documented R2 jurisdiction values: `default`, `eu`, `us`, `fedramp`, or `fedramp-high`. The S3 endpoint is built by the shared `scripts/storage-r2-endpoint.mjs` helper; do not construct it by concatenating an API response into a hostname. Unknown jurisdiction values fail closed before an R2 S3 client is created.
+
+The Supabase source endpoint used by the backup is validated by the same canonical parser used by the restore-target guard. It must be an exact HTTPS `<project-ref>.supabase.co/storage/v1/s3` URL without user-info, a non-default port, query, fragment, or additional path. This validation runs before Cloudflare metadata lookup and before any S3 client is constructed; arbitrary HTTPS hosts are rejected.
