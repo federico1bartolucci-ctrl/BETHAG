@@ -132,6 +132,78 @@ try {
     { code: "ENOENT" },
   );
 
+  // A source blob that exceeds its manifest-declared size must be stopped
+  // before the oversized chunk is written to the private staging file.
+  const expectedTinyPayload = Buffer.from("12345678");
+  const expectedTinyDigest = createHash("sha256").update(expectedTinyPayload).digest("hex");
+  const oversizedManifestObjects = [{
+    key: "documents/oversized.bin",
+    blob_key: "backups/objects/" + expectedTinyDigest + "/oversized",
+    size: expectedTinyPayload.length,
+    sha256: expectedTinyDigest,
+  }];
+  let oversizedBytesObservedDuringCleanup = null;
+  let oversizedCleanupCalls = 0;
+  const oversizedSource = {
+    async send() {
+      return {
+        Body: Readable.from([
+          expectedTinyPayload,
+          Buffer.alloc(1024 * 1024, 0x58),
+        ]),
+      };
+    },
+  };
+  await assert.rejects(
+    () => stageVerifiedRestoreObjects({
+      client: oversizedSource,
+      bucket: "r2-backups",
+      GetObjectCommand: SourceGetObjectCommand,
+      manifestObjects: oversizedManifestObjects,
+      tempRoot,
+      removeDirectory: async (directory, options) => {
+        oversizedCleanupCalls += 1;
+        const files = await readdir(directory);
+        assert.equal(files.length, 1);
+        oversizedBytesObservedDuringCleanup = (await stat(join(directory, files[0]))).size;
+        await rm(directory, options);
+      },
+    }),
+    /exceeds its manifest-declared size/,
+  );
+  assert.ok(Number.isSafeInteger(oversizedBytesObservedDuringCleanup) &&
+    oversizedBytesObservedDuringCleanup <= expectedTinyPayload.length,
+    "the oversized source chunk must not make the staging file exceed its manifest-declared size");
+  assert.equal(oversizedCleanupCalls, 1);
+  assert.deepEqual(await readdir(tempRoot), [],
+    "oversized source rejection must remove the private staging directory");
+
+  let oversizedBodyConsumed = false;
+  const mismatchedContentLengthSource = {
+    async send() {
+      return {
+        ContentLength: expectedTinyPayload.length + 1,
+        Body: Readable.from((async function* () {
+          oversizedBodyConsumed = true;
+          yield expectedTinyPayload;
+        })()),
+      };
+    },
+  };
+  await assert.rejects(
+    () => stageVerifiedRestoreObjects({
+      client: mismatchedContentLengthSource,
+      bucket: "r2-backups",
+      GetObjectCommand: SourceGetObjectCommand,
+      manifestObjects: oversizedManifestObjects,
+      tempRoot,
+    }),
+    /ContentLength does not match the manifest/,
+  );
+  assert.equal(oversizedBodyConsumed, false,
+    "a mismatched source ContentLength must fail before consuming the response body");
+  assert.deepEqual(await readdir(tempRoot), []);
+
   // Transient filesystem cleanup failures are retried. The cleanup handle
   // remains idempotent after a successful removal.
   let transientAttempts = 0;
