@@ -8,13 +8,13 @@ const start = source.indexOf("const task = startPortalRegistrationRequestLoad({"
 const end = source.indexOf("return () => { task.cancel(); };", start);
 assert.ok(start >= 0 && end > start, "registration-request loading effect must use the workspace-scoped loader");
 const effect = source.slice(start, end);
-assert.match(effect, /load:\s*\(\)\s*=>\s*loadPortalRegistrationRequests\(supabase, profile\.workspaceId\)/, "admin registration request list must use the paginated loader");
+assert.match(effect, /load:\s*\(\)\s*=>\s*loadPortalRegistrationRequests\(supabase, workspaceId\)/, "admin registration request list must use the captured workspace ID");
 assert.match(effect, /onSnapshot:\s*setRegistrationRequestsSnapshot/, "loaded rows must be stored with their workspace context");
 assert.match(effect, /onError:/, "failed loads must be handled without retaining old workspace rows");
 assert.match(source, /const registrationRequests = getPortalRegistrationRequestsForWorkspace\(/, "visible rows must be gated by the current workspace during render");
 assert.match(source, /setRegistrationRequestsSnapshot\(null\)/, "non-admin or unconfigured contexts must clear the request snapshot");
 assert.doesNotMatch(effect, /supabase\s*\.from\("portal_registration_requests"\)/, "effect must not retain unpaginated direct list queries");
-assert.ok(packageJson.scripts.test.includes("test-portal-registration-request-pagination.mjs"), "regression test must run via npm test");
+assert.equal((packageJson.scripts.test.match(/test-portal-registration-request-pagination\.mjs/g) || []).length, 1, "regression test must be registered exactly once in npm test");
 
 function compareIds(left, right) {
   if (typeof left === "number" && typeof right === "number") return left - right;
