@@ -111,12 +111,18 @@ try {
   const deleteHolder=psqlAsync("BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); SET application_name='condo-delete-insert-holder'; SELECT public.delete_condominium_with_storage_paths('"+workspace+"',4,NULL); SELECT 'DELETE_HOLDER_READY'; SELECT pg_sleep(1.5); COMMIT;","DELETE_HOLDER_READY");
   await deleteHolder.ready;
   const insertWaiter=psqlAsync("BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); SET application_name='condo-delete-insert-waiter'; SELECT 'INSERT_ATTEMPT'; INSERT INTO public.documents(workspace_id,condominium_id,file_path) VALUES ('"+workspace+"','"+condo4+"','"+workspace+"/late.pdf'); COMMIT;","INSERT_ATTEMPT");
+  // Attach the rejection handler immediately: the expected FK failure can
+  // arrive while the test is still awaiting the deleting transaction.
+  const insertWaiterResult=insertWaiter.done.then(
+    value=>({value}),
+    error=>({error}),
+  );
   await insertWaiter.ready;
   await waitForLock("condo-delete-insert-waiter");
   await deleteHolder.done;
-  let insertError=null; try{await insertWaiter.done;}catch(e){insertError=e;}
-  assert.ok(insertError,"Insert after delete lock must fail");
-  assert.match(String(insertError),/foreign key constraint/i);
+  const insertOutcome=await insertWaiterResult;
+  assert.ok(insertOutcome.error,"Insert after delete lock must fail");
+  assert.match(String(insertOutcome.error),/foreign key constraint/i);
   assert.equal(psql(testDatabase,"SELECT count(*) FROM public.documents WHERE condominium_id='"+condo4+"';"),"0");
 
   const condoInsertFirst="30000000-0000-4000-8000-000000000006";
