@@ -17,7 +17,7 @@ A corrupt or compromised R2 object could therefore declare a small manifest size
 
 Extended scripts/test-storage-restore-staging.mjs, already registered exactly once in npm test.
 
-- An eight-byte manifest entry receives an eight-byte valid prefix followed by an additional one-MiB chunk. The test inspects the staging file during cleanup and asserts that only eight bytes were written.
+- An eight-byte manifest entry receives an eight-byte valid prefix followed by an additional one-MiB chunk. The test inspects the staging file during cleanup and asserts that no more than eight bytes were written.
 - A mismatched ContentLength is rejected before the response body iterator is consumed.
 - Both failure paths assert that the temporary staging directory is removed.
 
