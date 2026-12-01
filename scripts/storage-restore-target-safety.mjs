@@ -44,7 +44,7 @@ export function assertSafeRestoreTarget({
   }
 
   if (typeof targetBucket !== "string" || !targetBucket || targetBucket !== targetBucket.trim() ||
-      targetBucket.includes("/") || targetBucket.includes("\\\\") ||
+      targetBucket.includes("/") || targetBucket.includes("\\") ||
       typeof sourceBucket !== "string" || !sourceBucket.trim() ||
       typeof originalBucket !== "string" || !originalBucket.trim()) {
     throw new TypeError("Restore target and source bucket names must be non-empty valid names");
