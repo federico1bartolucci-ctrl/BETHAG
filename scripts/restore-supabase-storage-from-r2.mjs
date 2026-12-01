@@ -6,6 +6,7 @@ import {
   inspectExistingRestoreTarget,
   restoreMissingObjects,
   assertRestoreTargetComplete,
+  validateRestoreManifestObjects,
 } from "./storage-restore-target-inventory.mjs";
 import { readStagedRestoreObjects, stageVerifiedRestoreObjects } from "./storage-restore-staging.mjs";
 
@@ -128,19 +129,17 @@ async function main() {
 
   try {
     const manifest = await readManifest(r2, sourceBucket, manifestKey);
-    const seenKeys = new Set();
+    // Validate original Supabase object keys before either dry-run staging or target writes.
+    // S3 treats keys as opaque strings, but Storage paths must not contain traversal
+    // or ambiguous empty segments that downstream URL/path handling could normalize.
+    validateRestoreManifestObjects(manifest.objects);
     for (const item of manifest.objects) {
-      if (!item || typeof item.key !== "string" || !item.key || item.key.startsWith("/") ||
-          item.key.includes("\\") || typeof item.blob_key !== "string" ||
+      if (typeof item.blob_key !== "string" ||
           !item.blob_key.startsWith(OBJECT_PREFIX) ||
           !/^[a-f0-9]{64}\/[A-Za-z0-9T._-]+$/.test(item.blob_key.slice(OBJECT_PREFIX.length)) ||
-          !/^[a-f0-9]{64}$/.test(item.sha256) ||
-          !Number.isSafeInteger(item.size) || item.size < 0 ||
           item.blob_key.slice(OBJECT_PREFIX.length).split("/")[0] !== item.sha256) {
-        throw new Error("Manifest contains an invalid or unsafe object entry");
+        throw new Error("Manifest contains an invalid or unsafe source blob entry");
       }
-      if (seenKeys.has(item.key)) throw new Error("Manifest contains duplicate source object keys");
-      seenKeys.add(item.key);
     }
 
     stage = "R2 source blob integrity verification and private disk staging";
