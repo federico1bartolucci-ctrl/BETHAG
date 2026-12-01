@@ -3,7 +3,181 @@ import { readFile } from "node:fs/promises";
 import {
   collectCondominiumStoragePaths,
   deleteCondominiumWithStorageCleanup,
+  parseCondominiumStorageDeletionJob,
+  drainCondominiumStorageCleanupOutbox,
 } from "../src/lib/condominiumStorageDeletion.mjs";
+
+const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).padStart(12, "0");
+
+{
+  const cleanupId = uuid(8001);
+  assert.deepEqual(parseCondominiumStorageDeletionJob({
+    databaseDeleted: true,
+    cleanupId,
+    storagePathCount: 2,
+    cleanupStatus: "pending",
+  }), { cleanupId, storagePathCount: 2, cleanupStatus: "pending" });
+  assert.throws(
+    () => parseCondominiumStorageDeletionJob({
+      databaseDeleted: true, cleanupId, storagePathCount: 0, cleanupStatus: "pending",
+    }),
+    /malformed durable cleanup metadata/,
+  );
+  assert.throws(
+    () => parseCondominiumStorageDeletionJob({
+      databaseDeleted: false, cleanupId, storagePathCount: 2, cleanupStatus: "pending",
+    }),
+    /invalid committed cleanup job/,
+  );
+}
+
+{
+  const jobId = uuid(8101);
+  const leaseToken = uuid(8102);
+  const acknowledgements = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true, jobId, leaseToken,
+      paths: ["workspace/a.pdf", "workspace/b.pdf"], remainingCount: 2,
+    }),
+    removeBatch: async () => ({
+      data: [{ name: "workspace/a.pdf" }],
+      error: null,
+    }),
+    inspectPath: async () => ({ data: { name: "workspace/b.pdf" }, error: null }),
+    acknowledgeBatch: async (input) => {
+      acknowledgements.push(input);
+      return { completed: false, remainingCount: 1, workspacePending: true };
+    },
+  });
+  assert.equal(result.pending, true);
+  assert.deepEqual(result.failedPaths, ["workspace/b.pdf"]);
+  assert.deepEqual(acknowledgements, [{
+    jobId, leaseToken, removedPaths: ["workspace/a.pdf"], errorCode: "storage_remove_unconfirmed",
+  }]);
+}
+
+{
+  // The DELETE reached Storage, but its response was lost. A subsequent info()
+  // returning 404 proves the object is already absent and allows durable ack.
+  const jobId = uuid(8201);
+  const leaseToken = uuid(8202);
+  let objectExists = true;
+  const acknowledgements = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true, jobId, leaseToken,
+      paths: ["workspace/lost-response.pdf"], remainingCount: 1,
+    }),
+    removeBatch: async () => {
+      objectExists = false;
+      throw new Error("network response lost after Storage commit");
+    },
+    inspectPath: async () => objectExists
+      ? { data: { name: "workspace/lost-response.pdf" }, error: null }
+      : { data: null, error: { statusCode: 404 } },
+    acknowledgeBatch: async (input) => {
+      acknowledgements.push(input);
+      return { completed: true, remainingCount: 0, workspacePending: false };
+    },
+  });
+  assert.equal(result.pending, false);
+  assert.deepEqual(result.failedPaths, []);
+  assert.deepEqual(acknowledgements[0].removedPaths, ["workspace/lost-response.pdf"]);
+  assert.equal(acknowledgements[0].errorCode, null);
+}
+
+{
+  // The database acknowledgement commits but its HTTP response is lost.
+  // The next hydration sees no pending job and does not delete the path twice.
+  const jobId = uuid(8301);
+  const leaseToken = uuid(8302);
+  let acknowledgementCommitted = false;
+  let removeCalls = 0;
+  const first = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true, jobId, leaseToken,
+      paths: ["workspace/ack-response-lost.pdf"], remainingCount: 1,
+    }),
+    removeBatch: async (paths) => {
+      removeCalls += 1;
+      return { data: paths.map((name) => ({ name })), error: null };
+    },
+    acknowledgeBatch: async () => {
+      acknowledgementCommitted = true;
+      throw new Error("ack response lost after commit");
+    },
+  });
+  assert.equal(first.pending, true);
+  assert.ok(first.errorCodes.includes("outbox_ack_failed"));
+  const second = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    maxBatches: 1,
+    claimNext: async () => ({ claimed: false, pending: !acknowledgementCommitted }),
+    removeBatch: async () => { removeCalls += 1; return { data: [], error: null }; },
+    acknowledgeBatch: async () => ({ completed: true, remainingCount: 0, workspacePending: false }),
+  });
+  assert.equal(second.pending, false);
+  assert.equal(removeCalls, 1);
+}
+
+{
+  const jobId = uuid(8401);
+  const leaseTokens = [uuid(8402), uuid(8403)];
+  let claimIndex = 0;
+  const removed = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 2,
+    batchSize: 1,
+    claimNext: async () => {
+      if (claimIndex === 0) {
+        claimIndex += 1;
+        return { claimed: true, jobId, leaseToken: leaseTokens[0], paths: ["workspace/batch-a.pdf"], remainingCount: 2 };
+      }
+      if (claimIndex === 1) {
+        claimIndex += 1;
+        return { claimed: true, jobId, leaseToken: leaseTokens[1], paths: ["workspace/batch-b.pdf"], remainingCount: 1 };
+      }
+      return { claimed: false, pending: false };
+    },
+    removeBatch: async (paths) => {
+      removed.push(...paths);
+      return { data: paths.map((name) => ({ name })), error: null };
+    },
+    acknowledgeBatch: async ({ removedPaths }) => ({
+      completed: removedPaths[0] === "workspace/batch-b.pdf",
+      remainingCount: removedPaths[0] === "workspace/batch-b.pdf" ? 0 : 1,
+      workspacePending: removedPaths[0] !== "workspace/batch-b.pdf",
+    }),
+  });
+  assert.equal(result.pending, false);
+  assert.equal(result.processedBatches, 2);
+  assert.equal(result.completedJobs, 1);
+  assert.deepEqual(removed, ["workspace/batch-a.pdf", "workspace/batch-b.pdf"]);
+}
+
+{
+  const pendingLease = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    maxBatches: 1,
+    claimNext: async () => ({ claimed: false, pending: true }),
+    removeBatch: async () => ({ data: [], error: null }),
+    acknowledgeBatch: async () => ({ completed: true, remainingCount: 0, workspacePending: false }),
+  });
+  assert.equal(pendingLease.pending, true);
+}
+
 
 // Reproduce the previous false-failure path: the DB RPC commits, Storage fails,
 // and the caller's catch incorrectly leaves the deleted condominium visible.
@@ -28,29 +202,103 @@ import {
   assert.match(alerts[0], /non è stato cancellato/);
 }
  
-// Collect every document path over stable 1,000-row pages and deduplicate paths.
+// Collect every document path over stable UUID-keyset pages and deduplicate paths.
 {
-  const rows = Array.from({ length: 1001 }, (_, index) => ({ file_path: "workspace/condo/file-" + index + ".pdf" }));
-  rows.push({ file_path: " workspace/condo/file-0.pdf " }, { file_path: null }, { file_path: "" });
+  const id = (value) => uuid(value);
+  const rows = Array.from({ length: 1001 }, (_, index) => ({
+    id: id(index + 1),
+    file_path: "workspace/condo/file-" + index + ".pdf",
+  }));
+  rows.push(
+    { id: id(1002), file_path: " workspace/condo/file-0.pdf " },
+    { id: id(1003), file_path: null },
+    { id: id(1004), file_path: "" },
+  );
   const requests = [];
-  const paths = await collectCondominiumStoragePaths(async (offset, limit) => {
-    requests.push({ offset, limit });
-    return rows.slice(offset, offset + limit);
+  const paths = await collectCondominiumStoragePaths(async (cursor, limit) => {
+    requests.push({ cursor, limit });
+    return rows.filter((row) => cursor === null || row.id > cursor).slice(0, limit);
   });
-  assert.deepEqual(requests, [{ offset: 0, limit: 1000 }, { offset: 1000, limit: 1000 }]);
+  assert.deepEqual(requests, [{ cursor: null, limit: 1000 }, { cursor: uuid(1000), limit: 1000 }]);
   assert.equal(paths.length, 1001);
   assert.equal(paths[0], "workspace/condo/file-0.pdf");
   assert.equal(paths.at(-1), "workspace/condo/file-1000.pdf");
 }
 
+// Reproduce the offset-pagination race: deleting an earlier row shifts the next
+// offset and silently skips a later document before condominium deletion.
+{
+  const offsetRows = Array.from({ length: 5 }, (_, index) => ({
+    id: uuid(index + 1),
+    file_path: "workspace/condo/file-" + (index + 1) + ".pdf",
+  }));
+  const firstOffsetPage = offsetRows.slice(0, 2);
+  offsetRows.splice(0, 1);
+  const secondOffsetPage = offsetRows.slice(2, 4);
+  const oldOffsetPaths = [...firstOffsetPage, ...secondOffsetPage].map((row) => row.file_path);
+  assert.deepEqual(oldOffsetPaths, [
+    "workspace/condo/file-1.pdf",
+    "workspace/condo/file-2.pdf",
+    "workspace/condo/file-4.pdf",
+    "workspace/condo/file-5.pdf",
+  ]);
+  assert.equal(oldOffsetPaths.includes("workspace/condo/file-3.pdf"), false,
+    "the old offset scan must reproduce the skipped document");
+
+  const keysetRows = Array.from({ length: 5 }, (_, index) => ({
+    id: uuid(index + 1),
+    file_path: "workspace/condo/file-" + (index + 1) + ".pdf",
+  }));
+  const keysetPaths = await collectCondominiumStoragePaths(async (cursor, limit) => {
+    const page = keysetRows
+      .filter((row) => cursor === null || row.id > cursor)
+      .slice(0, limit);
+    if (cursor === null) keysetRows.splice(0, 1);
+    return page;
+  }, 2);
+  assert.deepEqual(keysetPaths, [
+    "workspace/condo/file-1.pdf",
+    "workspace/condo/file-2.pdf",
+    "workspace/condo/file-3.pdf",
+    "workspace/condo/file-4.pdf",
+    "workspace/condo/file-5.pdf",
+  ], "keyset pagination must not skip later rows when an earlier row is deleted");
+}
+
+// Null/malformed successful-looking pages and non-UUID IDs fail closed.
+{
+  await assert.rejects(
+    () => collectCondominiumStoragePaths(async () => null),
+    /malformed page/,
+  );
+  await assert.rejects(
+    () => collectCondominiumStoragePaths(async () => [
+      { id: "not-a-uuid", file_path: "workspace/condo/a.pdf" },
+    ]),
+    /valid UUID cursor/,
+  );
+  assert.deepEqual(await collectCondominiumStoragePaths(async () => []), []);
+}
+
+// Duplicate or non-advancing cursors must abort before deletion.
+{
+  await assert.rejects(
+    () => collectCondominiumStoragePaths(async () => [
+      { id: uuid(1), file_path: "workspace/condo/a.pdf" },
+      { id: uuid(1), file_path: "workspace/condo/b.pdf" },
+    ], 2),
+    /strict UUID order/,
+  );
+}
+
 // Legacy document rows can keep the Storage object path only in data.storagePath.
 {
   const paths = await collectCondominiumStoragePaths(async () => [
-    { file_path: null, data: { storagePath: "workspace/condo/legacy.pdf" } },
-    { file_path: "", data: { storagePath: " workspace/condo/legacy-empty-column.pdf " } },
-    { file_path: "workspace/condo/current.pdf", data: { storagePath: "workspace/condo/current.pdf" } },
-    { file_path: null, data: { storagePath: "workspace/condo/current.pdf" } },
-    { file_path: null, data: {} },
+    { id: uuid(1), file_path: null, data: { storagePath: "workspace/condo/legacy.pdf" } },
+    { id: uuid(2), file_path: "", data: { storagePath: " workspace/condo/legacy-empty-column.pdf " } },
+    { id: uuid(3), file_path: "workspace/condo/current.pdf", data: { storagePath: "workspace/condo/current.pdf" } },
+    { id: uuid(4), file_path: null, data: { storagePath: "workspace/condo/current.pdf" } },
+    { id: uuid(5), file_path: null, data: {} },
   ]);
   assert.deepEqual(paths, [
     "workspace/condo/legacy.pdf",
@@ -77,6 +325,7 @@ import {
   const events = [];
   await assert.rejects(async () => {
     const paths = await collectCondominiumStoragePaths(async () => [{
+      id: uuid(1),
       file_path: "workspace/condo/current.pdf",
       data: { storagePath: "workspace/condo/older.pdf" },
     }]);
@@ -94,6 +343,7 @@ import {
 {
   await assert.rejects(
     () => collectCondominiumStoragePaths(async () => [{
+      id: uuid(1),
       file_path: null,
       data: { storagePath: { path: "workspace/condo/file.pdf" } },
     }]),
@@ -105,14 +355,17 @@ import {
 {
   const events = [];
   await assert.rejects(
-    () => collectCondominiumStoragePaths(async (offset) => {
-      events.push("page:" + offset);
-      if (offset === 1000) throw new Error("second page unavailable");
-      return Array.from({ length: 1000 }, (_, index) => ({ file_path: "file-" + (offset + index) }));
+    () => collectCondominiumStoragePaths(async (cursor) => {
+      events.push("page:" + (cursor ?? "start"));
+      if (cursor === uuid(1000)) throw new Error("second page unavailable");
+      return Array.from({ length: 1000 }, (_, index) => ({
+        id: uuid(index + 1),
+        file_path: "file-" + (index + 1),
+      }));
     }),
     /second page unavailable/,
   );
-  assert.deepEqual(events, ["page:0", "page:1000"]);
+  assert.deepEqual(events, ["page:start", "page:" + uuid(1000)]);
 }
 
 // Database failure must leave Storage untouched.
@@ -260,32 +513,45 @@ import {
   const upload = await readFile(new URL("../src/lib/documentStorageUpload.js", import.meta.url), "utf8");
   const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const deletionMigration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261201190000_atomic_condominium_delete_storage_snapshot.sql", import.meta.url), "utf8");
+  const outboxMigration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261201200000_durable_condominium_storage_cleanup_outbox.sql", import.meta.url), "utf8");
+
   const start = backend.indexOf("export async function deleteCondominium(");
   const end = backend.indexOf("export async function deleteCondominiumUnit(", start);
   assert.ok(start >= 0 && end > start, "Backend condominium delete function must exist.");
   const backendBody = backend.slice(start, end);
-  assert.match(backend, /import\s*\{\s*collectCondominiumStoragePaths,\s*deleteCondominiumWithStorageCleanup\s*\}\s*from\s*["']\.\/condominiumStorageDeletion\.mjs["']/);
-  assert.match(backendBody, /collectCondominiumStoragePaths/);
-  assert.match(backendBody, /\.select\("file_path,data"\)/);
-  assert.doesNotMatch(backendBody, /\.not\("file_path",\s*"is",\s*null\)/,
-    "legacy documents with null file_path must remain in the cleanup scan");
-  assert.match(backendBody, /\.order\("id",\s*\{\s*ascending:\s*true\s*\}\)/);
-  assert.match(backendBody, /\.range\(offset,\s*offset\s*\+\s*pageSize\s*-\s*1\)/);
-  assert.match(deletion, /row\?\.data\?\.storagePath/);
-  assert.match(deletion, /conflicting file_path and data\.storagePath/);
-  assert.match(backendBody, /deleteCondominiumWithStorageCleanup/);
-  assert.match(backendBody, /deleteCondominiumWithStorageCleanup\(\{\s*workspaceId,/);
-  const workspacePathGuard = deletion.indexOf("const unscopedPaths = paths.filter");
-  const databaseDelete = deletion.indexOf("await deleteDatabase()");
-  assert.ok(workspacePathGuard >= 0 && databaseDelete > workspacePathGuard,
-    "workspace path ownership must be validated before database deletion");
-  assert.match(backendBody, /delete_condominium/);
+  assert.ok(backend.includes('import { parseCondominiumStorageDeletionJob, drainCondominiumStorageCleanupOutbox } from "./condominiumStorageDeletion.mjs";'));
+  assert.ok(backendBody.includes('rpc("delete_condominium_with_storage_paths"'));
+  assert.ok(backendBody.includes("parseCondominiumStorageDeletionJob(data)"));
+  assert.ok(backendBody.includes("runCondominiumStorageCleanupRecovery(workspaceId, deletionJob.cleanupId, 5)"));
+  assert.ok(backend.includes("runCondominiumStorageCleanupRecovery(workspaceId, null, 1)"),
+    "workspace hydration must retry durable cleanup after a lost delete-RPC response");
+  assert.equal(backendBody.includes("collectCondominiumStoragePaths"), false,
+    "the client must not scan document pages outside the atomic deletion RPC");
+  assert.equal(backendBody.includes('.from("documents")'), false,
+    "the client must not read document pages outside the atomic deletion RPC");
+  assert.equal(backendBody.includes('rpc("delete_condominium"'), false,
+    "the Storage-aware path must not use the legacy void deletion RPC");
+
   assert.match(upload, /export function getUnconfirmedStorageRemovalPaths/);
   assert.match(deletion, /import\s*\{\s*getUnconfirmedStorageRemovalPaths\s*\}\s*from\s*["']\.\/documentStorageUpload\.js["']/);
   assert.match(deletion, /getUnconfirmedStorageRemovalPaths\(result\?\.data,\s*batch\)/);
   assert.match(main, /deletionOutcome\s*=\s*await deleteCondominiumBackend/);
   assert.match(main, /if\s*\(deletionOutcome\s*&&\s*!deletionOutcome\.storageDeleted\)/);
   assert.match(main, /setCondominiums\(\(current\)\s*=>\s*current\.filter/);
+  assert.ok(deletionMigration.includes("CREATE OR REPLACE FUNCTION public.delete_condominium_with_storage_paths"));
+  assert.ok(deletionMigration.includes("SECURITY DEFINER\nSET search_path TO ''"));
+  assert.ok(deletionMigration.includes("FOR UPDATE"));
+  assert.ok(deletionMigration.includes("PERFORM private.delete_condominium"));
+  assert.ok(deletionMigration.includes("GRANT EXECUTE ON FUNCTION public.delete_condominium_with_storage_paths(uuid, bigint, text)"));
+  assert.ok(deletionMigration.includes("TO authenticated"));
+  assert.ok(outboxMigration.includes("CREATE TABLE private.condominium_storage_cleanup_jobs"));
+  assert.ok(outboxMigration.includes("CREATE TABLE private.condominium_storage_cleanup_items"));
+  assert.ok(outboxMigration.includes("CREATE OR REPLACE FUNCTION public.claim_condominium_storage_cleanup"));
+  assert.ok(outboxMigration.includes("CREATE OR REPLACE FUNCTION public.acknowledge_condominium_storage_cleanup"));
+  assert.ok(outboxMigration.includes("lease_expires_at"));
+  assert.ok(outboxMigration.includes("REVOKE ALL ON TABLE"));
+  assert.ok(outboxMigration.includes("GRANT EXECUTE ON FUNCTION public.claim_condominium_storage_cleanup(uuid, uuid, integer)\n  TO authenticated"));
   assert.ok(packageJson.scripts.test.includes("test-condominium-storage-delete-outcome.mjs"));
 }
 
