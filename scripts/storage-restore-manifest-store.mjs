@@ -60,6 +60,113 @@ function scanValueEnd(buffer, start, final) {
   return final ? buffer.length : null;
 }
 
+
+function assertNoDuplicateJsonObjectKeys(jsonText) {
+  let position = 0;
+  const maxDepth = 64;
+
+  function skipWhitespace() {
+    while (position < jsonText.length && isJsonWhitespace(jsonText[position])) position += 1;
+  }
+
+  function parseString() {
+    const end = scanStringEnd(jsonText, position, true);
+    const value = JSON.parse(jsonText.slice(position, end));
+    position = end;
+    return value;
+  }
+
+  function parseValue(depth) {
+    if (depth > maxDepth) {
+      throw new Error("Manifest object entry exceeds the maximum JSON nesting depth");
+    }
+    skipWhitespace();
+    const char = jsonText[position];
+    if (char === "{") return parseObject(depth);
+    if (char === "[") return parseArray(depth);
+    if (char === '"') {
+      parseString();
+      return;
+    }
+
+    const start = position;
+    while (position < jsonText.length) {
+      const current = jsonText[position];
+      if (current === "," || current === "]" || current === "}" || isJsonWhitespace(current)) break;
+      position += 1;
+    }
+    if (position === start) {
+      throw new Error("Manifest object entry contains an invalid JSON value");
+    }
+  }
+
+  function parseObject(depth) {
+    position += 1;
+    skipWhitespace();
+    if (jsonText[position] === "}") {
+      position += 1;
+      return;
+    }
+
+    const keys = new Set();
+    while (true) {
+      skipWhitespace();
+      if (jsonText[position] !== '"') {
+        throw new Error("Manifest object entry contains an invalid JSON object key");
+      }
+      const key = parseString();
+      if (keys.has(key)) {
+        throw new Error("Manifest object entry contains a duplicate JSON object property");
+      }
+      keys.add(key);
+      skipWhitespace();
+      if (jsonText[position] !== ":") {
+        throw new Error("Manifest object entry contains an invalid JSON object separator");
+      }
+      position += 1;
+      parseValue(depth + 1);
+      skipWhitespace();
+      if (jsonText[position] === ",") {
+        position += 1;
+        continue;
+      }
+      if (jsonText[position] === "}") {
+        position += 1;
+        return;
+      }
+      throw new Error("Manifest object entry contains an invalid JSON object terminator");
+    }
+  }
+
+  function parseArray(depth) {
+    position += 1;
+    skipWhitespace();
+    if (jsonText[position] === "]") {
+      position += 1;
+      return;
+    }
+    while (true) {
+      parseValue(depth + 1);
+      skipWhitespace();
+      if (jsonText[position] === ",") {
+        position += 1;
+        continue;
+      }
+      if (jsonText[position] === "]") {
+        position += 1;
+        return;
+      }
+      throw new Error("Manifest object entry contains an invalid JSON array terminator");
+    }
+  }
+
+  parseValue(0);
+  skipWhitespace();
+  if (position !== jsonText.length) {
+    throw new Error("Manifest object entry contains trailing JSON data");
+  }
+}
+
 class ManifestStreamParser {
   constructor({ addObject, maxEntryBytes }) {
     this.addObject = addObject;
@@ -176,6 +283,7 @@ class ManifestStreamParser {
         if (Buffer.byteLength(entryText, "utf8") > this.maxEntryBytes) {
           throw new Error("Manifest object entry exceeds the configured streaming limit");
         }
+        assertNoDuplicateJsonObjectKeys(entryText);
         this.addObject(JSON.parse(entryText), this.objectCount);
         this.objectCount += 1;
         this.position = end;
