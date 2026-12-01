@@ -10,7 +10,7 @@ assert.ok(start >= 0 && end > start, "registration-request loading effect must e
 const effect = source.slice(start, end);
 assert.match(effect, /loadPortalRegistrationRequests\(supabase, profile\.workspaceId\)/, "admin registration request list must use the paginated loader");
 assert.doesNotMatch(effect, /supabase\s*\.from\("portal_registration_requests"\)/, "effect must not retain unpaginated direct list queries");
-assert.ok(packageJson.scripts.test.includes("test-portal-registration-request-pagination.mjs"), "regression test must run via npm test");
+assert.equal((packageJson.scripts.test.match(/test-portal-registration-request-pagination\.mjs/g) || []).length, 1, "regression test must be registered exactly once in npm test");
 
 function compareIds(left, right) {
   if (typeof left === "number" && typeof right === "number") return left - right;
