@@ -6,6 +6,7 @@ import {
   inspectExistingRestoreTarget,
   restoreMissingObjects,
   assertRestoreTargetComplete,
+  validateRestoreManifestObjects,
 } from "./storage-restore-target-inventory.mjs";
 
 class ListObjectsV2Command {
@@ -120,6 +121,49 @@ const verifiedObjects = payloads.map(([key, bytes], index) => ({
   item: manifestObjects[index],
   bytes,
 }));
+
+// The previous validator rejected leading/trailing slash and backslash but accepted
+// dot-segment and empty-segment keys. Reproduce that exact gap, then require the
+// shared runtime validator to reject every unsafe segment before dry-run or apply.
+{
+  const validEntry = (key) => ({
+    key,
+    size: 0,
+    sha256: "a".repeat(64),
+  });
+  const legacyGuardAccepted = (key) =>
+    typeof key === "string" && key.length > 0 &&
+    !key.startsWith("/") && !key.endsWith("/") && !key.includes("\\\\");
+  const reproduced = "workspace-a/../workspace-b/private.pdf";
+  assert.equal(legacyGuardAccepted(reproduced), true,
+    "the previous manifest key guard accepted a dot-dot segment");
+  for (const unsafeKey of [
+    reproduced,
+    "workspace-a/./private.pdf",
+    "workspace-a//private.pdf",
+    "workspace-a/private.pdf/",
+    "/workspace-a/private.pdf",
+    "workspace-a\\\\private.pdf",
+    "workspace-a/" + String.fromCharCode(0) + "private.pdf",
+  ]) {
+    assert.throws(
+      () => validateRestoreManifestObjects([validEntry(unsafeKey)]),
+      /invalid object entry/,
+      "unsafe restore object key must fail closed: " + JSON.stringify(unsafeKey),
+    );
+  }
+  const validKeys = validateRestoreManifestObjects([
+    validEntry("workspace-a/folder/file name.pdf"),
+  ]);
+  assert.equal(validKeys.size, 1);
+  assert.ok(validKeys.has("workspace-a/folder/file name.pdf"));
+}
+const restoreScript = await (await import("node:fs/promises")).readFile(
+  new URL("./restore-supabase-storage-from-r2.mjs", import.meta.url),
+  "utf8",
+);
+assert.match(restoreScript, /validateRestoreManifestObjects\(manifest\.objects\)/,
+  "the shared path validator must run before staging in both dry-run and apply modes");
 
 const matchingTargetMetadata = {
   ContentType: "text/plain",
