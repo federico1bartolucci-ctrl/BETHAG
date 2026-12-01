@@ -127,7 +127,7 @@ function normalizeStorageObjectEtag(value) {
   if (hasOpeningQuote !== hasClosingQuote) return null;
 
   const normalized = hasOpeningQuote ? trimmed.slice(1, -1) : trimmed;
-  if (!normalized || /[\\r\\n]/.test(normalized)) return null;
+  if (!normalized || normalized.includes(String.fromCharCode(13)) || normalized.includes(String.fromCharCode(10))) return null;
   return normalized;
 }
 
