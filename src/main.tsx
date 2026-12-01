@@ -3017,13 +3017,14 @@ function App() {
   );
 
   useEffect(() => {
-    if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !profile.workspaceId) {
+    const workspaceId = profile.workspaceId;
+    if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !workspaceId) {
       setRegistrationRequestsSnapshot(null);
       return;
     }
     const task = startPortalRegistrationRequestLoad({
-      workspaceId: profile.workspaceId,
-      load: () => loadPortalRegistrationRequests(supabase, profile.workspaceId),
+      workspaceId,
+      load: () => loadPortalRegistrationRequests(supabase, workspaceId),
       onSnapshot: setRegistrationRequestsSnapshot,
       onError: (error) => {
         console.error("BETHAG portal registration requests load error", error);
