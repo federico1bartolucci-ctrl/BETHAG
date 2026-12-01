@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.117.1";
 import { canSendCommunication, isCommunicationPublished } from "../_shared/communication-send-guards.js";
 
 const corsHeaders = {
