@@ -3,9 +3,33 @@ import { readFile } from "node:fs/promises";
 import {
   collectCondominiumStoragePaths,
   deleteCondominiumWithStorageCleanup,
+  parseCondominiumStorageDeletionSnapshot,
 } from "../src/lib/condominiumStorageDeletion.mjs";
 
 const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).padStart(12, "0");
+
+{
+  assert.deepEqual(parseCondominiumStorageDeletionSnapshot({
+    databaseDeleted: true,
+    storagePaths: ["workspace/condo/a.pdf", " workspace/condo/b.pdf "],
+  }), ["workspace/condo/a.pdf", "workspace/condo/b.pdf"]);
+  assert.deepEqual(parseCondominiumStorageDeletionSnapshot({
+    databaseDeleted: true, storagePaths: [],
+  }), []);
+  assert.throws(
+    () => parseCondominiumStorageDeletionSnapshot({databaseDeleted:false,storagePaths:[]}),
+    /invalid committed Storage snapshot/,
+  );
+  assert.throws(
+    () => parseCondominiumStorageDeletionSnapshot({databaseDeleted:true,storagePaths:[""]}),
+    /malformed Storage path/,
+  );
+  assert.throws(
+    () => parseCondominiumStorageDeletionSnapshot({databaseDeleted:true,storagePaths:[null]}),
+    /malformed Storage path/,
+  );
+}
+
 
 // Reproduce the previous false-failure path: the DB RPC commits, Storage fails,
 // and the caller's catch incorrectly leaves the deleted condominium visible.
@@ -341,39 +365,33 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   const upload = await readFile(new URL("../src/lib/documentStorageUpload.js", import.meta.url), "utf8");
   const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const deletionMigration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261201190000_atomic_condominium_delete_storage_snapshot.sql", import.meta.url), "utf8");
+
   const start = backend.indexOf("export async function deleteCondominium(");
   const end = backend.indexOf("export async function deleteCondominiumUnit(", start);
   assert.ok(start >= 0 && end > start, "Backend condominium delete function must exist.");
   const backendBody = backend.slice(start, end);
-  assert.match(backend, /import\s*\{\s*collectCondominiumStoragePaths,\s*deleteCondominiumWithStorageCleanup\s*\}\s*from\s*["']\.\/condominiumStorageDeletion\.mjs["']/);
-  assert.match(backendBody, /collectCondominiumStoragePaths/);
-  assert.match(backendBody, /\.select\("id,file_path,data"\)/);
-  assert.doesNotMatch(backendBody, /\.not\("file_path",\s*"is",\s*null\)/,
-    "legacy documents with null file_path must remain in the cleanup scan");
-  assert.match(backendBody, /\.gt\("id",\s*cursor\)/);
-  assert.match(backendBody, /\.order\("id",\s*\{\s*ascending:\s*true\s*\}\)/);
-  assert.match(backendBody, /\.limit\(pageSize\)/);
-  assert.match(backendBody, /if\s*\(!Array\.isArray\(data\)\)/,
-    "a null or malformed successful-looking page must not be coerced to an empty result");
-  assert.doesNotMatch(backendBody, /return data\s*\?\?\s*\[\]/,
-    "the production page loader must fail closed on null data");
-  assert.doesNotMatch(backendBody, /\.range\(offset,/,
-    "condominium Storage cleanup must not use offset pagination");
-  assert.match(deletion, /row\?\.data\?\.storagePath/);
-  assert.match(deletion, /conflicting file_path and data\.storagePath/);
-  assert.match(backendBody, /deleteCondominiumWithStorageCleanup/);
-  assert.match(backendBody, /deleteCondominiumWithStorageCleanup\(\{\s*workspaceId,/);
-  const workspacePathGuard = deletion.indexOf("const unscopedPaths = paths.filter");
-  const databaseDelete = deletion.indexOf("await deleteDatabase()");
-  assert.ok(workspacePathGuard >= 0 && databaseDelete > workspacePathGuard,
-    "workspace path ownership must be validated before database deletion");
-  assert.match(backendBody, /delete_condominium/);
+  assert.match(backend, /import\\s*\\{\\s*parseCondominiumStorageDeletionSnapshot,\\s*deleteCondominiumWithStorageCleanup\\s*\\}\\s*from\\s*["']\\.\\/condominiumStorageDeletion\\.mjs["']/);
+  assert.match(backendBody, /rpc\\("delete_condominium_with_storage_paths"/);
+  assert.match(backendBody, /parseCondominiumStorageDeletionSnapshot\\(data\\)/);
+  assert.doesNotMatch(backendBody, /collectCondominiumStoragePaths|from\\(["']documents["']\\)/,
+    "the client must not scan document pages outside the atomic deletion RPC");
+  assert.doesNotMatch(backendBody, /rpc\\("delete_condominium"/,
+    "the Storage-aware path must not use the legacy void deletion RPC");
+
   assert.match(upload, /export function getUnconfirmedStorageRemovalPaths/);
   assert.match(deletion, /import\s*\{\s*getUnconfirmedStorageRemovalPaths\s*\}\s*from\s*["']\.\/documentStorageUpload\.js["']/);
   assert.match(deletion, /getUnconfirmedStorageRemovalPaths\(result\?\.data,\s*batch\)/);
   assert.match(main, /deletionOutcome\s*=\s*await deleteCondominiumBackend/);
   assert.match(main, /if\s*\(deletionOutcome\s*&&\s*!deletionOutcome\.storageDeleted\)/);
   assert.match(main, /setCondominiums\(\(current\)\s*=>\s*current\.filter/);
+  assert.match(deletionMigration, /CREATE OR REPLACE FUNCTION public\\.delete_condominium_with_storage_paths/);
+  assert.match(deletionMigration, /SECURITY DEFINER[\\s\\S]*SET search_path TO ''/);
+  assert.match(deletionMigration, /FROM public\\.condominiums c[\\s\\S]*FOR UPDATE/);
+  assert.match(deletionMigration, /PERFORM d\\.id FROM public\\.documents d[\\s\\S]*FOR UPDATE/);
+  assert.match(deletionMigration, /jsonb_agg\\(DISTINCT collected\\.path ORDER BY collected\\.path\\)/);
+  assert.match(deletionMigration, /PERFORM private\\.delete_condominium/);
+  assert.match(deletionMigration, /GRANT EXECUTE ON FUNCTION public\\.delete_condominium_with_storage_paths[\\s\\S]*TO authenticated/);
   assert.ok(packageJson.scripts.test.includes("test-condominium-storage-delete-outcome.mjs"));
 }
 

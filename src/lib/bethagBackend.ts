@@ -8,7 +8,7 @@ import { parseInvoiceAmount } from "./invoiceAmount.mjs";
 import { loadCondominiumWorkDeletionRows } from "./workDeletionGuardPagination.mjs";
 import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
-import { collectCondominiumStoragePaths, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
+import { parseCondominiumStorageDeletionSnapshot, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
 
 export type BackendState = Record<string, any[]>;
 
@@ -1986,48 +1986,48 @@ export async function deleteCondominium(workspaceId: string, legacyId: number, s
   if (!supabase) throw new Error("Supabase non configurato.");
 
   return enqueueBackendSync(async () => {
-    // Capture every Storage path before the atomic database deletion.
-    const { data: condominium, error: condominiumError } = await supabase
-      .from("condominiums")
-      .select("id")
-      .eq("workspace_id", workspaceId)
-      .eq("legacy_id", legacyId)
-      .maybeSingle();
-
-    if (condominiumError) throw condominiumError;
-    if (!condominium?.id) throw new Error("Condominio non trovato sul server.");
-
-    const storagePaths = await collectCondominiumStoragePaths(async (cursor, pageSize) => {
-      let query = supabase
-        .from("documents")
-        .select("id,file_path,data")
-        .eq("workspace_id", workspaceId)
-        .eq("condominium_id", condominium.id);
-      if (cursor !== null) query = query.gt("id", cursor);
-      const { data, error } = await query
-        .order("id", { ascending: true })
-        .limit(pageSize);
-
-      if (error) throw error;
-      if (!Array.isArray(data)) {
-        throw new Error("Condominium document lookup returned a malformed page.");
-      }
-      return data;
+    // The RPC locks the condominium and document rows, captures all Storage
+    // pointers, and deletes the database records in one transaction. FK
+    // key-share locks fence concurrent document inserts; row locks fence
+    // concurrent path updates.
+    const { data, error } = await supabase.rpc("delete_condominium_with_storage_paths", {
+      p_workspace_id: workspaceId,
+      p_legacy_id: legacyId,
+      p_security_code: securityCode ?? null,
     });
+    if (error) throw error;
 
-    return deleteCondominiumWithStorageCleanup({
-      workspaceId,
-      deleteDatabase: async () => {
-        const { error } = await supabase.rpc("delete_condominium", {
-          p_workspace_id: workspaceId,
-          p_legacy_id: legacyId,
-          p_security_code: securityCode ?? null,
-        });
-        if (error) throw error;
-      },
-      storagePaths,
-      removeBatch: (paths) => supabase.storage.from("bethag-documents").remove(paths),
-    });
+    let storagePaths: string[];
+    try {
+      storagePaths = parseCondominiumStorageDeletionSnapshot(data);
+    } catch (snapshotError) {
+      return {
+        databaseDeleted: true,
+        storageDeleted: false,
+        failedStoragePaths: [],
+        storageErrors: [{
+          message: snapshotError instanceof Error ? snapshotError.message : String(snapshotError),
+        }],
+      };
+    }
+
+    try {
+      return await deleteCondominiumWithStorageCleanup({
+        workspaceId,
+        deleteDatabase: async () => {},
+        storagePaths,
+        removeBatch: (paths) => supabase.storage.from("bethag-documents").remove(paths),
+      });
+    } catch (cleanupError) {
+      return {
+        databaseDeleted: true,
+        storageDeleted: false,
+        failedStoragePaths: storagePaths,
+        storageErrors: [{
+          message: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+        }],
+      };
+    }
   });
 }
 

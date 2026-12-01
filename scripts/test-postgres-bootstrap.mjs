@@ -626,3 +626,9 @@ console.log(JSON.stringify({
     "all synthetic rows rolled back"
   ]
 }, null, 2));
+
+// Run the condominium Storage snapshot/fence races against a separate disposable PostgreSQL 17 database.
+execFileSync(process.execPath, ["scripts/test-postgres-condominium-storage-delete-fence.mjs"], {
+  env: process.env,
+  stdio: "inherit",
+});

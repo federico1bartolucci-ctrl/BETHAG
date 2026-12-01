@@ -48,6 +48,21 @@ export async function collectCondominiumStoragePaths(fetchPage, pageSize = 1000)
 
   return Array.from(paths);
 }
+export function parseCondominiumStorageDeletionSnapshot(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      value.databaseDeleted !== true || !Array.isArray(value.storagePaths)) {
+    throw new Error("Condominium deletion RPC returned an invalid committed Storage snapshot.");
+  }
+  const paths = [];
+  for (const path of value.storagePaths) {
+    if (typeof path !== "string" || !path.trim()) {
+      throw new Error("Condominium deletion RPC returned a malformed Storage path.");
+    }
+    paths.push(path.trim());
+  }
+  return paths;
+}
+
 function belongsToWorkspaceStoragePath(path, workspaceId) {
   const prefix = workspaceId + "/";
   if (!path.startsWith(prefix)) return false;
