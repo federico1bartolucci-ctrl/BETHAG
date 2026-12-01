@@ -67,8 +67,14 @@ export function parseCondominiumStorageDeletionJob(value) {
   return { cleanupId, storagePathCount, cleanupStatus };
 }
 
-export function parseCondominiumStorageCleanupClaim(value, workspaceId) {
+export function parseCondominiumStorageCleanupClaim(value, workspaceId, expectedCleanupId = null) {
   const normalizedWorkspaceId = typeof workspaceId === "string" ? workspaceId.trim() : "";
+  const normalizedExpectedCleanupId = expectedCleanupId === null
+    ? null
+    : typeof expectedCleanupId === "string" ? expectedCleanupId.trim().toLowerCase() : "";
+  if (normalizedExpectedCleanupId !== null && !UUID_PATTERN.test(normalizedExpectedCleanupId)) {
+    throw new TypeError("A valid expected cleanup job ID is required to validate a Storage cleanup claim.");
+  }
   if (!normalizedWorkspaceId || normalizedWorkspaceId.includes("/")) {
     throw new TypeError("A valid workspace ID is required to validate a Storage cleanup claim.");
   }
@@ -89,6 +95,7 @@ export function parseCondominiumStorageCleanupClaim(value, workspaceId) {
     : [];
   const remainingCount = value.remainingCount;
   if (value.claimed !== true || !UUID_PATTERN.test(jobId) || !UUID_PATTERN.test(leaseToken) ||
+      (normalizedExpectedCleanupId !== null && jobId !== normalizedExpectedCleanupId) ||
       !Array.isArray(paths) || paths.length < 1 || paths.length > 1000 ||
       !Number.isInteger(remainingCount) || remainingCount < paths.length ||
       paths.some((path) => typeof path !== "string" || !path.trim()) ||
@@ -165,7 +172,8 @@ export async function drainCondominiumStorageCleanupOutbox({
     try {
       claim = parseCondominiumStorageCleanupClaim(
         await claimNext({ workspaceId, cleanupId, batchSize }),
-        workspaceId
+        workspaceId,
+        cleanupId
       );
     } catch {
       summary.pending = true;

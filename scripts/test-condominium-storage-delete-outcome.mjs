@@ -77,6 +77,38 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   assert.deepEqual(removed, []);
 }
 
+// A targeted delete must never drain a different cleanup job from the same workspace.
+{
+  const requestedCleanupId = uuid(8070);
+  const returnedCleanupId = uuid(8071);
+  const removed = [];
+  const acknowledgements = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: requestedCleanupId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true,
+      jobId: returnedCleanupId,
+      leaseToken: uuid(8072),
+      paths: ["workspace/another-condominium/private.pdf"],
+      remainingCount: 1,
+    }),
+    removeBatch: async (paths) => {
+      removed.push(...paths);
+      return { data: paths.map((name) => ({ name })), error: null };
+    },
+    acknowledgeBatch: async (input) => {
+      acknowledgements.push(input);
+      return { completed: true, remainingCount: 0, workspacePending: false };
+    },
+  });
+  assert.equal(result.pending, true, "a claim for another job must remain pending for investigation");
+  assert.deepEqual(result.errorCodes, ["outbox_claim_failed"]);
+  assert.deepEqual(removed, [], "a mismatched cleanup job must not reach Storage removal");
+  assert.deepEqual(acknowledgements, [], "a mismatched cleanup job must not be acknowledged");
+}
+
 {
   const cleanupId = uuid(8001);
   assert.deepEqual(parseCondominiumStorageDeletionJob({
