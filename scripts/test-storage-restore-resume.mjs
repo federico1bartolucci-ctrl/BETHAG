@@ -144,6 +144,51 @@ const verifiedObjects = payloads.map(([key, bytes], index) => ({
   bytes,
 }));
 
+const unsafeRestoreKeys = [
+  "documents/../private.pdf",
+  "documents/./file.pdf",
+  "documents//file.pdf",
+  "documents/bad#key.pdf",
+  "documents/bad%key.pdf",
+  "documents/é.pdf",
+];
+for (const unsafeKey of unsafeRestoreKeys) {
+  const invalidItem = { ...manifestObjects[0], key: unsafeKey };
+  const preflightTarget = createTargetClient();
+  await assert.rejects(
+    () => inspectExistingRestoreTarget({
+      client: preflightTarget,
+      bucket: "recovery-bucket",
+      ListObjectsV2Command,
+      GetObjectCommand,
+      manifestObjects: [invalidItem],
+      readBodyDigest,
+    }),
+    /invalid object entry/,
+    "target preflight must reject an unsafe array-mode key before listing: " + unsafeKey,
+  );
+  assert.equal(preflightTarget.listInputs.length, 0,
+    "invalid manifest arrays must fail before target inventory requests");
+
+  const writeTarget = createTargetClient();
+  await assert.rejects(
+    () => restoreMissingObjects({
+      client: writeTarget,
+      bucket: "recovery-bucket",
+      verifiedObjects: [{ item: invalidItem, bytes: payloads[0][1] }],
+      existingKeys: new Set(),
+      PutObjectCommand,
+      GetObjectCommand,
+      readBodyDigest,
+    }),
+    /invalid or unsafe object key/,
+    "direct array-mode restore must reject an unsafe key before writing: " + unsafeKey,
+  );
+  assert.equal(writeTarget.putKeys.length, 0,
+    "invalid verified arrays must be rejected before the first target write");
+}
+console.log("PASS: restore target preflight and array-mode writes reject invalid Supabase object keys before target operations.");
+
 const matchingTargetMetadata = {
   ContentType: "text/plain",
   CacheControl: "public, max-age=60",
