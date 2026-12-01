@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: 24
       - name: Install isolated AWS S3 client
-        run: npm install --no-save --package-lock=false @aws-sdk/client-s3@3.800.0
+        run: npm install --no-save --package-lock=false @aws-sdk/client-s3@3.1178.0
       - name: Validate R2-only credentials
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
