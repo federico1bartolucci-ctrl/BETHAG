@@ -13,6 +13,8 @@ const DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024;
 const MAX_JSON_NESTED_DEPTH = 64;
 const PARSER_CHUNK_BYTES = 16 * 1024;
 const OBJECT_PREFIX = "backups/objects/";
+// Keep in sync with Supabase Storage src/storage/limits.ts isValidKey().
+const VALID_SUPABASE_STORAGE_OBJECT_KEY = /^[A-Za-z0-9_/!.*'() &$=@;:+,?-]*$/;
 
 function isJsonWhitespace(char) {
   return char === " " || char === "\t" || char === "\r" || char === "\n";
@@ -329,7 +331,8 @@ class ManifestStreamParser {
 
 function validateManifestEntry(entry) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
-      typeof entry.key !== "string" || !entry.key || entry.key.startsWith("/") ||
+      typeof entry.key !== "string" || !entry.key ||
+      !VALID_SUPABASE_STORAGE_OBJECT_KEY.test(entry.key) || entry.key.startsWith("/") ||
       entry.key.endsWith("/") || entry.key.includes("\\") ||
       typeof entry.blob_key !== "string" || !entry.blob_key.startsWith(OBJECT_PREFIX) ||
       !/^[a-f0-9]{64}\/[A-Za-z0-9T._-]+$/.test(entry.blob_key.slice(OBJECT_PREFIX.length)) ||
