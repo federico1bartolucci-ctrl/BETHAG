@@ -29,7 +29,7 @@ No source object is deleted or changed. The script does not call any delete API.
 
 ## Dependency security and transfer timeouts
 
-The workflow pins `@aws-sdk/client-s3@3.1178.0`. Build CI installs that exact SDK in a temporary isolated package tree, runs `npm audit --json`, and blocks high or critical advisories; the protected backup workflow repeats the same audit before credential validation or Storage access. Both S3 clients use an explicit `NodeHttpHandler` with a 10-second connection timeout and 30-minute request/socket timeouts, so SDK default timeout changes cannot silently truncate large Storage transfers. The isolated audit does not alter the repository lockfile.
+The workflow pins `@aws-sdk/client-s3@3.1178.0`. Build CI installs that exact SDK in a temporary isolated package tree, runs `npm audit --json`, and blocks high or critical advisories; the protected backup workflow repeats the same audit before credential validation or Storage access. Both S3 clients use an explicit `NodeHttpHandler` with a 10-second connection timeout and 30-minute request/socket timeouts, so SDK default timeout changes cannot silently truncate large Storage transfers. The restore validation workflow uses the same pinned `@aws-sdk/client-s3@3.1178.0` release as the backup workflow. Restore clients set `throwOnRequestTimeout: true`, so the 30-minute request timeout throws instead of only emitting a warning; the 30-minute socket timeout separately limits idle connections. These are per-request limits, not a whole-restore wall-clock deadline. The isolated audit does not alter the repository lockfile.
 
 ## Retention configuration required in Cloudflare
 
