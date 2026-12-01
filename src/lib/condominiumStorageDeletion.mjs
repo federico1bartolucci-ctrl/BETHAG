@@ -12,28 +12,42 @@ export async function collectCondominiumStoragePaths(fetchPage, pageSize = 1000)
   if (typeof fetchPage !== "function") throw new TypeError("A document-page loader is required.");
   if (!Number.isInteger(pageSize) || pageSize < 1) throw new RangeError("Page size must be a positive integer.");
 
-  const rows = [];
-  for (let offset = 0; ; offset += pageSize) {
-    const page = await fetchPage(offset, pageSize);
+  const paths = new Set();
+  let cursor = null;
+  for (;;) {
+    const page = await fetchPage(cursor, pageSize);
     if (!Array.isArray(page)) throw new Error("Condominium document lookup returned a malformed page.");
-    rows.push(...page);
+    if (page.length > pageSize) throw new Error("Condominium document lookup returned more rows than requested.");
+
+    let previousId = cursor;
+    for (const row of page) {
+      if (typeof row?.id !== "string" || !row.id.trim()) {
+        throw new Error("Condominium document lookup returned a row without a valid UUID cursor.");
+      }
+      const rowId = row.id.trim();
+      if (previousId !== null && rowId <= previousId) {
+        throw new Error("Condominium document keyset cursor did not advance in strict UUID order.");
+      }
+      previousId = rowId;
+
+      const filePath = readOptionalDocumentStoragePath(row?.file_path, "file_path");
+      const legacyPath = readOptionalDocumentStoragePath(row?.data?.storagePath, "data.storagePath");
+      if (filePath && legacyPath && filePath !== legacyPath) {
+        throw new Error("Condominium document has conflicting file_path and data.storagePath values; reconcile the document before deletion.");
+      }
+      const effectivePath = filePath || legacyPath;
+      if (effectivePath) paths.add(effectivePath);
+    }
+
     if (page.length < pageSize) break;
+    if (previousId === null || previousId === cursor) {
+      throw new Error("Condominium document keyset cursor did not advance.");
+    }
+    cursor = previousId;
   }
 
-  return Array.from(new Set(
-    rows
-      .map((row) => {
-        const filePath = readOptionalDocumentStoragePath(row?.file_path, "file_path");
-        const legacyPath = readOptionalDocumentStoragePath(row?.data?.storagePath, "data.storagePath");
-        if (filePath && legacyPath && filePath !== legacyPath) {
-          throw new Error("Condominium document has conflicting file_path and data.storagePath values; reconcile the document before deletion.");
-        }
-        return filePath || legacyPath;
-      })
-      .filter(Boolean)
-  ));
+  return Array.from(paths);
 }
-
 function belongsToWorkspaceStoragePath(path, workspaceId) {
   const prefix = workspaceId + "/";
   if (!path.startsWith(prefix)) return false;
