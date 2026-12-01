@@ -21,7 +21,7 @@ export async function collectCondominiumStoragePaths(fetchPage, pageSize = 1000)
 
     let previousId = cursor;
     for (const row of page) {
-      if (typeof row?.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(row.id.trim())) {
+      if (typeof row?.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.id.trim())) {
         throw new Error("Condominium document lookup returned a row without a valid UUID cursor.");
       }
       const rowId = row.id.trim().toLowerCase();
