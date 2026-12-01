@@ -120,7 +120,7 @@ export function addAiDocumentBlobSize(currentTotalBytes, fileBytes) {
 function normalizeStorageObjectEtag(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (!trimmed || /^W\\//i.test(trimmed)) return null;
+  if (!trimmed || trimmed.slice(0, 2).toLowerCase() === "w/") return null;
 
   const hasOpeningQuote = trimmed.startsWith('"');
   const hasClosingQuote = trimmed.endsWith('"');
