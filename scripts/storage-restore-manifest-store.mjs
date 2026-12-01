@@ -10,6 +10,7 @@ const MANIFEST_FORMAT = "bethag-storage-backup/v1";
 const MANIFEST_METADATA_FORMAT = "bethag-storage-backup-v1";
 const DEFAULT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024;
+const MAX_JSON_NESTED_DEPTH = 64;
 const PARSER_CHUNK_BYTES = 16 * 1024;
 const OBJECT_PREFIX = "backups/objects/";
 
@@ -27,7 +28,7 @@ function scanStringEnd(buffer, start, final) {
   if (final) throw new Error("Manifest contains an unterminated JSON string");
   return null;
 }
-function scanValueEnd(buffer, start, final) {
+function scanValueEnd(buffer, start, final, maxNestedDepth = MAX_JSON_NESTED_DEPTH) {
   const first = buffer[start];
   if (first === "\"") return scanStringEnd(buffer, start, final);
   if (first === "{" || first === "[") {
@@ -43,8 +44,14 @@ function scanValueEnd(buffer, start, final) {
         continue;
       }
       if (char === "\"") { inString = true; continue; }
-      if (char === "{") stack.push("}");
-      else if (char === "[") stack.push("]");
+      if (char === "{" || char === "[") {
+        // Bound delimiter-stack growth while isolating the entry, before the
+        // later structural scan can reject excessive nesting.
+        if (stack.length > maxNestedDepth) {
+          throw new Error("Manifest value exceeds the maximum JSON nesting depth during streaming scan");
+        }
+        stack.push(char === "{" ? "}" : "]");
+      }
       else if (char === "}" || char === "]") {
         if (stack.pop() !== char) throw new Error("Manifest contains mismatched JSON delimiters");
         if (stack.length === 0) return index + 1;
@@ -63,7 +70,7 @@ function scanValueEnd(buffer, start, final) {
 
 function assertNoDuplicateJsonObjectKeys(jsonText) {
   let position = 0;
-  const maxDepth = 64;
+  const maxDepth = MAX_JSON_NESTED_DEPTH;
 
   function skipWhitespace() {
     while (position < jsonText.length && isJsonWhitespace(jsonText[position])) position += 1;
