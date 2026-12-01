@@ -69,7 +69,51 @@ for (const targetBucket of [
     /valid names|original Supabase Storage bucket|R2 backup bucket/,
   );
 }
-console.log("PASS runtime: invalid, original, R2 and path-shaped target bucket names are rejected.");
+console.log("PASS runtime: empty, padded, path-shaped, original and R2 target bucket names are rejected.");
+
+// Reproduce the previous gap: the target guard accepted characters and
+// lengths that Supabase Storage's own bucket validator rejects.
+function previousTargetBucketGuard(targetBucket) {
+  return typeof targetBucket === "string" && !!targetBucket &&
+    targetBucket === targetBucket.trim() &&
+    !targetBucket.includes("/") && !targetBucket.includes("\\");
+}
+assert.equal(previousTargetBucketGuard("bethag#restore"), true);
+assert.throws(
+  () => assertSafeRestoreTarget({ ...valid, targetBucket: "bethag#restore" }),
+  /valid names/,
+);
+assert.throws(
+  () => assertSafeRestoreTarget({ ...valid, targetBucket: "bethag%restore" }),
+  /valid names/,
+);
+assert.throws(
+  () => assertSafeRestoreTarget({ ...valid, targetBucket: "bethag[restore]" }),
+  /valid names/,
+);
+assert.throws(
+  () => assertSafeRestoreTarget({ ...valid, targetBucket: "a".repeat(101) }),
+  /valid names/,
+);
+console.log("PASS runtime: unsupported bucket characters and names over 100 characters are rejected before restore staging or target access.");
+
+// Preserve Supabase's actual accepted range instead of incorrectly applying
+// AWS general-purpose bucket rules: Supabase currently permits 1–100 chars,
+// including underscores, uppercase, spaces and its documented S3-safe set.
+for (const targetBucket of [
+  "x",
+  "BETHAG_01",
+  "bucket with spaces",
+  "bucket+tag",
+  "bucket'quoted",
+  "a".repeat(100),
+]) {
+  assert.deepEqual(
+    assertSafeRestoreTarget({ ...valid, targetBucket }),
+    { recoveryEndpoint: recovery },
+  );
+}
+console.log("PASS runtime: target bucket validation remains compatible with Supabase Storage's 1–100 character accepted set.");
 
 const restoreScript = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
@@ -87,4 +131,4 @@ assert.equal(
   1,
   "target-safety runtime regression must be registered exactly once in npm test",
 );
-console.log("PASS runtime: restore validates project identities before network/client construction and registers this regression once in npm test.");
+console.log("PASS runtime: restore validates project identities and target bucket name before network/client construction; regression remains registered once in npm test.");

@@ -147,3 +147,12 @@ This prevents a malformed header in a later manifest entry from failing only whe
 The backup and restore utilities accept only a 32-character hexadecimal Cloudflare account ID and the documented R2 jurisdiction values: `default`, `eu`, `us`, `fedramp`, or `fedramp-high`. The S3 endpoint is built by the shared `scripts/storage-r2-endpoint.mjs` helper; do not construct it by concatenating an API response into a hostname. Unknown jurisdiction values fail closed before an R2 S3 client is created.
 
 The Supabase source endpoint used by the backup is validated by the same canonical parser used by the restore-target guard. It must be an exact HTTPS `<project-ref>.supabase.co/storage/v1/s3` URL without user-info, a non-default port, query, fragment, or additional path. This validation runs before Cloudflare metadata lookup and before any S3 client is constructed; arbitrary HTTPS hosts are rejected.
+
+
+## Restore target bucket-name validation — 1 December 2026
+
+Before any R2 staging or recovery-target access, the restore guard validates the destination bucket name against the current Supabase Storage server validator. The accepted set is 1–100 characters using the server's VALID_BUCKET_NAME character class; leading/trailing whitespace remains rejected by the restore operator guard. Do not substitute AWS's general-purpose bucket-name rules: Supabase Storage intentionally permits a different character set and length.
+
+Reference implementation: https://github.com/supabase/storage/blob/226fd753d9d7a3f81e840e649678f3a4080eafcb/src/storage/limits.ts
+
+The runtime regression reproduces the previous acceptance of unsupported names such as bethag#restore, rejects invalid characters and names over 100 characters, and confirms compatibility with valid Supabase names including one-character, uppercase, underscore and internal-space examples. Validation occurs before Cloudflare lookup, S3 client construction, source staging or target writes.
