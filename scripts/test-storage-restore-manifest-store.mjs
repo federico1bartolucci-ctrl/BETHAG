@@ -84,6 +84,57 @@ try {
     body: Readable.from([duplicateBytes]), metadata: { sha256: hash(duplicateBytes) }, tempRoot,
   }), /duplicate source object keys/);
 
+
+  // JSON.parse silently keeps the last value for duplicate object properties.
+  // Reject ambiguous manifest entries before validation can observe only the
+  // collapsed value, including exact and escaped-equivalent nested metadata keys.
+  const baseEntryJson = JSON.stringify(entries[0]);
+  const duplicateEntryKeyJson = baseEntryJson.replace(
+    '"key":"documents/a.pdf"',
+    '"key":"documents/a.pdf","key":"documents/other.pdf"',
+  );
+  assert.notEqual(duplicateEntryKeyJson, baseEntryJson);
+  const duplicateEntryKeyBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"duplicate-entry-key","object_count":1,"objects":[' +
+    duplicateEntryKeyJson + ']}',
+  );
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([duplicateEntryKeyBytes]),
+    metadata: { sha256: hash(duplicateEntryKeyBytes) },
+    tempRoot,
+  }), /duplicate JSON object property/);
+
+  const duplicateMetadataJson = baseEntryJson.replace(
+    '"origin":"manifest-store-test"',
+    '"origin":"first","origin":"second"',
+  );
+  assert.notEqual(duplicateMetadataJson, baseEntryJson);
+  const duplicateMetadataBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"duplicate-metadata-key","object_count":1,"objects":[' +
+    duplicateMetadataJson + ']}',
+  );
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([duplicateMetadataBytes]),
+    metadata: { sha256: hash(duplicateMetadataBytes) },
+    tempRoot,
+  }), /duplicate JSON object property/);
+
+  const escapedDuplicateMetadataJson = baseEntryJson.replace(
+    '"origin":"manifest-store-test"',
+    '"origin":"first","\\u006frigin":"second"',
+  );
+  assert.notEqual(escapedDuplicateMetadataJson, baseEntryJson);
+  const escapedDuplicateMetadataBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"escaped-duplicate-metadata-key","object_count":1,"objects":[' +
+    escapedDuplicateMetadataJson + ']}',
+  );
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([escapedDuplicateMetadataBytes]),
+    metadata: { sha256: hash(escapedDuplicateMetadataBytes) },
+    tempRoot,
+  }), /duplicate JSON object property/);
+  console.log("PASS runtime: duplicate JSON object properties, including escaped-equivalent nested metadata keys, are rejected before restore staging.");
+
   const folderMarker = { ...manifest, object_count: 1, objects: [{ ...entries[0], key: "empty-folder/" }] };
   const folderBytes = Buffer.from(JSON.stringify(folderMarker));
   await assert.rejects(() => createRestoreManifestStore({
