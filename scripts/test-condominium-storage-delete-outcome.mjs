@@ -193,7 +193,7 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
     }),
     /second page unavailable/,
   );
-  assert.deepEqual(events, ["page:start", "page:1000"]);
+  assert.deepEqual(events, ["page:start", "page:" + uuid(1000)]);
 }
 
 // Database failure must leave Storage untouched.
