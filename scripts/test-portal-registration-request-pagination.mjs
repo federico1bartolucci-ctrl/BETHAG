@@ -318,3 +318,46 @@ await assert.rejects(
 );
 
 console.log("Portal-registration unassigned-request workspace-scope regression: PASS");
+
+
+// The assigned and unassigned queries are independent snapshots. If a request is
+// reassigned while the two queries are in flight, both snapshots can contain its ID.
+const reassignedRequestId = "request-reassigned-during-load";
+const reassignmentRace = mockClient({
+  assignedRows: [{
+    id: reassignedRequestId,
+    workspace_id: "workspace-1",
+    status: "pending",
+    condominium_name: "Condominio A",
+    created_at: "2026-11-09T00:00:00Z",
+  }],
+  unassignedRows: [{
+    id: reassignedRequestId,
+    workspace_id: null,
+    status: "pending",
+    condominium_name: "Condominio A",
+    created_at: "2026-11-09T00:00:00Z",
+  }],
+  condominiumRows: [{
+    id: "condo-race",
+    workspace_id: "workspace-1",
+    name: "Condominio A",
+    archived_at: null,
+  }],
+});
+const reassignmentRaceRows = await loadPortalRegistrationRequests(
+  reassignmentRace.client,
+  "workspace-1",
+);
+assert.equal(
+  reassignmentRaceRows.filter((row) => row.id === reassignedRequestId).length,
+  1,
+  "a request returned by both independent workspace queries must appear only once",
+);
+assert.equal(
+  reassignmentRaceRows.find((row) => row.id === reassignedRequestId)?.workspace_id,
+  "workspace-1",
+  "when snapshots disagree, the row assigned to the selected workspace must take precedence",
+);
+
+console.log("Portal-registration concurrent reassignment deduplication regression: PASS");
