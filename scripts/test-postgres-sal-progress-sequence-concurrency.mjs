@@ -45,6 +45,48 @@ function psqlAsync(sql, readyMarker = null) {
   return { ready, done };
 }
 
+async function waitForBlockedStatement(queryPrefix, description, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const waiting = Number(psql(
+      "SELECT count(*) FROM pg_stat_activity " +
+      "WHERE state='active' AND wait_event_type='Lock' " +
+      "AND query LIKE '" + queryPrefix + "%';"
+    ));
+    if (waiting > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(description + " did not wait on the shared parent-row lock");
+}
+
+async function assertSerializedInterleaving({
+  firstSql,
+  firstMarker,
+  secondSql,
+  secondMarker,
+  blockedQueryPrefix,
+  secondFailurePattern,
+  description,
+}) {
+  const first = psqlAsync(firstSql, firstMarker);
+  await first.ready;
+  const second = psqlAsync(secondSql, secondMarker);
+  await second.ready;
+
+  let lockObservationError = null;
+  try {
+    await waitForBlockedStatement(blockedQueryPrefix, description);
+  } catch (error) {
+    lockObservationError = error;
+  }
+
+  const [firstResult, secondResult] = await Promise.allSettled([first.done, second.done]);
+  assert.equal(firstResult.status, "fulfilled", description + ": lock holder must commit");
+  assert.equal(secondResult.status, "rejected", description + ": conflicting transaction must be rejected");
+  assert.match(secondResult.reason.message, secondFailurePattern, description + ": waiter must revalidate against committed state");
+  if (lockObservationError) throw lockObservationError;
+}
+
 function expectedSqlFailure(sql, pattern) {
   let failure = null;
   try {
@@ -187,6 +229,77 @@ assert.equal(parentState, workspace + "|" + condominium + "|2026-01-05|2027-01-0
 
 const count = Number(psql("SELECT count(*) FROM public.condominium_work_progress WHERE work_id='" + work + "';"));
 assert.equal(count, 4, "rejected SAL rows must not be persisted");
+
+// Force both parent/child lock orderings with independent PostgreSQL sessions.
+// The test observes pg_stat_activity wait_event_type='Lock' before releasing the
+// lock holder, so it proves the second statement actually waited on the parent row.
+
+const childFirstWork = "88888888-8888-4888-8888-888888888881";
+psql("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ('" +
+  childFirstWork + "','" + workspace + "','" + condominium + "','2026-01-01','2026-12-31');");
+
+await assertSerializedInterleaving({
+  firstSql: "BEGIN;" +
+    "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) " +
+    "VALUES ('" + workspace + "','" + condominium + "','" + childFirstWork + "',1,'2026-02-01',10);" +
+    "SELECT 'BETHAG_CHILD_INSERT_LOCK_HELD';" +
+    "SELECT pg_sleep(5);" +
+    "COMMIT;",
+  firstMarker: "BETHAG_CHILD_INSERT_LOCK_HELD",
+  secondSql: "BEGIN;" +
+    "SELECT 'BETHAG_PARENT_UPDATE_ATTEMPT';" +
+    "UPDATE public.condominium_works SET start_date='2026-03-01' WHERE id='" + childFirstWork + "';" +
+    "COMMIT;",
+  secondMarker: "BETHAG_PARENT_UPDATE_ATTEMPT",
+  blockedQueryPrefix: "UPDATE public.condominium_works SET start_date",
+  secondFailurePattern: /nuova data di inizio del lavoro renderebbe precedente un SAL esistente/i,
+  description: "child-insert-first parent-update race",
+});
+assert.equal(
+  psql("SELECT start_date::text FROM public.condominium_works WHERE id='" + childFirstWork + "';"),
+  "2026-01-01",
+  "parent update must not move the start date past a committed SAL",
+);
+assert.equal(
+  psql("SELECT count(*) FROM public.condominium_work_progress WHERE work_id='" + childFirstWork + "';"),
+  "1",
+  "the first transaction's SAL must remain committed",
+);
+
+const parentFirstWork = "99999999-9999-4999-8999-999999999991";
+psql("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ('" +
+  parentFirstWork + "','" + workspace + "','" + condominium + "','2026-01-01','2026-12-31');");
+
+await assertSerializedInterleaving({
+  firstSql: "BEGIN;" +
+    "UPDATE public.condominium_works SET start_date='2026-03-01' WHERE id='" + parentFirstWork + "';" +
+    "SELECT 'BETHAG_PARENT_UPDATE_LOCK_HELD';" +
+    "SELECT pg_sleep(5);" +
+    "COMMIT;",
+  firstMarker: "BETHAG_PARENT_UPDATE_LOCK_HELD",
+  secondSql: "BEGIN;" +
+    "SELECT 'BETHAG_CHILD_INSERT_ATTEMPT';" +
+    "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) " +
+    "VALUES ('" + workspace + "','" + condominium + "','" + parentFirstWork + "',1,'2026-02-01',10);" +
+    "COMMIT;",
+  secondMarker: "BETHAG_CHILD_INSERT_ATTEMPT",
+  blockedQueryPrefix: "INSERT INTO public.condominium_work_progress",
+  secondFailurePattern: /data del SAL non può essere precedente alla data di inizio del lavoro/i,
+  description: "parent-update-first child-insert race",
+});
+assert.equal(
+  psql("SELECT start_date::text FROM public.condominium_works WHERE id='" + parentFirstWork + "';"),
+  "2026-03-01",
+  "the parent update must remain committed",
+);
+assert.equal(
+  psql("SELECT count(*) FROM public.condominium_work_progress WHERE work_id='" + parentFirstWork + "';"),
+  "0",
+  "a child SAL before the updated work start date must not be persisted",
+);
+
+console.log("PASS: child-insert-first versus parent-update inter-session race is serialized and revalidated.");
+console.log("PASS: parent-update-first versus child-insert inter-session race is serialized and revalidated.");
 
 console.log("PASS: PostgreSQL 17 serializes concurrent adjacent SAL edits on the parent work row.");
 console.log("PASS: stale second edit is rejected after the first transaction commits.");
