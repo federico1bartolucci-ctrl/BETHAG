@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const script = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
+const endpointSafety = await readFile("scripts/storage-restore-target-safety.mjs", "utf8");
 const workflow = await readFile(".github/workflows/storage-backup-r2.yml", "utf8");
 const runbook = await readFile("docs/STORAGE_BACKUP_R2.md", "utf8");
 const sdkAudit = await readFile("scripts/audit-r2-sdk-dependencies.mjs", "utf8");
 
 assert.match(script, /SUPABASE_STORAGE_BUCKET \|\| "bethag-documents"/);
 assert.match(script, /SUPABASE_S3_ENDPOINT/);
-assert.match(script, /\/storage\/v1\/s3/);
+assert.ok(script.includes('import { normalizeSupabaseS3Endpoint } from "./storage-restore-target-safety.mjs";'));
+assert.match(endpointSafety, /const S3_PATH = "\/storage\/v1\/s3";/);
+assert.match(script, /normalizeSupabaseS3Endpoint\(\s*required\("SUPABASE_S3_ENDPOINT"\)/);
 assert.match(script, /assertBucketLock/);
 assert.ok(script.includes('import { buildCloudflareR2Endpoint, normalizeCloudflareR2AccountId, normalizeCloudflareR2Jurisdiction } from "./storage-r2-endpoint.mjs";'));
 assert.ok(script.includes('normalizeCloudflareR2AccountId(required("R2_ACCOUNT_ID"))'));
