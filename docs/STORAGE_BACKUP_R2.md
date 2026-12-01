@@ -168,3 +168,10 @@ Runtime coverage includes duplicate entry fields, exact duplicate nested metadat
 ## Streaming JSON nesting bound — 1 December 2026
 
 The manifest delimiter-isolation pass now enforces the same 64-level nested-container limit as the duplicate-property structural scan. The limit is checked before pushing each nested delimiter onto the scanner stack, so an attacker-controlled entry cannot make the isolation pass allocate a stack proportional to its full (up to 1 MiB) nesting depth before the later validator rejects it. Runtime coverage uses 100,000 nested arrays inside an entry smaller than the existing 1 MiB limit and verifies rejection during delimiter scanning. The manifest format and existing duplicate-property checks are unchanged.
+
+
+## R2 restore source-size enforcement — 1 December 2026
+
+The restore staging pipeline now compares a source response's declared ContentLength with the manifest size before consuming its body when the header is present. It also enforces the manifest-declared size incrementally in the streaming meter, before forwarding an over-limit chunk to the private staging file. This prevents a corrupt or hostile R2 object from consuming disk far beyond the capacity preflight calculated from the manifest.
+
+Runtime coverage supplies an eight-byte manifest entry followed by an additional 1 MiB source chunk and verifies that only the expected eight bytes reach disk before rejection and cleanup. A second case verifies that a mismatched ContentLength is rejected before the response body is consumed. The existing staging test remains registered exactly once in npm test. No real R2, Supabase, QA or Production calls are made by these regressions.
