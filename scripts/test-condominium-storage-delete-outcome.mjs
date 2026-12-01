@@ -47,6 +47,36 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   }
 }
 
+// Normalization must not turn two distinct raw strings into a duplicate
+// acknowledgement path after the claim has passed validation.
+{
+  const removed = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace-a",
+    cleanupId: uuid(8049),
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true,
+      jobId: uuid(8049),
+      leaseToken: uuid(8059),
+      paths: ["workspace-a/condominium/a.pdf", " workspace-a/condominium/a.pdf "],
+      remainingCount: 2,
+    }),
+    removeBatch: async (paths) => {
+      removed.push(...paths);
+      return { data: paths.map((name) => ({ name })), error: null };
+    },
+    acknowledgeBatch: async () => ({
+      completed: true,
+      remainingCount: 0,
+      workspacePending: false,
+    }),
+  });
+  assert.equal(result.pending, true);
+  assert.deepEqual(result.errorCodes, ["outbox_claim_failed"]);
+  assert.deepEqual(removed, []);
+}
+
 {
   const cleanupId = uuid(8001);
   assert.deepEqual(parseCondominiumStorageDeletionJob({
