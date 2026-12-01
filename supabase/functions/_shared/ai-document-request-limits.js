@@ -117,6 +117,20 @@ export function addAiDocumentBlobSize(currentTotalBytes, fileBytes) {
 }
 
 
+function normalizeStorageObjectEtag(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || /^W\\//i.test(trimmed)) return null;
+
+  const hasOpeningQuote = trimmed.startsWith('"');
+  const hasClosingQuote = trimmed.endsWith('"');
+  if (hasOpeningQuote !== hasClosingQuote) return null;
+
+  const normalized = hasOpeningQuote ? trimmed.slice(1, -1) : trimmed;
+  if (!normalized || /[\\r\\n]/.test(normalized)) return null;
+  return normalized;
+}
+
 /**
  * Preflight the authoritative Storage object size before downloading it, then
  * stream the signed object through a hard byte cap. This prevents an oversized
@@ -181,6 +195,20 @@ export async function downloadAiDocumentWithByteLimit(
       status: 502,
       code: "AI_DOCUMENT_STORAGE_METADATA_UNAVAILABLE",
       message: "Impossibile verificare la dimensione del documento memorizzato.",
+    };
+  }
+
+  // Size alone cannot distinguish a same-size object replacement between
+  // info() and the later signed-URL GET. Require the authoritative ETag.
+  const expectedEtag = normalizeStorageObjectEtag(
+    infoResult.data.etag ?? infoResult.data.eTag,
+  );
+  if (!expectedEtag) {
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_IDENTITY_UNAVAILABLE",
+      message: "Impossibile verificare l'identità del documento memorizzato.",
     };
   }
 
@@ -258,6 +286,28 @@ export async function downloadAiDocumentWithByteLimit(
       status: 502,
       code: "AI_DOCUMENT_STORAGE_DOWNLOAD_FAILED",
       message: "Impossibile leggere il documento memorizzato.",
+    };
+  }
+
+  // A signed URL is not an atomic snapshot with the preceding info() call.
+  // Compare the response ETag before reading any bytes or creating a Blob.
+  const actualEtag = normalizeStorageObjectEtag(response.headers?.get?.("etag"));
+  if (!actualEtag) {
+    cancelResponseBody();
+    return {
+      allowed: false,
+      status: 502,
+      code: "AI_DOCUMENT_STORAGE_IDENTITY_UNAVAILABLE",
+      message: "Impossibile verificare l'identità del documento scaricato.",
+    };
+  }
+  if (actualEtag !== expectedEtag) {
+    cancelResponseBody();
+    return {
+      allowed: false,
+      status: 409,
+      code: "AI_DOCUMENT_STORAGE_OBJECT_CHANGED",
+      message: "Il documento è cambiato durante la preparazione dell'analisi. Riprova.",
     };
   }
 
