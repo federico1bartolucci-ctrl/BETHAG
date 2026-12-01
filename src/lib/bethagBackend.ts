@@ -8,7 +8,7 @@ import { parseInvoiceAmount } from "./invoiceAmount.mjs";
 import { loadCondominiumWorkDeletionRows } from "./workDeletionGuardPagination.mjs";
 import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
-import { parseCondominiumStorageDeletionSnapshot, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";
+import { parseCondominiumStorageDeletionJob, drainCondominiumStorageCleanupOutbox } from "./condominiumStorageDeletion.mjs";
 
 export type BackendState = Record<string, any[]>;
 
@@ -339,6 +339,20 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
     };
   });
 
+  // Recover at most one bounded Storage cleanup batch during workspace hydration.
+  // A deleted condominium can outlive a lost RPC response; the durable outbox
+  // is the source of truth and this retry must never block workspace loading.
+  try {
+    const recovery = await enqueueBackendSync(() =>
+      runCondominiumStorageCleanupRecovery(workspaceId, null, 1)
+    );
+    if (recovery.pending) {
+      console.warn("BETHAG condominium Storage cleanup remains pending.", recovery.errorCodes);
+    }
+  } catch (cleanupRecoveryError) {
+    console.warn("BETHAG condominium Storage cleanup recovery deferred.", cleanupRecoveryError);
+  }
+
   return {
     condominiums: (condominiums.data ?? []).map((row: any) => ({
       ...row.data,
@@ -438,6 +452,42 @@ function enqueueBackendSync<T>(task: () => Promise<T>): Promise<T> {
   const run = backendSyncQueue.then(task, task);
   backendSyncQueue = run.then(() => undefined, () => undefined);
   return run;
+}
+
+
+async function runCondominiumStorageCleanupRecovery(
+  workspaceId: string,
+  cleanupId: string | null = null,
+  maxBatches = 3
+) {
+  if (!supabase) return { pending: false, processedBatches: 0, completedJobs: 0, failedPaths: [], errorCodes: [] };
+  return drainCondominiumStorageCleanupOutbox({
+    workspaceId,
+    cleanupId,
+    maxBatches,
+    batchSize: 1000,
+    claimNext: async ({ workspaceId: requestedWorkspaceId, cleanupId: requestedCleanupId, batchSize }: any) => {
+      const { data, error } = await supabase.rpc("claim_condominium_storage_cleanup", {
+        p_workspace_id: requestedWorkspaceId,
+        p_cleanup_id: requestedCleanupId,
+        p_batch_size: batchSize,
+      });
+      if (error) throw error;
+      return data;
+    },
+    removeBatch: (paths: string[]) => supabase.storage.from("bethag-documents").remove(paths),
+    inspectPath: (path: string) => supabase.storage.from("bethag-documents").info(path),
+    acknowledgeBatch: async ({ jobId, leaseToken, removedPaths, errorCode }: any) => {
+      const { data, error } = await supabase.rpc("acknowledge_condominium_storage_cleanup", {
+        p_job_id: jobId,
+        p_lease_token: leaseToken,
+        p_removed_paths: removedPaths,
+        p_error_code: errorCode,
+      });
+      if (error) throw error;
+      return data;
+    },
+  });
 }
 
 async function syncBackendStateNow(
@@ -1986,48 +2036,58 @@ export async function deleteCondominium(workspaceId: string, legacyId: number, s
   if (!supabase) throw new Error("Supabase non configurato.");
 
   return enqueueBackendSync(async () => {
-    // The RPC locks the condominium and document rows, captures all Storage
-    // pointers, and deletes the database records in one transaction. FK
-    // key-share locks fence concurrent document inserts; row locks fence
-    // concurrent path updates.
+    // The RPC commits the relational deletion and durable Storage manifest in
+    // one transaction. If its response is lost, the outbox remains claimable
+    // during the next workspace hydration.
     const { data, error } = await supabase.rpc("delete_condominium_with_storage_paths", {
       p_workspace_id: workspaceId,
       p_legacy_id: legacyId,
       p_security_code: securityCode ?? null,
     });
-    if (error) throw error;
+    if (error) {
+      // Best-effort recovery handles the ambiguous "commit succeeded, response
+      // lost" case when connectivity has already returned. Otherwise the next
+      // loadBackendState call retries the durable job.
+      try {
+        await runCondominiumStorageCleanupRecovery(workspaceId, null, 3);
+      } catch {
+        // Keep the original RPC error; the durable outbox remains recoverable.
+      }
+      throw error;
+    }
 
-    let storagePaths: string[];
+    let deletionJob;
     try {
-      storagePaths = parseCondominiumStorageDeletionSnapshot(data);
+      deletionJob = parseCondominiumStorageDeletionJob(data);
     } catch (snapshotError) {
+      const recovery = await runCondominiumStorageCleanupRecovery(workspaceId, null, 3);
       return {
         databaseDeleted: true,
         storageDeleted: false,
-        failedStoragePaths: [],
+        failedStoragePaths: recovery.failedPaths,
         storageErrors: [{
-          message: snapshotError instanceof Error ? snapshotError.message : String(snapshotError),
+          message: snapshotError instanceof Error
+            ? snapshotError.message
+            : "Risposta di cancellazione non valida; verificare la coda Storage persistente.",
         }],
+        cleanupPending: true,
       };
     }
 
-    try {
-      return await deleteCondominiumWithStorageCleanup({
-        workspaceId,
-        deleteDatabase: async () => {},
-        storagePaths,
-        removeBatch: (paths) => supabase.storage.from("bethag-documents").remove(paths),
-      });
-    } catch (cleanupError) {
-      return {
-        databaseDeleted: true,
-        storageDeleted: false,
-        failedStoragePaths: storagePaths,
-        storageErrors: [{
-          message: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-        }],
-      };
-    }
+    const recovery = await runCondominiumStorageCleanupRecovery(workspaceId, deletionJob.cleanupId, 5);
+    return {
+      databaseDeleted: true,
+      storageDeleted: !recovery.pending,
+      failedStoragePaths: recovery.failedPaths,
+      storageErrors: recovery.pending
+        ? [{
+            message: "Pulizia Storage registrata nell'outbox e ancora in attesa di conferma." +
+              (recovery.errorCodes.length ? " Codici: " + recovery.errorCodes.join(", ") : ""),
+          }]
+        : [],
+      cleanupId: deletionJob.cleanupId,
+      cleanupPending: recovery.pending,
+    };
   });
 }
 

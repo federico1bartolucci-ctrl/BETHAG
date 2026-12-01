@@ -53,6 +53,30 @@ function extractJson(output) {
   assert.ok(line,"RPC JSON snapshot missing: "+output);
   return JSON.parse(line);
 }
+function authCall(sql) {
+  return psql(testDatabase, [
+    "BEGIN;",
+    "SET ROLE authenticated;",
+    "SELECT set_config('request.jwt.claim.sub','"+userId+"',true);",
+    sql+";",
+    "COMMIT;"
+  ].join("\\n"));
+}
+function claimOutbox(workspaceId,cleanupId=null) {
+  const cleanupArg=cleanupId ? "'"+cleanupId+"'" : "NULL";
+  return extractJson(authCall(
+    "SELECT public.claim_condominium_storage_cleanup('"+workspaceId+"',"+cleanupArg+",1000)"
+  ));
+}
+function ackOutbox(jobId,leaseToken,paths,errorCode=null) {
+  const pathArray=paths.length
+    ? "ARRAY["+paths.map(path=>"'"+path.replace(/'/g,"''")+"'").join(",")+"]::text[]"
+    : "ARRAY[]::text[]";
+  const errorArg=errorCode ? "'"+errorCode+"'" : "NULL";
+  return extractJson(authCall(
+    "SELECT public.acknowledge_condominium_storage_cleanup('"+jobId+"','"+leaseToken+"',"+pathArray+","+errorArg+")"
+  ));
+}
 async function waitForLock(app) {
   for(let i=0;i<60;i++){
     const count=Number(psql(testDatabase,"SELECT count(*) FROM pg_stat_activity WHERE application_name='"+app+"' AND wait_event_type='Lock';"));
@@ -62,8 +86,11 @@ async function waitForLock(app) {
   throw new Error("Expected PostgreSQL lock wait not observed for "+app);
 }
 
-const migrationPath="supabase/rebuild/proposed-forward-migrations/20261201190000_atomic_condominium_delete_storage_snapshot.sql";
-await readFile(migrationPath,"utf8");
+const migrationPaths=[
+  "supabase/rebuild/proposed-forward-migrations/20261201190000_atomic_condominium_delete_storage_snapshot.sql",
+  "supabase/rebuild/proposed-forward-migrations/20261201200000_durable_condominium_storage_cleanup_outbox.sql"
+];
+for(const migrationPath of migrationPaths) await readFile(migrationPath,"utf8");
 const setup=[
 "DO $roles$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF; END $roles$;",
 "CREATE SCHEMA auth; CREATE SCHEMA private;",
@@ -84,7 +111,7 @@ try {
   psql("postgres","DROP DATABASE IF EXISTS "+testDatabase+" WITH (FORCE);");
   psql("postgres","CREATE DATABASE "+testDatabase+";");
   psql(testDatabase,setup);
-  psqlFile(testDatabase,migrationPath);
+  for(const migrationPath of migrationPaths) psqlFile(testDatabase,migrationPath);
 
   psql(testDatabase,[
     "INSERT INTO public.condominiums(id,workspace_id,legacy_id) VALUES ('"+condo1+"','"+workspace+"',1);",
@@ -94,12 +121,70 @@ try {
     "('"+workspace+"','"+condo1+"','"+workspace+"/condo/a.pdf','{}'::jsonb),",
     "('"+workspace+"','"+condo1+"',NULL,'{}'::jsonb);"
   ].join("\n"));
-  const out=psql(testDatabase,"BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); SELECT public.delete_condominium_with_storage_paths('"+workspace+"',1,NULL); COMMIT;");
+  const out=authCall("SELECT public.delete_condominium_with_storage_paths('"+workspace+"',1,NULL)");
   const snap=extractJson(out);
   assert.equal(snap.databaseDeleted,true);
-  assert.deepEqual(snap.storagePaths,[workspace+"/condo/a.pdf",workspace+"/condo/b.pdf"]);
+  assert.equal(snap.storagePathCount,2);
+  assert.equal(snap.cleanupStatus,"pending");
+  assert.match(snap.cleanupId,/^[0-9a-f-]{36}$/i);
   assert.equal(psql(testDatabase,"SELECT count(*) FROM public.condominiums WHERE id='"+condo1+"';"),"0");
   assert.equal(psql(testDatabase,"SELECT count(*) FROM public.documents WHERE condominium_id='"+condo1+"';"),"0");
+
+  // Simulate a committed delete whose RPC response is discarded by the caller.
+  // The only recovery input is the durable workspace outbox.
+  const condoLostResponse="30000000-0000-4000-8000-000000000008";
+  psql(testDatabase,"INSERT INTO public.condominiums(id,workspace_id,legacy_id) VALUES ('"+condoLostResponse+"','"+workspace+"',8); INSERT INTO public.documents(workspace_id,condominium_id,file_path) VALUES ('"+workspace+"','"+condoLostResponse+"','"+workspace+"/lost-response.pdf');");
+  const ignoredDeleteResponse=authCall("SELECT public.delete_condominium_with_storage_paths('"+workspace+"',8,NULL)");
+  assert.ok(ignoredDeleteResponse.includes("cleanupId"),"the simulated committed RPC must create a durable job");
+  // Deliberately do not parse or persist the returned cleanup ID.
+  const recoveredClaim=claimOutbox(workspace,null);
+  assert.equal(recoveredClaim.claimed,true);
+  assert.deepEqual(recoveredClaim.paths,[workspace+"/lost-response.pdf"]);
+  const pendingDuringLease=claimOutbox(workspace,null);
+  assert.deepEqual(pendingDuringLease,{claimed:false,pending:true});
+
+  psql(testDatabase,"UPDATE private.condominium_storage_cleanup_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id='"+recoveredClaim.jobId+"';");
+  const reclaimed=claimOutbox(workspace,null);
+  assert.equal(reclaimed.claimed,true);
+  assert.notEqual(reclaimed.leaseToken,recoveredClaim.leaseToken,"an expired lease must be replaced");
+
+  const staleAckSql="BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); DO $stale$ DECLARE m text; BEGIN BEGIN PERFORM public.acknowledge_condominium_storage_cleanup('"+recoveredClaim.jobId+"','"+recoveredClaim.leaseToken+"',ARRAY['"+workspace+"/lost-response.pdf']::text[],NULL); RAISE EXCEPTION 'EXPECTED_STALE_LEASE_REJECTION'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS m=MESSAGE_TEXT; IF m<>'CONDOMINIUM_STORAGE_CLEANUP_LEASE_INVALID' THEN RAISE; END IF; END; END $stale$; COMMIT;";
+  psql(testDatabase,staleAckSql);
+  const lostResponseAck=ackOutbox(reclaimed.jobId,reclaimed.leaseToken,[workspace+"/lost-response.pdf"],null);
+  assert.equal(lostResponseAck.completed,true);
+  assert.equal(lostResponseAck.remainingCount,0);
+  // Discard the acknowledgement response too; a subsequent recovery sees no job.
+  const afterLostAck=claimOutbox(workspace,null);
+  assert.deepEqual(afterLostAck,{claimed:false,pending:false});
+  assert.equal(psql(testDatabase,"SELECT status FROM private.condominium_storage_cleanup_jobs WHERE id='"+reclaimed.jobId+"';"),"completed");
+
+  assert.equal(psql(testDatabase,"SELECT has_table_privilege('authenticated','private.condominium_storage_cleanup_jobs','SELECT');"),"f");
+  assert.equal(psql(testDatabase,"SELECT has_table_privilege('authenticated','private.condominium_storage_cleanup_items','SELECT');"),"f");
+  assert.equal(psql(testDatabase,"SELECT has_function_privilege('anon','public.claim_condominium_storage_cleanup(uuid,uuid,integer)','EXECUTE');"),"f");
+  assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.claim_condominium_storage_cleanup(uuid,uuid,integer)','EXECUTE');"),"t");
+  assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.acknowledge_condominium_storage_cleanup(uuid,uuid,text[],text)','EXECUTE');"),"t");
+
+
+  const firstClaim=claimOutbox(workspace,snap.cleanupId);
+  assert.equal(firstClaim.claimed,true);
+  assert.deepEqual(firstClaim.paths,[workspace+"/condo/a.pdf",workspace+"/condo/b.pdf"]);
+  const competingClaim=claimOutbox(workspace,snap.cleanupId);
+  assert.deepEqual(competingClaim,{claimed:false,pending:true},
+    "an active lease must prevent a second worker from claiming the same batch");
+  const partialAck=ackOutbox(snap.cleanupId,firstClaim.leaseToken,[workspace+"/condo/a.pdf"],"storage_remove_unconfirmed");
+  assert.equal(partialAck.completed,false);
+  assert.equal(partialAck.remainingCount,1);
+  assert.equal(partialAck.workspacePending,true);
+  const retryClaim=claimOutbox(workspace,snap.cleanupId);
+  assert.equal(retryClaim.claimed,true);
+  assert.deepEqual(retryClaim.paths,[workspace+"/condo/b.pdf"],
+    "a retry must contain only paths not durably acknowledged");
+  const finalAck=ackOutbox(snap.cleanupId,retryClaim.leaseToken,[workspace+"/condo/b.pdf"],null);
+  assert.equal(finalAck.completed,true);
+  assert.equal(finalAck.remainingCount,0);
+  assert.equal(finalAck.workspacePending,false);
+  assert.equal(psql(testDatabase,"SELECT status FROM private.condominium_storage_cleanup_jobs WHERE id='"+snap.cleanupId+"';"),"completed");
+  assert.equal(psql(testDatabase,"SELECT count(*) FROM private.condominium_storage_cleanup_items WHERE job_id='"+snap.cleanupId+"';"),"0");
 
   psql(testDatabase,"INSERT INTO public.condominiums(id,workspace_id,legacy_id) VALUES ('"+condo2+"','"+workspace+"',2); INSERT INTO public.documents(workspace_id,condominium_id,file_path) VALUES ('"+workspace+"','"+condo2+"','other-workspace/private.pdf');");
   psql(testDatabase,"SELECT set_config('request.jwt.claim.sub','"+userId+"',false); DO $a$ DECLARE m text; BEGIN BEGIN PERFORM public.delete_condominium_with_storage_paths('"+workspace+"',2,NULL); RAISE EXCEPTION 'EXPECTED'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS m=MESSAGE_TEXT; IF m<>'CONDOMINIUM_STORAGE_PATH_OUTSIDE_WORKSPACE' THEN RAISE EXCEPTION 'UNEXPECTED: %',m; END IF; END; IF NOT EXISTS(SELECT 1 FROM public.condominiums WHERE id='"+condo2+"') OR NOT EXISTS(SELECT 1 FROM public.documents WHERE condominium_id='"+condo2+"') THEN RAISE EXCEPTION 'INVALID_PATH_DELETE_COMMITTED'; END IF; END $a$;");
@@ -134,7 +219,11 @@ try {
   await waitForLock("condo-insert-first-delete-waiter");
   await insertHolder.done;
   const insertFirstOutput=await deleteWaiter.done;
-  assert.ok(extractJson(insertFirstOutput).storagePaths.includes(workspace+"/insert-first.pdf"));
+  const insertFirstJob=extractJson(insertFirstOutput);
+  const insertFirstClaim=claimOutbox(workspace,insertFirstJob.cleanupId);
+  assert.ok(insertFirstClaim.paths.includes(workspace+"/insert-first.pdf"));
+  const insertFirstAck=ackOutbox(insertFirstJob.cleanupId,insertFirstClaim.leaseToken,insertFirstClaim.paths,null);
+  assert.equal(insertFirstAck.completed,true);
 
   const condoUpdateFirst="30000000-0000-4000-8000-000000000007";
   psql(testDatabase,"INSERT INTO public.condominiums(id,workspace_id,legacy_id) VALUES ('"+condoUpdateFirst+"','"+workspace+"',7); INSERT INTO public.documents(workspace_id,condominium_id,file_path) VALUES ('"+workspace+"','"+condoUpdateFirst+"','"+workspace+"/old.pdf');");
@@ -146,19 +235,30 @@ try {
   await updateHolder.done;
   const updateOutput=await deleteAfterUpdate.done;
   const updateSnapshot=extractJson(updateOutput);
-  assert.ok(updateSnapshot.storagePaths.includes(workspace+"/new.pdf"));
-  assert.equal(updateSnapshot.storagePaths.includes(workspace+"/old.pdf"),false);
+  const updateClaim=claimOutbox(workspace,updateSnapshot.cleanupId);
+  assert.ok(updateClaim.paths.includes(workspace+"/new.pdf"));
+  assert.equal(updateClaim.paths.includes(workspace+"/old.pdf"),false);
+  const updateAck=ackOutbox(updateSnapshot.cleanupId,updateClaim.leaseToken,updateClaim.paths,null);
+  assert.equal(updateAck.completed,true);
 
   assert.equal(psql(testDatabase,"SELECT has_function_privilege('anon','public.delete_condominium_with_storage_paths(uuid,bigint,text)','EXECUTE');"),"f");
   assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.delete_condominium_with_storage_paths(uuid,bigint,text)','EXECUTE');"),"t");
+  assert.equal(psql(testDatabase,"SELECT has_function_privilege('anon','public.claim_condominium_storage_cleanup(uuid,uuid,integer)','EXECUTE');"),"f");
+  assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.claim_condominium_storage_cleanup(uuid,uuid,integer)','EXECUTE');"),"t");
 
   console.log(JSON.stringify({status:"PASS",postgres:17,database:testDatabase,assertions:[
-    "snapshot returns structured and legacy Storage paths deduplicated",
+    "delete transaction persists normalized Storage outbox items before cascading document deletion",
+    "lost delete-RPC response is recovered from the workspace outbox without the cleanup ID",
+    "active leases prevent duplicate claims and expired leases can be reclaimed",
+    "stale lease acknowledgements are rejected",
+    "partial acknowledgements retry only unconfirmed paths",
+    "lost acknowledgement response does not re-delete completed paths",
+    "private outbox tables are inaccessible directly to authenticated",
+    "outbox RPC ACL excludes anon and grants authenticated",
     "out-of-workspace and conflicting paths fail before deletion",
     "delete-first blocks concurrent INSERT until FK rejects it",
     "insert-first blocks deletion until the new path is included",
     "update-first blocks deletion until the replacement path is included",
-    "RPC ACL excludes anon and grants authenticated",
     "all tests run in a disposable local database"
   ]},null,2));
 } finally {

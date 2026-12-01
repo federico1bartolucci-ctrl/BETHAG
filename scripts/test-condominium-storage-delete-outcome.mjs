@@ -3,31 +3,142 @@ import { readFile } from "node:fs/promises";
 import {
   collectCondominiumStoragePaths,
   deleteCondominiumWithStorageCleanup,
-  parseCondominiumStorageDeletionSnapshot,
+  parseCondominiumStorageDeletionJob,
+  drainCondominiumStorageCleanupOutbox,
 } from "../src/lib/condominiumStorageDeletion.mjs";
 
 const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).padStart(12, "0");
 
 {
-  assert.deepEqual(parseCondominiumStorageDeletionSnapshot({
+  const cleanupId = uuid(8001);
+  assert.deepEqual(parseCondominiumStorageDeletionJob({
     databaseDeleted: true,
-    storagePaths: ["workspace/condo/a.pdf", " workspace/condo/b.pdf "],
-  }), ["workspace/condo/a.pdf", "workspace/condo/b.pdf"]);
-  assert.deepEqual(parseCondominiumStorageDeletionSnapshot({
-    databaseDeleted: true, storagePaths: [],
-  }), []);
+    cleanupId,
+    storagePathCount: 2,
+    cleanupStatus: "pending",
+  }), { cleanupId, storagePathCount: 2, cleanupStatus: "pending" });
   assert.throws(
-    () => parseCondominiumStorageDeletionSnapshot({databaseDeleted:false,storagePaths:[]}),
-    /invalid committed Storage snapshot/,
+    () => parseCondominiumStorageDeletionJob({
+      databaseDeleted: true, cleanupId, storagePathCount: 0, cleanupStatus: "pending",
+    }),
+    /malformed durable cleanup metadata/,
   );
   assert.throws(
-    () => parseCondominiumStorageDeletionSnapshot({databaseDeleted:true,storagePaths:[""]}),
-    /malformed Storage path/,
+    () => parseCondominiumStorageDeletionJob({
+      databaseDeleted: false, cleanupId, storagePathCount: 2, cleanupStatus: "pending",
+    }),
+    /invalid committed cleanup job/,
   );
-  assert.throws(
-    () => parseCondominiumStorageDeletionSnapshot({databaseDeleted:true,storagePaths:[null]}),
-    /malformed Storage path/,
-  );
+}
+
+{
+  const jobId = uuid(8101);
+  const leaseToken = uuid(8102);
+  const acknowledgements = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true, jobId, leaseToken,
+      paths: ["workspace/a.pdf", "workspace/b.pdf"], remainingCount: 2,
+    }),
+    removeBatch: async () => ({
+      data: [{ name: "workspace/a.pdf" }],
+      error: null,
+    }),
+    inspectPath: async () => ({ data: { name: "workspace/b.pdf" }, error: null }),
+    acknowledgeBatch: async (input) => {
+      acknowledgements.push(input);
+      return { completed: false, remainingCount: 1, workspacePending: true };
+    },
+  });
+  assert.equal(result.pending, true);
+  assert.deepEqual(result.failedPaths, ["workspace/b.pdf"]);
+  assert.deepEqual(acknowledgements, [{
+    jobId, leaseToken, removedPaths: ["workspace/a.pdf"], errorCode: "storage_remove_unconfirmed",
+  }]);
+}
+
+{
+  // The DELETE reached Storage, but its response was lost. A subsequent info()
+  // returning 404 proves the object is already absent and allows durable ack.
+  const jobId = uuid(8201);
+  const leaseToken = uuid(8202);
+  let objectExists = true;
+  const acknowledgements = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true, jobId, leaseToken,
+      paths: ["workspace/lost-response.pdf"], remainingCount: 1,
+    }),
+    removeBatch: async () => {
+      objectExists = false;
+      throw new Error("network response lost after Storage commit");
+    },
+    inspectPath: async () => objectExists
+      ? { data: { name: "workspace/lost-response.pdf" }, error: null }
+      : { data: null, error: { statusCode: 404 } },
+    acknowledgeBatch: async (input) => {
+      acknowledgements.push(input);
+      return { completed: true, remainingCount: 0, workspacePending: false };
+    },
+  });
+  assert.equal(result.pending, false);
+  assert.deepEqual(result.failedPaths, []);
+  assert.deepEqual(acknowledgements[0].removedPaths, ["workspace/lost-response.pdf"]);
+  assert.equal(acknowledgements[0].errorCode, null);
+}
+
+{
+  // The database acknowledgement commits but its HTTP response is lost.
+  // The next hydration sees no pending job and does not delete the path twice.
+  const jobId = uuid(8301);
+  const leaseToken = uuid(8302);
+  let acknowledgementCommitted = false;
+  let removeCalls = 0;
+  const first = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 1,
+    claimNext: async () => ({
+      claimed: true, jobId, leaseToken,
+      paths: ["workspace/ack-response-lost.pdf"], remainingCount: 1,
+    }),
+    removeBatch: async (paths) => {
+      removeCalls += 1;
+      return { data: paths.map((name) => ({ name })), error: null };
+    },
+    acknowledgeBatch: async () => {
+      acknowledgementCommitted = true;
+      throw new Error("ack response lost after commit");
+    },
+  });
+  assert.equal(first.pending, true);
+  assert.ok(first.errorCodes.includes("outbox_ack_failed"));
+  const second = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    maxBatches: 1,
+    claimNext: async () => ({ claimed: false, pending: !acknowledgementCommitted }),
+    removeBatch: async () => { removeCalls += 1; return { data: [], error: null }; },
+    acknowledgeBatch: async () => ({ completed: true, remainingCount: 0, workspacePending: false }),
+  });
+  assert.equal(second.pending, false);
+  assert.equal(removeCalls, 1);
+}
+
+{
+  const pendingLease = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    maxBatches: 1,
+    claimNext: async () => ({ claimed: false, pending: true }),
+    removeBatch: async () => ({ data: [], error: null }),
+    acknowledgeBatch: async () => ({ completed: true, remainingCount: 0, workspacePending: false }),
+  });
+  assert.equal(pendingLease.pending, true);
 }
 
 
@@ -366,14 +477,18 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const deletionMigration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261201190000_atomic_condominium_delete_storage_snapshot.sql", import.meta.url), "utf8");
+  const outboxMigration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261201200000_durable_condominium_storage_cleanup_outbox.sql", import.meta.url), "utf8");
 
   const start = backend.indexOf("export async function deleteCondominium(");
   const end = backend.indexOf("export async function deleteCondominiumUnit(", start);
   assert.ok(start >= 0 && end > start, "Backend condominium delete function must exist.");
   const backendBody = backend.slice(start, end);
-  assert.ok(backend.includes('import { parseCondominiumStorageDeletionSnapshot, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";'));
+  assert.ok(backend.includes('import { parseCondominiumStorageDeletionJob, drainCondominiumStorageCleanupOutbox } from "./condominiumStorageDeletion.mjs";'));
   assert.ok(backendBody.includes('rpc("delete_condominium_with_storage_paths"'));
-  assert.ok(backendBody.includes("parseCondominiumStorageDeletionSnapshot(data)"));
+  assert.ok(backendBody.includes("parseCondominiumStorageDeletionJob(data)"));
+  assert.ok(backendBody.includes("runCondominiumStorageCleanupRecovery(workspaceId, deletionJob.cleanupId, 5)"));
+  assert.ok(backend.includes("runCondominiumStorageCleanupRecovery(workspaceId, null, 1)"),
+    "workspace hydration must retry durable cleanup after a lost delete-RPC response");
   assert.equal(backendBody.includes("collectCondominiumStoragePaths"), false,
     "the client must not scan document pages outside the atomic deletion RPC");
   assert.equal(backendBody.includes('.from("documents")'), false,
@@ -390,10 +505,16 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   assert.ok(deletionMigration.includes("CREATE OR REPLACE FUNCTION public.delete_condominium_with_storage_paths"));
   assert.ok(deletionMigration.includes("SECURITY DEFINER\nSET search_path TO ''"));
   assert.ok(deletionMigration.includes("FOR UPDATE"));
-  assert.ok(deletionMigration.includes("jsonb_agg(DISTINCT collected.path ORDER BY collected.path)"));
   assert.ok(deletionMigration.includes("PERFORM private.delete_condominium"));
   assert.ok(deletionMigration.includes("GRANT EXECUTE ON FUNCTION public.delete_condominium_with_storage_paths(uuid, bigint, text)"));
   assert.ok(deletionMigration.includes("TO authenticated"));
+  assert.ok(outboxMigration.includes("CREATE TABLE private.condominium_storage_cleanup_jobs"));
+  assert.ok(outboxMigration.includes("CREATE TABLE private.condominium_storage_cleanup_items"));
+  assert.ok(outboxMigration.includes("CREATE OR REPLACE FUNCTION public.claim_condominium_storage_cleanup"));
+  assert.ok(outboxMigration.includes("CREATE OR REPLACE FUNCTION public.acknowledge_condominium_storage_cleanup"));
+  assert.ok(outboxMigration.includes("lease_expires_at"));
+  assert.ok(outboxMigration.includes("REVOKE ALL ON TABLE"));
+  assert.ok(outboxMigration.includes("GRANT EXECUTE ON FUNCTION public.claim_condominium_storage_cleanup(uuid, uuid, integer)\n  TO authenticated"));
   assert.ok(packageJson.scripts.test.includes("test-condominium-storage-delete-outcome.mjs"));
 }
 

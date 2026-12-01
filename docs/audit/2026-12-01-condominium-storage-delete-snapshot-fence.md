@@ -28,3 +28,8 @@ The application no longer scans document pages outside the deletion transaction.
 ## Safety
 
 No QA/Production access or writes, no R2/Storage calls, no canonical migration changes, no merge, deploy, reset, or manual workflow dispatch.
+
+
+## Durable outbox follow-up — 2026-12-01
+
+The previously documented lost-RPC-response gap is addressed in the descendant change documented in `2026-12-01-condominium-storage-cleanup-outbox.md`. The deletion transaction now commits a normalized private cleanup job/items alongside the condominium deletion; bounded claim/ack RPCs recover it after a lost response. The new exact-head PostgreSQL and runtime tests are required before treating this follow-up as certified. The original snapshot-fence CI remains evidence only for its own SHA.
