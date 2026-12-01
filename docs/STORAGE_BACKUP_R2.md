@@ -163,3 +163,8 @@ The runtime regression reproduces the previous acceptance of unsupported names s
 The streaming restore parser now rejects duplicate JSON object property names inside each manifest entry before calling JSON.parse. JavaScript's native parser otherwise keeps only the last occurrence, making an entry with two metadata.origin properties appear to contain one property after parsing. The pre-scan compares decoded property names, so escaped-equivalent names such as origin and its Unicode-escaped spelling are also rejected. The scan is bounded to the existing 1 MiB per-entry limit and a maximum nesting depth of 64; the manifest's top-level duplicate-property check remains unchanged.
 
 Runtime coverage includes duplicate entry fields, exact duplicate nested metadata fields and escaped-equivalent nested metadata fields. The existing scripts/test-storage-restore-manifest-store.mjs test is already registered exactly once in npm test; no duplicate script registration was added. A real non-empty isolated R2-to-Supabase restore remains pending.
+
+
+## Streaming JSON nesting bound — 1 December 2026
+
+The manifest delimiter-isolation pass now enforces the same 64-level nested-container limit as the duplicate-property structural scan. The limit is checked before pushing each nested delimiter onto the scanner stack, so an attacker-controlled entry cannot make the isolation pass allocate a stack proportional to its full (up to 1 MiB) nesting depth before the later validator rejects it. Runtime coverage uses 100,000 nested arrays inside an entry smaller than the existing 1 MiB limit and verifies rejection during delimiter scanning. The manifest format and existing duplicate-property checks are unchanged.
