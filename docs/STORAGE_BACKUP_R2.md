@@ -18,14 +18,14 @@ The scheduled workflow runs every six hours and can also be manually dispatched 
 The script:
 1. Reads the Supabase bucket through its S3-compatible endpoint.
 2. Requires a Cloudflare API read token and verifies an enabled R2 Bucket Lock rule for prefix `backups/` with at least 2,592,000 seconds (30 days) of retention. If this gate is absent, it fails before writing any object.
-3. Downloads each source object, computes SHA-256, and checks the downloaded byte count against the source listing.
-4. Stores content-addressed blobs under `backups/objects/<sha256>/<generation>`. A recent copy is reused; a new generation is uploaded after 25 days so objects referenced by retained snapshots are renewed before the 30-day retention window expires. After either reuse or upload, the script reads the blob body back from R2 and recomputes its SHA-256 and byte length; matching user metadata and `Content-Length` alone are not accepted as proof of byte integrity.
+3. Streams each source object through an incremental SHA-256 and byte counter, then checks the measured byte count against the source listing. The complete object is never materialized in a Buffer.
+4. Stores content-addressed blobs under `backups/objects/<sha256>/<generation>`. A recent copy is reused; a new generation is uploaded after 25 days so objects referenced by retained snapshots are renewed before the 30-day retention window expires. For a new blob, the source is fetched again and its second response body is streamed directly to R2 with the byte length verified during the digest pass; this avoids buffering the full object while retaining a known `Content-Length`. After either reuse or upload, the script streams the blob body back from R2 and recomputes its SHA-256 and byte length; matching user metadata and `Content-Length` alone are not accepted as proof of byte integrity.
 5. Writes a timestamped JSON manifest under `backups/snapshots/`, preserving original object keys, sizes, hashes, timestamps, content headers and user metadata.
 6. Reads the manifest back from R2 and compares the bytes to verify the write.
 
 Every source, destination and source-consistency inventory uses the shared `scripts/storage-backup-list-all.mjs` paginator with an explicit 1,000-object page size. A truncated response without a valid continuation token, a missing or repeated/cyclic token, malformed page metadata or contents, or duplicate object keys aborts the run. A partial listing is never accepted as a complete snapshot. The workflow's reviewed-code path filter includes this helper, so helper-only changes trigger the backup validation workflow after integration.
 
-No source object is deleted or changed. The script does not call any delete API.
+The source-object digest pass and R2 blob read-back are streamed in bounded chunks; only the small JSON manifest is buffered in memory. A new blob requires a second source GET after its digest is known, then uploads that stream with the measured `Content-Length`. This change bounds memory but does not add multipart upload support; objects beyond the S3-compatible provider's single-PUT limit still require a separate multipart implementation. No source object is deleted or changed. The script does not call any delete API.
 
 ## Dependency security and transfer timeouts
 

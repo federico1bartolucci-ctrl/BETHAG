@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { sourceObjectSignature } from "./storage-backup-source-signature.mjs";
-import { readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
+import { readBlobBodyDigest, toStreamingBody, readAndVerifyBlobBody } from "./storage-backup-blob-integrity.mjs";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { listAllStorageObjects } from "./storage-backup-list-all.mjs";
@@ -163,11 +163,12 @@ async function main() {
     currentStage = "Supabase object read / R2 blob write and verification";
     if (!listed.Key || listed.Key.endsWith("/")) continue;
     const result = await source.send(new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key }));
-    const bytes = Buffer.from(await result.Body.transformToByteArray());
-    if (bytes.length !== Number(listed.Size)) {
+    const sourceDigest = await readBlobBodyDigest(result.Body, listed.Key);
+    const listedSize = Number(listed.Size);
+    if (!Number.isSafeInteger(listedSize) || listedSize < 0 || sourceDigest.size !== listedSize) {
       throw new Error("Source size mismatch for object key " + JSON.stringify(listed.Key));
     }
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const sha256 = sourceDigest.sha256;
     const blobPrefix = DESTINATION_PREFIX + "objects/" + sha256 + "/";
     const candidates = blobsByHash.get(sha256) || [];
     const recent = candidates
@@ -179,26 +180,35 @@ async function main() {
     if (recent) {
       blobKey = recent.Key;
       const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== bytes.length) {
+      if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== sourceDigest.size) {
         throw new Error("Existing R2 blob failed SHA-256/size metadata verification for " + blobKey);
       }
       const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      await readAndVerifyBlobBody(stored.Body, sha256, bytes.length, blobKey);
+      await readAndVerifyBlobBody(stored.Body, sha256, sourceDigest.size, blobKey);
       reused += 1;
     } else {
       blobKey = blobPrefix + snapshotId;
+      // The digest pass above consumed its source stream. Fetch a fresh stream for
+      // upload so the content-addressed key is known without buffering the object.
+      const uploadSource = await source.send(new GetObjectCommand({ Bucket: SOURCE_BUCKET, Key: listed.Key }));
+      if (uploadSource.ContentLength !== undefined && uploadSource.ContentLength !== null &&
+          Number(uploadSource.ContentLength) !== sourceDigest.size) {
+        throw new Error("Source size changed between digest and upload for object key " +
+          JSON.stringify(listed.Key));
+      }
+      const uploadBody = toStreamingBody(uploadSource.Body, listed.Key);
       await destination.send(new PutObjectCommand({
-        Bucket: destinationBucket, Key: blobKey, Body: bytes,
-        ContentLength: bytes.length,
-        ContentType: result.ContentType || "application/octet-stream",
+        Bucket: destinationBucket, Key: blobKey, Body: uploadBody,
+        ContentLength: sourceDigest.size,
+        ContentType: uploadSource.ContentType || result.ContentType || "application/octet-stream",
         Metadata: { sha256 }
       }));
       const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== bytes.length) {
+      if (head.Metadata?.sha256 !== sha256 || Number(head.ContentLength) !== sourceDigest.size) {
         throw new Error("New R2 blob failed SHA-256/size metadata verification for " + blobKey);
       }
       const stored = await destination.send(new GetObjectCommand({ Bucket: destinationBucket, Key: blobKey }));
-      await readAndVerifyBlobBody(stored.Body, sha256, bytes.length, blobKey);
+      await readAndVerifyBlobBody(stored.Body, sha256, sourceDigest.size, blobKey);
       copied += 1;
       const group = blobsByHash.get(sha256) || [];
       group.push({ Key: blobKey, LastModified: new Date() });
@@ -208,7 +218,7 @@ async function main() {
     manifestObjects.push({
       key: listed.Key,
       blob_key: blobKey,
-      size: bytes.length,
+      size: sourceDigest.size,
       sha256,
       etag: listed.ETag || null,
       last_modified: listed.LastModified?.toISOString?.() || null,
