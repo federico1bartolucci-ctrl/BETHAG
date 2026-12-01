@@ -93,6 +93,21 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   ], "keyset pagination must not skip later rows when an earlier row is deleted");
 }
 
+// Null/malformed successful-looking pages and non-UUID IDs fail closed.
+{
+  await assert.rejects(
+    () => collectCondominiumStoragePaths(async () => null),
+    /malformed page/,
+  );
+  await assert.rejects(
+    () => collectCondominiumStoragePaths(async () => [
+      { id: "not-a-uuid", file_path: "workspace/condo/a.pdf" },
+    ]),
+    /valid UUID cursor/,
+  );
+  assert.deepEqual(await collectCondominiumStoragePaths(async () => []), []);
+}
+
 // Duplicate or non-advancing cursors must abort before deletion.
 {
   await assert.rejects(
@@ -338,6 +353,10 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   assert.match(backendBody, /\.gt\("id",\s*cursor\)/);
   assert.match(backendBody, /\.order\("id",\s*\{\s*ascending:\s*true\s*\}\)/);
   assert.match(backendBody, /\.limit\(pageSize\)/);
+  assert.match(backendBody, /if\s*\(!Array\.isArray\(data\)\)/,
+    "a null or malformed successful-looking page must not be coerced to an empty result");
+  assert.doesNotMatch(backendBody, /return data\s*\?\?\s*\[\]/,
+    "the production page loader must fail closed on null data");
   assert.doesNotMatch(backendBody, /\.range\(offset,/,
     "condominium Storage cleanup must not use offset pagination");
   assert.match(deletion, /row\?\.data\?\.storagePath/);
