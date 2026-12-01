@@ -133,7 +133,7 @@ const verifiedObjects = payloads.map(([key, bytes], index) => ({
   });
   const legacyGuardAccepted = (key) =>
     typeof key === "string" && key.length > 0 &&
-    !key.startsWith("/") && !key.endsWith("/") && !key.includes("\\\\");
+    !key.startsWith("/") && !key.endsWith("/") && !key.includes("\\");
   const reproduced = "workspace-a/../workspace-b/private.pdf";
   assert.equal(legacyGuardAccepted(reproduced), true,
     "the previous manifest key guard accepted a dot-dot segment");
@@ -143,7 +143,7 @@ const verifiedObjects = payloads.map(([key, bytes], index) => ({
     "workspace-a//private.pdf",
     "workspace-a/private.pdf/",
     "/workspace-a/private.pdf",
-    "workspace-a\\\\private.pdf",
+    "workspace-a\\private.pdf",
     "workspace-a/" + String.fromCharCode(0) + "private.pdf",
   ]) {
     assert.throws(
