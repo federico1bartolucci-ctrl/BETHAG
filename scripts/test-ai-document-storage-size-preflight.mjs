@@ -103,6 +103,17 @@ assert.equal(missingMetadataEtag.status, 502);
 assert.equal(missingMetadataEtag.code, "AI_DOCUMENT_STORAGE_IDENTITY_UNAVAILABLE");
 assert.equal(missingMetadataEtagStorage.calls.signed, 0);
 
+const weakMetadataEtagStorage = fakeStorage({ size: 4, etag: 'W/"source-etag-v1"' });
+const weakMetadataEtag = await downloadAiDocumentWithByteLimit(
+  weakMetadataEtagStorage,
+  async () => { throw new Error("must not fetch"); },
+  "workspace-a/invoice.pdf",
+  0,
+);
+assert.equal(weakMetadataEtag.allowed, false);
+assert.equal(weakMetadataEtag.code, "AI_DOCUMENT_STORAGE_IDENTITY_UNAVAILABLE");
+assert.equal(weakMetadataEtagStorage.calls.signed, 0);
+
 const signedUrlErrorStorage = fakeStorage({ size: 4, signedUrlError: new Error("private signing detail") });
 const signedUrlError = await downloadAiDocumentWithByteLimit(
   signedUrlErrorStorage,
