@@ -62,13 +62,6 @@ assert.throws(
 );
 console.log("PASS runtime: the previous jurisdiction concatenation can select an attacker host; the validated builder rejects it.");
 
-for (const [label, value] of [
-  ["backup account ID", "normalizeCloudflareR2AccountId(required(\"R2_ACCOUNT_ID\"))"],
-  ["restore account ID", "normalizeCloudflareR2AccountId(required(\"R2_ACCOUNT_ID\"))"],
-]) {
-  assert.ok(value.includes("normalizeCloudflareR2AccountId"));
-}
-
 const backup = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
 const restore = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
