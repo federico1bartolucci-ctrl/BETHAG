@@ -40,3 +40,22 @@ All tests use local mocks; no live Supabase, QA, Production or Storage calls.
 - No SQL or migration changes.
 - No QA/Production access or writes.
 - No merge, deploy, reset or manual workflow dispatch.
+
+
+## Additional audit finding — concurrent workspace reassignment
+
+The assigned and unassigned request lists are fetched as separate PostgREST queries in parallel. Each query has its own database snapshot. If an unassigned request is assigned to the selected workspace while those requests are in flight, the assigned query can observe the row after the update while the unassigned query observes it before the update. Each keyset scan correctly rejects duplicate IDs within its own pages, but the previous final concatenation did not deduplicate across the two result sets. The same registration request could therefore appear twice in the administrator's list.
+
+### Correction
+
+- Merge both result sets by immutable request ID.
+- Prefer the assigned row for the selected workspace when the two snapshots disagree.
+- Preserve the existing active-condominium name filter for unassigned requests.
+
+### Runtime regression
+
+The existing test-portal-registration-request-pagination.mjs now supplies the same request ID in the assigned and unassigned snapshots, reproducing the reassignment race. It asserts exactly one visible row and that the selected-workspace assigned representation wins. The test remains registered exactly once in npm test.
+
+### Remaining consistency boundary
+
+This client-side deduplication prevents duplicate display. It does not create a transactionally consistent snapshot across the independent queries; a reassignment that occurs between both snapshots can still make a row absent from both result sets until the next refresh. Eliminating that omission requires a single server-side query/RPC snapshot and is not claimed by this correction.
