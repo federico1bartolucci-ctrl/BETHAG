@@ -71,6 +71,9 @@ The current Production and QA inventory query returned zero objects in `bethag-d
 
 ## Guarded restore utility
 
+`--apply` additionally requires `SUPABASE_QA_S3_ENDPOINT` to identify the actual QA project endpoint. Supply this endpoint value from the protected operator configuration; it is not a QA credential and the restore utility does not contact QA. If the QA endpoint is unavailable or matches the Production endpoint, the apply path refuses to start. Dry-run does not require this value because it never constructs or contacts a Supabase target client.
+
+
 `scripts/restore-supabase-storage-from-r2.mjs` implements a fail-closed restore flow.
 
 Safety properties:
@@ -83,7 +86,7 @@ Safety properties:
 - The utility never deletes or overwrites existing objects. A same-key object with mismatched bytes, an unknown key, or a folder marker requires operator investigation and a separately prepared empty recovery bucket.
 - After an interrupted apply, rerun the exact same manifest against the same recovery target. Do not switch manifests or run two restores concurrently against one target bucket.
 - `--apply` additionally requires `RESTORE_CONFIRM_TARGET` to equal the exact target bucket name.
-- The target uses a separate set of `SUPABASE_RESTORE_S3_*` credentials and endpoint. Its Supabase project host must differ from the original source project's host; the original `bethag-documents` bucket is explicitly forbidden.
+- The target uses a separate set of `SUPABASE_RESTORE_S3_*` credentials and endpoint. For `--apply`, `SUPABASE_QA_S3_ENDPOINT` is also mandatory as a read-only exclusion guard: the recovery project host must differ from both the Production source endpoint (`SUPABASE_S3_ENDPOINT`) and the QA endpoint. Missing, malformed, or duplicate Production/QA/recovery project identities fail before the Cloudflare lookup or any S3 client is constructed. Endpoint values must be exact HTTPS `<project-ref>.supabase.co/storage/v1/s3` URLs without credentials, ports, query strings or fragments. The QA endpoint is compared locally only; no QA credentials, API calls or writes are used. The original `bethag-documents` bucket is explicitly forbidden.
 - The tool does not create buckets, alter policies, restore database rows, or change Production/QA configuration.
 
 Dry-run example (requires only the existing R2 backup secrets; no Supabase recovery project or recovery credentials are contacted):
@@ -95,6 +98,8 @@ node scripts/restore-supabase-storage-from-r2.mjs --dry-run --manifest-key backu
 Guarded apply example, only after a separate recovery bucket has been created and reviewed:
 
 ```sh
+SUPABASE_QA_S3_ENDPOINT=https://<qa-project-ref>.supabase.co/storage/v1/s3 \
+SUPABASE_RESTORE_S3_ENDPOINT=https://<recovery-project-ref>.supabase.co/storage/v1/s3 \
 RESTORE_CONFIRM_TARGET=<empty-recovery-bucket> node scripts/restore-supabase-storage-from-r2.mjs --apply --manifest-key backups/snapshots/<snapshot-id>.json --target-bucket <empty-recovery-bucket>
 ```
 
