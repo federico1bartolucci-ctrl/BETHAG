@@ -130,6 +130,29 @@ try {
   assert.equal(psql(testDatabase,"SELECT count(*) FROM public.condominiums WHERE id='"+condo1+"';"),"0");
   assert.equal(psql(testDatabase,"SELECT count(*) FROM public.documents WHERE condominium_id='"+condo1+"';"),"0");
 
+  const firstClaim=claimOutbox(workspace,snap.cleanupId,1);
+  assert.equal(firstClaim.claimed,true);
+  assert.deepEqual(firstClaim.paths,[workspace+"/condo/a.pdf"]);
+  const unclaimedAckSql="BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); DO $unclaimed$ DECLARE m text; BEGIN BEGIN PERFORM public.acknowledge_condominium_storage_cleanup('"+snap.cleanupId+"','"+firstClaim.leaseToken+"',ARRAY['"+workspace+"/condo/b.pdf']::text[],NULL); RAISE EXCEPTION 'EXPECTED_UNCLAIMED_PATH_REJECTION'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS m=MESSAGE_TEXT; IF m<>'CONDOMINIUM_STORAGE_CLEANUP_ACK_PATH_NOT_PENDING' THEN RAISE; END IF; END; END $unclaimed$; COMMIT;";
+  psql(testDatabase,unclaimedAckSql);
+  const competingClaim=claimOutbox(workspace,snap.cleanupId);
+  assert.deepEqual(competingClaim,{claimed:false,pending:true},
+    "an active lease must prevent a second worker from claiming the same batch");
+  const partialAck=ackOutbox(snap.cleanupId,firstClaim.leaseToken,[workspace+"/condo/a.pdf"],"storage_remove_unconfirmed");
+  assert.equal(partialAck.completed,false);
+  assert.equal(partialAck.remainingCount,1);
+  assert.equal(partialAck.workspacePending,true);
+  const retryClaim=claimOutbox(workspace,snap.cleanupId);
+  assert.equal(retryClaim.claimed,true);
+  assert.deepEqual(retryClaim.paths,[workspace+"/condo/b.pdf"],
+    "a retry must contain only paths not durably acknowledged");
+  const finalAck=ackOutbox(snap.cleanupId,retryClaim.leaseToken,[workspace+"/condo/b.pdf"],null);
+  assert.equal(finalAck.completed,true);
+  assert.equal(finalAck.remainingCount,0);
+  assert.equal(finalAck.workspacePending,false);
+  assert.equal(psql(testDatabase,"SELECT status FROM private.condominium_storage_cleanup_jobs WHERE id='"+snap.cleanupId+"';"),"completed");
+  assert.equal(psql(testDatabase,"SELECT count(*) FROM private.condominium_storage_cleanup_items WHERE job_id='"+snap.cleanupId+"';"),"0");
+
   // Simulate a committed delete whose RPC response is discarded by the caller.
   // The only recovery input is the durable workspace outbox.
   const condoLostResponse="30000000-0000-4000-8000-000000000008";
@@ -163,30 +186,6 @@ try {
   assert.equal(psql(testDatabase,"SELECT has_function_privilege('anon','public.claim_condominium_storage_cleanup(uuid,uuid,integer)','EXECUTE');"),"f");
   assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.claim_condominium_storage_cleanup(uuid,uuid,integer)','EXECUTE');"),"t");
   assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.acknowledge_condominium_storage_cleanup(uuid,uuid,text[],text)','EXECUTE');"),"t");
-
-
-  const firstClaim=claimOutbox(workspace,snap.cleanupId,1);
-  assert.equal(firstClaim.claimed,true);
-  assert.deepEqual(firstClaim.paths,[workspace+"/condo/a.pdf"]);
-  const unclaimedAckSql="BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); DO $unclaimed$ DECLARE m text; BEGIN BEGIN PERFORM public.acknowledge_condominium_storage_cleanup('"+snap.cleanupId+"','"+firstClaim.leaseToken+"',ARRAY['"+workspace+"/condo/b.pdf']::text[],NULL); RAISE EXCEPTION 'EXPECTED_UNCLAIMED_PATH_REJECTION'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS m=MESSAGE_TEXT; IF m<>'CONDOMINIUM_STORAGE_CLEANUP_ACK_PATH_NOT_PENDING' THEN RAISE; END IF; END; END $unclaimed$; COMMIT;";
-  psql(testDatabase,unclaimedAckSql);
-  const competingClaim=claimOutbox(workspace,snap.cleanupId);
-  assert.deepEqual(competingClaim,{claimed:false,pending:true},
-    "an active lease must prevent a second worker from claiming the same batch");
-  const partialAck=ackOutbox(snap.cleanupId,firstClaim.leaseToken,[workspace+"/condo/a.pdf"],"storage_remove_unconfirmed");
-  assert.equal(partialAck.completed,false);
-  assert.equal(partialAck.remainingCount,1);
-  assert.equal(partialAck.workspacePending,true);
-  const retryClaim=claimOutbox(workspace,snap.cleanupId);
-  assert.equal(retryClaim.claimed,true);
-  assert.deepEqual(retryClaim.paths,[workspace+"/condo/b.pdf"],
-    "a retry must contain only paths not durably acknowledged");
-  const finalAck=ackOutbox(snap.cleanupId,retryClaim.leaseToken,[workspace+"/condo/b.pdf"],null);
-  assert.equal(finalAck.completed,true);
-  assert.equal(finalAck.remainingCount,0);
-  assert.equal(finalAck.workspacePending,false);
-  assert.equal(psql(testDatabase,"SELECT status FROM private.condominium_storage_cleanup_jobs WHERE id='"+snap.cleanupId+"';"),"completed");
-  assert.equal(psql(testDatabase,"SELECT count(*) FROM private.condominium_storage_cleanup_items WHERE job_id='"+snap.cleanupId+"';"),"0");
 
   psql(testDatabase,"INSERT INTO public.condominiums(id,workspace_id,legacy_id) VALUES ('"+condo2+"','"+workspace+"',2); INSERT INTO public.documents(workspace_id,condominium_id,file_path) VALUES ('"+workspace+"','"+condo2+"','other-workspace/private.pdf');");
   psql(testDatabase,"SELECT set_config('request.jwt.claim.sub','"+userId+"',false); DO $a$ DECLARE m text; BEGIN BEGIN PERFORM public.delete_condominium_with_storage_paths('"+workspace+"',2,NULL); RAISE EXCEPTION 'EXPECTED'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS m=MESSAGE_TEXT; IF m<>'CONDOMINIUM_STORAGE_PATH_OUTSIDE_WORKSPACE' THEN RAISE EXCEPTION 'UNEXPECTED: %',m; END IF; END; IF NOT EXISTS(SELECT 1 FROM public.condominiums WHERE id='"+condo2+"') OR NOT EXISTS(SELECT 1 FROM public.documents WHERE condominium_id='"+condo2+"') THEN RAISE EXCEPTION 'INVALID_PATH_DELETE_COMMITTED'; END IF; END $a$;");
