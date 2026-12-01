@@ -380,11 +380,6 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
     "the client must not read document pages outside the atomic deletion RPC");
   assert.equal(backendBody.includes('rpc("delete_condominium"'), false,
     "the Storage-aware path must not use the legacy void deletion RPC");
-  assert.match(backendBody, /parseCondominiumStorageDeletionSnapshot\\(data\\)/);
-  assert.doesNotMatch(backendBody, /collectCondominiumStoragePaths|from\\(["']documents["']\\)/,
-    "the client must not scan document pages outside the atomic deletion RPC");
-  assert.doesNotMatch(backendBody, /rpc\\("delete_condominium"/,
-    "the Storage-aware path must not use the legacy void deletion RPC");
 
   assert.match(upload, /export function getUnconfirmedStorageRemovalPaths/);
   assert.match(deletion, /import\s*\{\s*getUnconfirmedStorageRemovalPaths\s*\}\s*from\s*["']\.\/documentStorageUpload\.js["']/);
