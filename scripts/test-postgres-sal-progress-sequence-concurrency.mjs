@@ -95,6 +95,22 @@ psql("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_
   sal3 + "','" + workspace + "','" + condominium + "','" + work + "',3,'2026-03-10',70);"
 );
 
+const firstOnlyWork = "77777777-7777-4777-8777-777777777771";
+psql("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ('" +
+  firstOnlyWork + "','" + workspace + "','" + condominium + "','2026-01-01','2026-12-31');");
+expectedSqlFailure(
+  "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) " +
+  "VALUES ('" + workspace + "','" + condominium + "','" + firstOnlyWork + "',5,'2026-01-10',10);",
+  /Il primo SAL deve essere numerato 1/i,
+);
+psql("INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) " +
+  "VALUES ('" + workspace + "','" + condominium + "','" + firstOnlyWork + "',1,'2026-01-10',10);");
+assert.equal(
+  psql("SELECT progress_no FROM public.condominium_work_progress WHERE work_id='" + firstOnlyWork + "';"),
+  "1",
+  "the first persisted SAL must be number 1",
+);
+
 const firstSql = "BEGIN;" +
   "UPDATE public.condominium_work_progress SET percentage=50 WHERE id='" + sal1 + "';" +
   "SELECT 'BETHAG_SAL_PARENT_LOCK_HELD';" +
