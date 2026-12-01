@@ -9,6 +9,7 @@ import {
 } from "./storage-restore-target-inventory.mjs";
 import { readStagedRestoreObjects, stageVerifiedRestoreObjects } from "./storage-restore-staging.mjs";
 import { createRestoreManifestStore } from "./storage-restore-manifest-store.mjs";
+import { assertSafeRestoreTarget } from "./storage-restore-target-safety.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -27,12 +28,6 @@ function arg(name) {
 
 function hasFlag(name) {
   return process.argv.includes(name);
-}
-
-function endpoint(value, label) {
-  const url = new URL(value);
-  if (url.protocol !== "https:") throw new Error(label + " must use HTTPS");
-  return url.toString().replace(/\/$/, "");
 }
 
 async function readManifest(client, bucket, key) {
@@ -64,18 +59,18 @@ async function main() {
   const cloudflareToken = required("CLOUDFLARE_R2_READ_TOKEN");
   let recoveryEndpoint;
   if (apply) {
-    const sourceSupabaseEndpoint = endpoint(required("SUPABASE_S3_ENDPOINT"), "SUPABASE_S3_ENDPOINT");
-    recoveryEndpoint = endpoint(required("SUPABASE_RESTORE_S3_ENDPOINT"), "SUPABASE_RESTORE_S3_ENDPOINT");
-    if (!sourceSupabaseEndpoint.endsWith("/storage/v1/s3") ||
-        !recoveryEndpoint.endsWith("/storage/v1/s3")) {
-      throw new Error("Supabase S3 endpoints must end exactly with /storage/v1/s3");
-    }
-    if (new URL(sourceSupabaseEndpoint).host === new URL(recoveryEndpoint).host) {
-      throw new Error("Recovery endpoint must belong to a separate Supabase project; Production/QA restore is forbidden");
-    }
-    if (targetBucket === (process.env.SUPABASE_STORAGE_BUCKET || "bethag-documents")) {
-      throw new Error("Restore target must not be the original Supabase Storage bucket");
-    }
+    const sourceSupabaseEndpoint = required("SUPABASE_S3_ENDPOINT");
+    const qaSupabaseEndpoint = required("SUPABASE_QA_S3_ENDPOINT");
+    const configuredRecoveryEndpoint = required("SUPABASE_RESTORE_S3_ENDPOINT");
+    const safeTarget = assertSafeRestoreTarget({
+      sourceEndpoint: sourceSupabaseEndpoint,
+      qaEndpoint: qaSupabaseEndpoint,
+      recoveryEndpoint: configuredRecoveryEndpoint,
+      targetBucket,
+      sourceBucket,
+      originalBucket: process.env.SUPABASE_STORAGE_BUCKET?.trim() || "bethag-documents",
+    });
+    recoveryEndpoint = safeTarget.recoveryEndpoint;
   }
 
   stage = "R2 bucket jurisdiction lookup";
