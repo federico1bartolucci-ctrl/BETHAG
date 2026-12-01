@@ -16,6 +16,17 @@ const OBJECT_PREFIX = "backups/objects/";
 // Keep in sync with Supabase Storage src/storage/limits.ts isValidKey().
 const VALID_SUPABASE_STORAGE_OBJECT_KEY = /^[A-Za-z0-9_/!.*'() &$=@;:+,?-]*$/;
 
+export function isValidSupabaseStorageObjectKey(key) {
+  if (typeof key !== "string" || key.length === 0 ||
+      !VALID_SUPABASE_STORAGE_OBJECT_KEY.test(key) || key.startsWith("/") ||
+      key.endsWith("/") || key.includes("\\") || /[\u0000-\u001f\u007f]/.test(key)) {
+    return false;
+  }
+  return key.split("/").every((segment) =>
+    segment.length > 0 && segment !== "." && segment !== ".."
+  );
+}
+
 function isJsonWhitespace(char) {
   return char === " " || char === "\t" || char === "\r" || char === "\n";
 }
@@ -331,9 +342,7 @@ class ManifestStreamParser {
 
 function validateManifestEntry(entry) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
-      typeof entry.key !== "string" || !entry.key ||
-      !VALID_SUPABASE_STORAGE_OBJECT_KEY.test(entry.key) || entry.key.startsWith("/") ||
-      entry.key.endsWith("/") || entry.key.includes("\\") ||
+      !isValidSupabaseStorageObjectKey(entry.key) ||
       typeof entry.blob_key !== "string" || !entry.blob_key.startsWith(OBJECT_PREFIX) ||
       !/^[a-f0-9]{64}\/[A-Za-z0-9T._-]+$/.test(entry.blob_key.slice(OBJECT_PREFIX.length)) ||
       !/^[a-f0-9]{64}$/.test(entry.sha256) ||
