@@ -29,24 +29,31 @@ function sortByCreatedAt(rows) {
 function mockClient({
   assignedRows = [],
   unassignedRows = [],
+  condominiumRows = [],
   insertBeforeAssignedPage = null,
   insertRows = [],
   deleteBeforeAssignedPage = null,
   deleteIds = [],
   failAssignedPage = null,
   invalidAssignedPage = null,
+  failCondominiumPage = null,
+  invalidCondominiumPage = null,
 } = {}) {
-  const records = { assigned: assignedRows.slice(), unassigned: unassignedRows.slice() };
+  const records = { assigned: assignedRows.slice(), unassigned: unassignedRows.slice(), condominiums: condominiumRows.slice() };
   const requests = [];
-  const pageNumbers = { assigned: 0, unassigned: 0 };
+  const pageNumbers = { assigned: 0, unassigned: 0, condominiums: 0 };
   const client = {
     from(table) {
-      const state = { table, workspace: undefined, statuses: undefined, orders: [], idCursor: null };
-      const kind = () => state.workspace === null ? "unassigned" : "assigned";
+      const state = { table, workspace: undefined, statuses: undefined, archivedAt: undefined, orders: [], idCursor: null };
+      const kind = () => table === "condominiums" ? "condominiums" : state.workspace === null ? "unassigned" : "assigned";
       const query = {
         select() { return query; },
         eq(column, value) { if (column === "workspace_id") state.workspace = value; return query; },
-        is(column, value) { if (column === "workspace_id") state.workspace = value; return query; },
+        is(column, value) {
+          if (column === "workspace_id") state.workspace = value;
+          if (column === "archived_at") state.archivedAt = value;
+          return query;
+        },
         in(column, value) { if (column === "status") state.statuses = value; return query; },
         order(column, options) { state.orders.push([column, options]); return query; },
         gt(column, value) { if (column === "id") state.idCursor = value; return query; },
@@ -65,6 +72,7 @@ function mockClient({
           requests.push({
             table,
             workspace: state.workspace,
+            archivedAt: state.archivedAt,
             statuses: state.statuses,
             orders: state.orders.slice(),
             cursor: state.idCursor,
@@ -73,15 +81,29 @@ function mockClient({
             kind: requestKind,
             pageNumber,
           });
-          if (requestKind === "assigned" && pageNumber === failAssignedPage) {
+          if (
+            (requestKind === "assigned" && pageNumber === failAssignedPage) ||
+            (requestKind === "condominiums" && pageNumber === failCondominiumPage)
+          ) {
             return Promise.resolve({ data: null, error: new Error("page failed") });
           }
-          if (requestKind === "assigned" && pageNumber === invalidAssignedPage) {
+          if (
+            (requestKind === "assigned" && pageNumber === invalidAssignedPage) ||
+            (requestKind === "condominiums" && pageNumber === invalidCondominiumPage)
+          ) {
             return Promise.resolve({ data: null, error: null });
           }
 
-          const rows = records[requestKind]
-            .filter((row) => state.statuses?.includes(row.status))
+          let rows = records[requestKind];
+          if (requestKind === "condominiums") {
+            rows = rows.filter((row) =>
+              row.workspace_id === state.workspace &&
+              (state.archivedAt === undefined || row.archived_at === state.archivedAt)
+            );
+          } else {
+            rows = rows.filter((row) => state.statuses?.includes(row.status));
+          }
+          rows = rows
             .filter((row) => state.idCursor === null || compareIds(row.id, state.idCursor) > 0)
             .sort((a, b) => compareIds(a.id, b.id));
           return Promise.resolve({ data: rows.slice(from, to + 1), error: null });
@@ -122,11 +144,12 @@ const secondAssigned = [
   { id: "assigned-1001", workspace_id: "workspace-1", status: "email_mismatch", created_at: "2026-11-03T00:00:00Z" },
 ];
 const unassigned = [
-  { id: "unassigned-0001", workspace_id: null, status: "pending", created_at: "2026-11-04T00:00:00Z" },
+  { id: "unassigned-0001", workspace_id: null, condominium_name: "Condominio A", status: "pending", created_at: "2026-11-04T00:00:00Z" },
 ];
 const { client, requests } = mockClient({
   assignedRows: [...firstAssigned, ...secondAssigned],
   unassignedRows: unassigned,
+  condominiumRows: [{ id: "condo-1", workspace_id: "workspace-1", name: "Condominio A", archived_at: null }],
 });
 const rows = await loadPortalRegistrationRequests(client, "workspace-1");
 assert.equal(rows.length, 1003, "assigned requests beyond the 1,000-row cap and unassigned requests must be retained");
@@ -140,6 +163,10 @@ assert.equal(assignedPages[0].cursor, null);
 assert.equal(assignedPages[1].cursor, "assigned-0999", "the next page must continue strictly after the last ID");
 const unassignedFirst = requests.find((r) => r.kind === "unassigned");
 assert.equal(unassignedFirst.workspace, null, "unassigned query must preserve its null-workspace scope");
+const condominiumPage = requests.find((r) => r.kind === "condominiums");
+assert.equal(condominiumPage.workspace, "workspace-1", "active condominium names must be loaded for the selected workspace");
+assert.equal(condominiumPage.archivedAt, null, "archived condominiums must not make unrelated unassigned requests visible");
+assert.deepEqual(condominiumPage.orders, [["id", { ascending: true }]], "workspace condominium names must use bounded keyset pagination");
 assert.deepEqual(unassignedFirst.orders, [["id", { ascending: true }]], "unassigned pagination must use immutable ID ordering");
 assert.equal(rows[0].id, "unassigned-0001", "combined requests must remain newest first");
 assert.equal(rows[1].id, "assigned-1000", "newer assigned requests must precede older ones");
@@ -224,3 +251,70 @@ await assert.rejects(
 );
 
 console.log("Portal-registration request keyset pagination and concurrent-mutation regressions passed.");
+
+
+// RLS can expose unassigned requests for every workspace managed by the same user.
+// The client must narrow that RLS-visible set to condominium names in the active workspace.
+const rlsVisibleUnassigned = [
+  { id: "unassigned-a", workspace_id: null, condominium_name: "  CONDOMINIO A ", status: "pending", created_at: "2026-11-05T00:00:00Z" },
+  { id: "unassigned-b", workspace_id: null, condominium_name: "Condominio B", status: "pending", created_at: "2026-11-06T00:00:00Z" },
+  { id: "unassigned-archived", workspace_id: null, condominium_name: "Condominio C", status: "pending", created_at: "2026-11-07T00:00:00Z" },
+  { id: "unassigned-unmatched", workspace_id: null, condominium_name: "Condominio D", status: "pending", created_at: "2026-11-08T00:00:00Z" },
+];
+const multiWorkspaceCondominiums = [
+  { id: "condo-a", workspace_id: "workspace-1", name: "Condominio A", archived_at: null },
+  { id: "condo-a-duplicate", workspace_id: "workspace-1", name: "Condominio A", archived_at: null },
+  { id: "condo-b", workspace_id: "workspace-2", name: "Condominio B", archived_at: null },
+  { id: "condo-a-duplicate-other-workspace", workspace_id: "workspace-2", name: "Condominio A", archived_at: null },
+  { id: "condo-c-archived", workspace_id: "workspace-1", name: "Condominio C", archived_at: "2026-10-01T00:00:00Z" },
+];
+assert.ok(rlsVisibleUnassigned.some((row) => row.id === "unassigned-b"),
+  "the fixture reproduces an RLS-visible request belonging only to another managed workspace");
+const scopedClient = mockClient({
+  unassignedRows: rlsVisibleUnassigned,
+  condominiumRows: multiWorkspaceCondominiums,
+});
+const scopedRows = await loadPortalRegistrationRequests(scopedClient.client, "workspace-1");
+assert.deepEqual(scopedRows.map((row) => row.id), ["unassigned-a"],
+  "workspace A must see only unassigned requests matching its active condominium names");
+assert.ok(!scopedRows.some((row) => row.id === "unassigned-b"),
+  "a request matching only workspace B must not appear in workspace A's panel");
+assert.ok(!scopedRows.some((row) => row.id === "unassigned-archived"),
+  "an archived condominium must not expose its old unassigned request");
+assert.ok(!scopedRows.some((row) => row.id === "unassigned-unmatched"),
+  "an unassigned request with no active condominium match must remain hidden");
+
+// Same-name requests remain visible where the name exists, allowing intentional manual resolution.
+const workspaceBScoped = await loadPortalRegistrationRequests(
+  mockClient({
+    unassignedRows: rlsVisibleUnassigned,
+    condominiumRows: multiWorkspaceCondominiums,
+  }).client,
+  "workspace-2",
+);
+assert.deepEqual(workspaceBScoped.map((row) => row.id), ["unassigned-b", "unassigned-a"],
+  "a same-name ambiguous request remains visible in both matching workspaces, but B-only requests stay in B");
+
+// If the selected workspace's condominium scope cannot be read, fail closed.
+const condominiumScopeFailure = mockClient({
+  unassignedRows: rlsVisibleUnassigned,
+  condominiumRows: multiWorkspaceCondominiums,
+  failCondominiumPage: 1,
+});
+await assert.rejects(
+  loadPortalRegistrationRequests(condominiumScopeFailure.client, "workspace-1"),
+  /page failed/,
+  "a failed workspace-condominium query must not fall back to the broader RLS-visible unassigned set",
+);
+const malformedCondominiumScope = mockClient({
+  unassignedRows: rlsVisibleUnassigned,
+  condominiumRows: multiWorkspaceCondominiums,
+  invalidCondominiumPage: 1,
+});
+await assert.rejects(
+  loadPortalRegistrationRequests(malformedCondominiumScope.client, "workspace-1"),
+  /Pagina richieste portale non valida/,
+  "a malformed workspace-condominium page must fail closed",
+);
+
+console.log("Portal-registration unassigned-request workspace-scope regression: PASS");
