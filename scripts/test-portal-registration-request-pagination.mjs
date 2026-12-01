@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { loadPortalRegistrationRequests } from "../src/lib/portalRegistrationRequestPagination.ts";
+import { getPortalRegistrationRequestsForWorkspace, loadPortalRegistrationRequests, startPortalRegistrationRequestLoad } from "../src/lib/portalRegistrationRequestPagination.ts";
 
 const source = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -224,3 +224,84 @@ await assert.rejects(
 );
 
 console.log("Portal-registration request keyset pagination and concurrent-mutation regressions passed.");
+
+
+// Workspace-context isolation for the administrator registration-request panel.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const workspaceA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const workspaceB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const workspaceC = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const requestA = { id: "request-a", workspace_id: workspaceA, status: "pending" };
+const requestB = { id: "request-b", workspace_id: workspaceB, status: "pending" };
+let snapshot = { workspaceId: workspaceA, rows: [requestA] };
+const loadErrors = [];
+
+const delayedB = deferred();
+const workspaceBLoad = startPortalRegistrationRequestLoad({
+  workspaceId: workspaceB,
+  load: () => delayedB.promise,
+  onSnapshot: (next) => { snapshot = next; },
+  onError: (error) => { loadErrors.push(error); },
+});
+assert.deepEqual(snapshot, { workspaceId: workspaceB, rows: [] },
+  "switching workspaces must synchronously clear the previous workspace's rows");
+assert.deepEqual(getPortalRegistrationRequestsForWorkspace(snapshot, workspaceB, true), [],
+  "the new workspace must show no old rows while its request is pending");
+assert.deepEqual(getPortalRegistrationRequestsForWorkspace(snapshot, workspaceA, true), [],
+  "the previous workspace's rows must be hidden immediately after the context changes");
+assert.deepEqual(getPortalRegistrationRequestsForWorkspace(snapshot, workspaceB, false), [],
+  "non-administrators must never receive registration-request rows");
+
+delayedB.resolve([requestB]);
+await workspaceBLoad.promise;
+assert.deepEqual(getPortalRegistrationRequestsForWorkspace(snapshot, workspaceB, true), [requestB],
+  "only the completed current-workspace result may become visible");
+
+// A late response from a cancelled workspace-A request must not overwrite B.
+const delayedA = deferred();
+const workspaceALoad = startPortalRegistrationRequestLoad({
+  workspaceId: workspaceA,
+  load: () => delayedA.promise,
+  onSnapshot: (next) => { snapshot = next; },
+  onError: (error) => { loadErrors.push(error); },
+});
+workspaceALoad.cancel();
+const delayedBRefresh = deferred();
+const workspaceBRefresh = startPortalRegistrationRequestLoad({
+  workspaceId: workspaceB,
+  load: () => delayedBRefresh.promise,
+  onSnapshot: (next) => { snapshot = next; },
+  onError: (error) => { loadErrors.push(error); },
+});
+delayedA.resolve([requestA]);
+await workspaceALoad.promise;
+assert.deepEqual(snapshot, { workspaceId: workspaceB, rows: [] },
+  "a late cancelled response must not restore rows from the previous workspace");
+delayedBRefresh.resolve([requestB]);
+await workspaceBRefresh.promise;
+assert.deepEqual(getPortalRegistrationRequestsForWorkspace(snapshot, workspaceB, true), [requestB]);
+
+const failedLoad = deferred();
+const workspaceCLoad = startPortalRegistrationRequestLoad({
+  workspaceId: workspaceC,
+  load: () => failedLoad.promise,
+  onSnapshot: (next) => { snapshot = next; },
+  onError: (error) => { loadErrors.push(error); },
+});
+assert.deepEqual(snapshot, { workspaceId: workspaceC, rows: [] },
+  "a failed workspace refresh must start from an empty snapshot");
+failedLoad.reject(new Error("workspace C request failed"));
+await workspaceCLoad.promise;
+assert.deepEqual(snapshot, { workspaceId: workspaceC, rows: [] },
+  "a failed refresh must leave the current workspace empty, not retain another workspace's data");
+assert.equal(loadErrors.length, 1);
+console.log("Portal-registration workspace-context isolation regression: PASS");
