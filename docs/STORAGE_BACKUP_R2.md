@@ -141,3 +141,7 @@ The runtime regression proves malformed user metadata, duplicate case-insensitiv
 Before any source staging or target write, the restore manifest parser validates every value that will be serialized as an HTTP header. Optional Content-Type, Cache-Control, Content-Disposition, Content-Encoding and Content-Language values are checked with Node's HTTP header-value validator. User metadata keys are checked as valid `x-amz-meta-*` header names and values are checked for invalid header characters. Empty-string `expires` values are rejected; the backup writer emits `null` when Expires is absent and otherwise emits canonical ISO-8601 UTC.
 
 This prevents a malformed header in a later manifest entry from failing only when its PutObject is serialized, after earlier objects have already been restored. Runtime tests cover invalid names, CR/LF/NUL header values, all five optional HTTP metadata fields and empty Expires. A real non-empty isolated recovery drill remains pending.
+
+## Cloudflare R2 endpoint validation
+
+The backup and restore utilities accept only a 32-character hexadecimal Cloudflare account ID and the documented R2 jurisdiction values: `default`, `eu`, `us`, `fedramp`, or `fedramp-high`. The S3 endpoint is built by the shared `scripts/storage-r2-endpoint.mjs` helper; do not construct it by concatenating an API response into a hostname. Unknown jurisdiction values fail closed before an R2 S3 client is created.
