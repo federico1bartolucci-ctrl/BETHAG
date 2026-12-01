@@ -32,6 +32,17 @@ const secondEdit = validateWorkProgressSequence({
 });
 assert.equal(firstEdit.percentage, 50);
 assert.equal(secondEdit.percentage, 30);
+assert.throws(
+  () => validateWorkProgressSequence({
+    rows: [],
+    progressNo: 5,
+    progressDate: "2026-01-10",
+    percentage: 10,
+    isNew: true,
+  }),
+  /numerazione dei SAL deve essere progressiva/,
+  "the first SAL must start at number 1",
+);
 const combined = snapshot.map((row) => ({
   ...row,
   percentage: row.progress_no === 1
@@ -116,6 +127,23 @@ console.log("PASS: stale concurrent SAL edits reproduce a cumulative inversion; 
       "('44444444-4444-4444-8444-444444444442',$1,$2,$3,2,'2026-02-10',50)," +
       "('44444444-4444-4444-8444-444444444443',$1,$2,$3,3,'2026-03-10',70)",
       [workspace, condominium, work],
+    );
+
+    const firstOnlyWork = "77777777-7777-4777-8777-777777777771";
+    await db.query(
+      "INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ($1,$2,$3,'2026-01-01','2026-12-31')",
+      [firstOnlyWork, workspace, condominium],
+    );
+    await assert.rejects(
+      db.query(
+        "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) VALUES ($1,$2,$3,5,'2026-01-10',10)",
+        [workspace, condominium, firstOnlyWork],
+      ),
+      /Il primo SAL deve essere numerato 1/i,
+    );
+    await db.query(
+      "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) VALUES ($1,$2,$3,1,'2026-01-10',10)",
+      [workspace, condominium, firstOnlyWork],
     );
 
     await assert.rejects(
