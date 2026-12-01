@@ -7,6 +7,21 @@ const migrationName = "20261129093000_enforce_condominium_work_progress_sequence
 const migrationPath = "supabase/rebuild/proposed-forward-migrations/" + migrationName;
 const migration = await readFile(migrationPath, "utf8");
 const canonicalFiles = await readdir("supabase/migrations");
+const postgresConcurrencySource = await readFile("scripts/test-postgres-sal-progress-sequence-concurrency.mjs", "utf8");
+assert.match(
+  migration,
+  /CREATE OR REPLACE FUNCTION public\.validate_condominium_work_progress_sequence\(\)[\s\S]*?LANGUAGE plpgsql\s+VOLATILE/,
+  "the child trigger must be VOLATILE so post-lock validation obtains a fresh READ COMMITTED snapshot",
+);
+assert.match(
+  migration,
+  /CREATE OR REPLACE FUNCTION public\.validate_condominium_work_progress_parent_update\(\)[\s\S]*?LANGUAGE plpgsql\s+VOLATILE/,
+  "the parent trigger must be VOLATILE so post-lock validation obtains a fresh READ COMMITTED snapshot",
+);
+assert.match(postgresConcurrencySource, /child-insert-first parent-update race/);
+assert.match(postgresConcurrencySource, /parent-update-first child-insert race/);
+assert.match(postgresConcurrencySource, /wait_event_type='Lock'/);
+
 
 const snapshot = [
   { progress_no: 1, progress_date: "2026-01-10", percentage: 30 },
