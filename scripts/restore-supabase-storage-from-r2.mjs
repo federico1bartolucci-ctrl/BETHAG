@@ -8,6 +8,7 @@ import {
   assertRestoreTargetComplete,
 } from "./storage-restore-target-inventory.mjs";
 import { withStorageRestoreClientLifecycle, fetchStorageRestoreMetadataWithTimeout } from "./storage-restore-client-lifecycle.mjs";
+import { createStorageRestoreS3RequestHandlerOptions } from "./storage-restore-s3-request-handler.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -121,7 +122,8 @@ async function main() {
     createR2Client: () => new S3Client({
       endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
       region: "auto",
-      credentials: { accessKeyId: r2AccessKey, secretAccessKey: r2Secret }
+      credentials: { accessKeyId: r2AccessKey, secretAccessKey: r2Secret },
+      requestHandler: createStorageRestoreS3RequestHandlerOptions(),
     }),
     createSupabaseClient: apply ? () => new S3Client({
       endpoint: recoveryEndpoint,
@@ -130,7 +132,8 @@ async function main() {
       credentials: {
         accessKeyId: required("SUPABASE_RESTORE_S3_ACCESS_KEY_ID"),
         secretAccessKey: required("SUPABASE_RESTORE_S3_SECRET_ACCESS_KEY")
-      }
+      },
+      requestHandler: createStorageRestoreS3RequestHandlerOptions(),
     }) : undefined,
     run: async ({ r2, supabase }) => {
     const manifest = await readManifest(r2, sourceBucket, manifestKey);
