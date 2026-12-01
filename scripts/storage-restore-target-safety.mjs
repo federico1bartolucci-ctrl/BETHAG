@@ -1,4 +1,12 @@
 const S3_PATH = "/storage/v1/s3";
+const VALID_SUPABASE_BUCKET_NAME = /^[A-Za-z0-9_!.*'() &$=@;:+,?-]*$/;
+
+function isValidSupabaseBucketName(value) {
+  // Keep this aligned with Supabase Storage's current isValidBucketName:
+  // https://github.com/supabase/storage/blob/226fd753d9d7a3f81e840e649678f3a4080eafcb/src/storage/limits.ts
+  return typeof value === "string" && value.length > 0 && value.length < 101 &&
+    value === value.trim() && VALID_SUPABASE_BUCKET_NAME.test(value);
+}
 
 function parseSupabaseS3Endpoint(value, label) {
   if (typeof value !== "string" || !value.trim() || value !== value.trim()) {
@@ -47,8 +55,7 @@ export function assertSafeRestoreTarget({
     throw new Error("Recovery endpoint must not match the QA project");
   }
 
-  if (typeof targetBucket !== "string" || !targetBucket || targetBucket !== targetBucket.trim() ||
-      targetBucket.includes("/") || targetBucket.includes("\\") ||
+  if (!isValidSupabaseBucketName(targetBucket) ||
       typeof sourceBucket !== "string" || !sourceBucket.trim() ||
       typeof originalBucket !== "string" || !originalBucket.trim()) {
     throw new TypeError("Restore target and source bucket names must be non-empty valid names");
