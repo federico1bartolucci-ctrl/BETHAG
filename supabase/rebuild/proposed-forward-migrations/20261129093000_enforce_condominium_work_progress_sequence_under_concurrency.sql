@@ -94,9 +94,14 @@ BEGIN
       ORDER BY progress_no DESC
       LIMIT 1;
 
-      IF FOUND AND NEW.progress_no <> v_previous_no + 1 THEN
+      IF FOUND THEN
+        IF NEW.progress_no <> v_previous_no + 1 THEN
+          RAISE EXCEPTION USING ERRCODE = '23514',
+            MESSAGE = 'La numerazione dei SAL deve essere progressiva';
+        END IF;
+      ELSIF NEW.progress_no <> 1 THEN
         RAISE EXCEPTION USING ERRCODE = '23514',
-          MESSAGE = 'La numerazione dei SAL deve essere progressiva';
+          MESSAGE = 'Il primo SAL deve essere numerato 1';
       END IF;
     END IF;
   END IF;
