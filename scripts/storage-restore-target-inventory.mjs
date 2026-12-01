@@ -15,14 +15,20 @@ function validateClient(client, bucket, ListObjectsV2Command) {
   }
 }
 
-function validateManifestObjects(manifestObjects) {
+export function validateRestoreManifestObjects(manifestObjects) {
   if (!Array.isArray(manifestObjects)) {
     throw new TypeError("Restore target verification requires a manifest object array");
   }
   const expected = new Map();
   for (const item of manifestObjects) {
+    const key = typeof item?.key === "string" ? item.key : "";
+    const segments = key.split("/");
+    const hasUnsafeSegment = segments.some((segment) =>
+      segment.length === 0 || segment === "." || segment === ".."
+    );
     if (!item || typeof item.key !== "string" || item.key.length === 0 ||
         item.key.startsWith("/") || item.key.endsWith("/") || item.key.includes("\\") ||
+        hasUnsafeSegment || /[\u0000-\u001f\u007f]/.test(key) ||
         !/^[a-f0-9]{64}$/.test(item.sha256) ||
         !Number.isSafeInteger(item.size) || item.size < 0) {
       throw new Error("Restore manifest contains an invalid object entry");
@@ -191,7 +197,7 @@ export async function inspectExistingRestoreTarget({
   if (typeof GetObjectCommand !== "function" || typeof readBodyBytes !== "function") {
     throw new TypeError("Restore target verification requires GetObject and body-reader functions");
   }
-  const expected = validateManifestObjects(manifestObjects);
+  const expected = validateRestoreManifestObjects(manifestObjects);
   const targetObjects = await listRestoreTargetObjects(client, bucket, ListObjectsV2Command, { maxKeys });
   const existingKeys = new Set();
 
@@ -298,7 +304,7 @@ export async function assertRestoreTargetComplete({
     throw new TypeError("Restore completion verification requires GetObject and body-reader functions");
   }
 
-  const expected = validateManifestObjects(manifestObjects);
+  const expected = validateRestoreManifestObjects(manifestObjects);
   const targetObjects = await listRestoreTargetObjects(client, bucket, ListObjectsV2Command, { maxKeys });
   const targetKeys = new Set(targetObjects.map((item) => item.Key));
 
