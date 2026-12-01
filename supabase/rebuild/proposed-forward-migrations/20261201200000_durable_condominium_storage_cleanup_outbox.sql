@@ -44,6 +44,7 @@ CREATE TABLE private.condominium_storage_cleanup_items (
       'storage_info_unavailable'
     )),
   removed_at timestamptz,
+  claimed_lease_token uuid,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (job_id, storage_path)
 );
@@ -91,7 +92,7 @@ BEGIN
   IF p_workspace_id IS NULL OR p_legacy_id IS NULL THEN
     RAISE EXCEPTION 'CONDOMINIUM_DELETE_SCOPE_REQUIRED';
   END IF;
-  IF NOT private.can_manage_workspace_module(p_workspace_id, 'condomini') THEN
+  IF private.can_manage_workspace_module(p_workspace_id, 'condomini') IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'Operazione non autorizzata';
   END IF;
 
@@ -221,7 +222,7 @@ BEGIN
   -- Workspace hydration can run for read-only collaborators/residents.
   -- Unauthorized callers receive no job and learn nothing about the outbox.
   IF auth.uid() IS NULL
-     OR NOT private.can_manage_workspace_module(p_workspace_id, 'condomini') THEN
+     OR private.can_manage_workspace_module(p_workspace_id, 'condomini') IS DISTINCT FROM true THEN
     RETURN jsonb_build_object('claimed', false, 'pending', false);
   END IF;
 
@@ -267,7 +268,8 @@ BEGIN
   WITH claimed_items AS (
     UPDATE private.condominium_storage_cleanup_items i
     SET attempt_count = i.attempt_count + 1,
-        last_error_code = NULL
+        last_error_code = NULL,
+        claimed_lease_token = v_lease_token
     WHERE i.job_id = v_job_id
       AND i.removed_at IS NULL
       AND i.storage_path IN (
@@ -345,7 +347,7 @@ BEGIN
   WHERE j.id = p_job_id
   FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'CONDOMINIUM_STORAGE_CLEANUP_JOB_NOT_FOUND'; END IF;
-  IF NOT private.can_manage_workspace_module(v_job.workspace_id, 'condomini') THEN
+  IF private.can_manage_workspace_module(v_job.workspace_id, 'condomini') IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'Operazione non autorizzata';
   END IF;
   IF v_job.status <> 'processing'
@@ -362,6 +364,7 @@ BEGIN
       WHERE i.job_id = p_job_id
         AND i.storage_path = requested.path
         AND i.removed_at IS NULL
+        AND i.claimed_lease_token = p_lease_token
     )
   ) THEN
     RAISE EXCEPTION 'CONDOMINIUM_STORAGE_CLEANUP_ACK_PATH_NOT_PENDING';
@@ -369,14 +372,18 @@ BEGIN
 
   UPDATE private.condominium_storage_cleanup_items i
   SET removed_at = clock_timestamp(),
-      last_error_code = NULL
+      last_error_code = NULL,
+      claimed_lease_token = NULL
   WHERE i.job_id = p_job_id
     AND i.storage_path = ANY(p_removed_paths)
     AND i.removed_at IS NULL;
 
   UPDATE private.condominium_storage_cleanup_items i
-  SET last_error_code = p_error_code
-  WHERE i.job_id = p_job_id AND i.removed_at IS NULL;
+  SET last_error_code = p_error_code,
+      claimed_lease_token = NULL
+  WHERE i.job_id = p_job_id
+    AND i.removed_at IS NULL
+    AND i.claimed_lease_token = p_lease_token;
 
   SELECT count(*)::integer INTO v_remaining
   FROM private.condominium_storage_cleanup_items i

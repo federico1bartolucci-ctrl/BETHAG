@@ -60,12 +60,12 @@ function authCall(sql) {
     "SELECT set_config('request.jwt.claim.sub','"+userId+"',true);",
     sql+";",
     "COMMIT;"
-  ].join("\\n"));
+  ].join("\n"));
 }
-function claimOutbox(workspaceId,cleanupId=null) {
+function claimOutbox(workspaceId,cleanupId=null,batchSize=1000) {
   const cleanupArg=cleanupId ? "'"+cleanupId+"'" : "NULL";
   return extractJson(authCall(
-    "SELECT public.claim_condominium_storage_cleanup('"+workspaceId+"',"+cleanupArg+",1000)"
+    "SELECT public.claim_condominium_storage_cleanup('"+workspaceId+"',"+cleanupArg+","+batchSize+")"
   ));
 }
 function ackOutbox(jobId,leaseToken,paths,errorCode=null) {
@@ -165,9 +165,11 @@ try {
   assert.equal(psql(testDatabase,"SELECT has_function_privilege('authenticated','public.acknowledge_condominium_storage_cleanup(uuid,uuid,text[],text)','EXECUTE');"),"t");
 
 
-  const firstClaim=claimOutbox(workspace,snap.cleanupId);
+  const firstClaim=claimOutbox(workspace,snap.cleanupId,1);
   assert.equal(firstClaim.claimed,true);
-  assert.deepEqual(firstClaim.paths,[workspace+"/condo/a.pdf",workspace+"/condo/b.pdf"]);
+  assert.deepEqual(firstClaim.paths,[workspace+"/condo/a.pdf"]);
+  const unclaimedAckSql="BEGIN; SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','"+userId+"',true); DO $unclaimed$ DECLARE m text; BEGIN BEGIN PERFORM public.acknowledge_condominium_storage_cleanup('"+snap.cleanupId+"','"+firstClaim.leaseToken+"',ARRAY['"+workspace+"/condo/b.pdf']::text[],NULL); RAISE EXCEPTION 'EXPECTED_UNCLAIMED_PATH_REJECTION'; EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS m=MESSAGE_TEXT; IF m<>'CONDOMINIUM_STORAGE_CLEANUP_ACK_PATH_NOT_PENDING' THEN RAISE; END IF; END; END $unclaimed$; COMMIT;";
+  psql(testDatabase,unclaimedAckSql);
   const competingClaim=claimOutbox(workspace,snap.cleanupId);
   assert.deepEqual(competingClaim,{claimed:false,pending:true},
     "an active lease must prevent a second worker from claiming the same batch");

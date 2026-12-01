@@ -47,3 +47,11 @@ Recovery is automatic when the administrator next opens or refreshes the workspa
 - Isolated PR branch and disposable loopback PostgreSQL test database only.
 - No QA/Production access or writes; no R2/Storage calls in this audit.
 - No merge, deploy, reset or manual workflow dispatch.
+
+
+## Follow-up hardening from exact-head review
+
+- Item rows now carry the current `claimed_lease_token`; acknowledgement is restricted to the exact batch claimed under that lease. A caller cannot acknowledge a different still-pending path from the same job.
+- Workspace permission checks use `IS DISTINCT FROM true` so a NULL permission result fails closed.
+- The client drain continues through multiple bounded batches for a targeted cleanup job instead of stopping after the first successful partial batch.
+- PostgreSQL tests verify that an unclaimed path cannot be acknowledged and that a reclaimed lease cannot use the stale token.

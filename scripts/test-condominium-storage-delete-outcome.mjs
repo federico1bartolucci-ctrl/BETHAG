@@ -131,6 +131,43 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
 }
 
 {
+  const jobId = uuid(8401);
+  const leaseTokens = [uuid(8402), uuid(8403)];
+  let claimIndex = 0;
+  const removed = [];
+  const result = await drainCondominiumStorageCleanupOutbox({
+    workspaceId: "workspace",
+    cleanupId: jobId,
+    maxBatches: 2,
+    batchSize: 1,
+    claimNext: async () => {
+      if (claimIndex === 0) {
+        claimIndex += 1;
+        return { claimed: true, jobId, leaseToken: leaseTokens[0], paths: ["workspace/batch-a.pdf"], remainingCount: 2 };
+      }
+      if (claimIndex === 1) {
+        claimIndex += 1;
+        return { claimed: true, jobId, leaseToken: leaseTokens[1], paths: ["workspace/batch-b.pdf"], remainingCount: 1 };
+      }
+      return { claimed: false, pending: false };
+    },
+    removeBatch: async (paths) => {
+      removed.push(...paths);
+      return { data: paths.map((name) => ({ name })), error: null };
+    },
+    acknowledgeBatch: async ({ removedPaths }) => ({
+      completed: removedPaths[0] === "workspace/batch-b.pdf",
+      remainingCount: removedPaths[0] === "workspace/batch-b.pdf" ? 0 : 1,
+      workspacePending: removedPaths[0] !== "workspace/batch-b.pdf",
+    }),
+  });
+  assert.equal(result.pending, false);
+  assert.equal(result.processedBatches, 2);
+  assert.equal(result.completedJobs, 1);
+  assert.deepEqual(removed, ["workspace/batch-a.pdf", "workspace/batch-b.pdf"]);
+}
+
+{
   const pendingLease = await drainCondominiumStorageCleanupOutbox({
     workspaceId: "workspace",
     maxBatches: 1,

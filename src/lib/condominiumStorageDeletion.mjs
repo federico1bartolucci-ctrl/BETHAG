@@ -222,7 +222,7 @@ export async function drainCondominiumStorageCleanupOutbox({
     }
     if (acknowledgement.remainingCount > 0) {
       summary.pending = true;
-      if (remainingPaths.length || cleanupId !== null) return summary;
+      if (remainingPaths.length) return summary;
       if (batchIndex === maxBatches - 1) return summary;
       continue;
     }
