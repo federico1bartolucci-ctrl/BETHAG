@@ -129,3 +129,11 @@ The lifecycle regression is `scripts/test-storage-restore-client-lifecycle.mjs` 
 ## Restore control-plane request deadline
 
 The Cloudflare R2 bucket-jurisdiction lookup runs before the S3 clients are constructed. It uses `fetchStorageRestoreMetadataWithTimeout()` with a 30-second default deadline and a validated maximum of 120 seconds. The deadline remains active through both receipt of response headers and complete JSON body consumption: a server that sends headers promptly but stalls while streaming the body is aborted by the same deadline. A timeout fails the restore before any S3 client is constructed or any restore operation starts. The runtime regression injects both a stalled fetch and a stalled response body without contacting Cloudflare, R2, Supabase, QA, or Production. Successful responses and ordinary transport failures retain their original behavior.
+
+
+
+## Restore S3 transport deadlines — 1 December 2026
+
+Both S3 clients owned by the restore lifecycle now receive explicit Node.js request-handler options: a 10-second connection-establishment timeout, a 30-minute socket-inactivity timeout, and a 30-minute `requestTimeout` setting aligned with the backup path. The connection timeout bounds connection establishment and `socketTimeout` bounds an idle connection. Depending on the installed Smithy handler version, `requestTimeout` may be diagnostic-only unless hard timeout throwing is supported and enabled; these settings do not impose a total wall-clock limit on a stream that continues to deliver data.
+
+These S3 transport options are distinct from the 30-second Cloudflare jurisdiction HTTP deadline, which is actively aborted through JSON body consumption. The regression verifies that both S3 client factories receive fresh options with the configured values and that the test is registered exactly once. It uses local code/configuration only and does not contact R2, Supabase, QA or Production. A real non-empty isolated R2-to-Supabase restore remains a separate pending gate.
