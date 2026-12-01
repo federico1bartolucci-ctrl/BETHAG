@@ -4,7 +4,7 @@ import RegisterPage from "./RegisterPage";
 import InsurancePoliciesSection from "./InsurancePoliciesSection";
 import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
-import { loadPortalRegistrationRequests } from "./lib/portalRegistrationRequestPagination";
+import { getPortalRegistrationRequestsForWorkspace, loadPortalRegistrationRequests, startPortalRegistrationRequestLoad } from "./lib/portalRegistrationRequestPagination";
 import { analyzeCondominiumDocumentsWithAI,
   analyzeCondominiumStoredDocumentsWithAI, storeWorkspaceDocuments, deleteWorkspaceStoredFile, analyzeWorkspaceDocumentsWithAI,
   analyzeWorkspaceStoredDocumentsWithAI, storeCondominiumDocuments, claimFirstWorkspaceAdmin, confirmCondominiumCreationIntake, createCondominiumCreationIntake, deleteCondominium as deleteCondominiumBackend, deleteCondominiumMember as deleteCondominiumMemberBackend, deleteCondominiumUnit as deleteCondominiumUnitBackend, deletePortalMember as deletePortalMemberBackend, deleteCondominiumWork as deleteCondominiumWorkBackend, saveCondominiumWorkProgress as saveCondominiumWorkProgressBackend, syncCondominiumWorkDocuments as syncCondominiumWorkDocumentsBackend, recordCondominiumWorkEvent as recordCondominiumWorkEventBackend, reconcileCondominiumWork as reconcileCondominiumWorkBackend, confirmCondominiumInvoice as confirmCondominiumInvoiceBackend, deleteWorkspaceRecord as deleteWorkspaceRecordBackend, saveCondominiumMember as saveCondominiumMemberBackend, confirmCondominiumMemberTransfer as confirmCondominiumMemberTransferBackend, previewCondominiumMemberTransfer as previewCondominiumMemberTransferBackend, getMemberTransferAccountingSnapshot as getMemberTransferAccountingSnapshotBackend, closeCondominiumMemberTransfer as closeCondominiumMemberTransferBackend, saveCondominiumUnit as saveCondominiumUnitBackend, getActiveWorkspaceId, getWorkspacePlan, loadBackendState, archiveCondominium as archiveCondominiumBackend, restoreCondominium as restoreCondominiumBackend, saveCondominium as saveCondominiumBackend, syncBackendState, updateCondominiumRequestStatus } from "./lib/bethagBackend";
@@ -2323,7 +2323,7 @@ function App() {
   });
   const [condominiumMembers, setCondominiumMembers] = useState<CondominiumMember[]>(() => load(KEYS.condominiumMembers, initialCondominiumMembers));
   const [condominiumRequests, setCondominiumRequests] = useState<CondominiumRequest[]>(() => load(KEYS.condominiumRequests, initialCondominiumRequests));
-  const [registrationRequests, setRegistrationRequests] = useState<PortalRegistrationRequest[]>([]);
+  const [registrationRequestsSnapshot, setRegistrationRequestsSnapshot] = useState<{ workspaceId: string; rows: PortalRegistrationRequest[] } | null>(null);
   const [requiresPasswordSetup, setRequiresPasswordSetup] = useState(false);
   const [profile, setProfile] =
     useState<AdminProfile>(() => {
@@ -3010,22 +3010,26 @@ function App() {
     }
   };
 
+  const registrationRequests = getPortalRegistrationRequestsForWorkspace(
+    registrationRequestsSnapshot,
+    profile.workspaceId,
+    supabaseConfigured && !!supabase && sessionRole === "admin",
+  );
+
   useEffect(() => {
     if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !profile.workspaceId) {
-      setRegistrationRequests([]);
+      setRegistrationRequestsSnapshot(null);
       return;
     }
-    let cancelled = false;
-    const loadRegistrationRequests = async () => {
-      try {
-        const combined = await loadPortalRegistrationRequests(supabase, profile.workspaceId);
-        if (!cancelled) setRegistrationRequests(combined as PortalRegistrationRequest[]);
-      } catch (error) {
+    const task = startPortalRegistrationRequestLoad({
+      workspaceId: profile.workspaceId,
+      load: () => loadPortalRegistrationRequests(supabase, profile.workspaceId),
+      onSnapshot: setRegistrationRequestsSnapshot,
+      onError: (error) => {
         console.error("BETHAG portal registration requests load error", error);
-      }
-    };
-    void loadRegistrationRequests();
-    return () => { cancelled = true; };
+      },
+    });
+    return () => { task.cancel(); };
   }, [sessionRole, profile.workspaceId]);
 
   const approvePortalRegistration = async (requestId: string, memberId: string) => {
@@ -3081,7 +3085,9 @@ function App() {
       }
       return;
     }
-    setRegistrationRequests((current) => current.filter((item) => item.id !== requestId));
+    setRegistrationRequestsSnapshot((current) => current?.workspaceId === profile.workspaceId
+      ? { ...current, rows: current.rows.filter((item) => item.id !== requestId) }
+      : current);
     try {
       const backend = await loadBackendState(profile.workspaceId);
       setCondominiumMembers(backend.condominiumMembers);
