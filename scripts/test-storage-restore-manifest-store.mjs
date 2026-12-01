@@ -21,7 +21,7 @@ const tempRoot = await mkdtemp(join(tmpdir(), "bethag-restore-manifest-test-"));
 const payloads = [
   ["documents/a.pdf", Buffer.from("alpha-pdf")],
   ["documents/b.pdf", Buffer.from("bravo-pdf")],
-  ["documents/è.pdf", Buffer.from("charlie-pdf")],
+  ["documents/rapporto & allegati.pdf", Buffer.from("charlie-pdf")],
 ];
 const entries = payloads.map(([key, bytes], index) => {
   const sha256 = hash(bytes);
@@ -158,6 +158,95 @@ try {
   await assert.rejects(() => createRestoreManifestStore({
     body: Readable.from([folderBytes]), metadata: { sha256: hash(folderBytes) }, tempRoot,
   }), /invalid or unsafe object entry/);
+
+  // Supabase Storage's S3 PutObject path calls mustBeValidKey(Key) before upload.
+  // Unsupported keys must fail during manifest parsing, before source staging.
+  const invalidObjectKeys = [
+    "documents/bad#key.pdf",
+    "documents/bad%key.pdf",
+    "documents/è.pdf",
+  ];
+  let invalidKeySourceReads = 0;
+  let invalidKeyTargetCommittedWrites = 0;
+  const invalidKeyTargetObjects = new Map();
+  const invalidKeySourceClient = {
+    async send(command) {
+      invalidKeySourceReads += 1;
+      const index = entries.findIndex((item) => item.blob_key === command.input.Key);
+      assert.notEqual(index, -1);
+      return { Body: Readable.from([payloads[index][1]]) };
+    },
+  };
+  const invalidKeyTargetClient = {
+    async send(command) {
+      if (command instanceof ListObjectsV2Command) {
+        const keys = [...invalidKeyTargetObjects.keys()];
+        return { IsTruncated: false, KeyCount: keys.length, Contents: keys.map((Key) => ({ Key })) };
+      }
+      if (command instanceof PutObjectCommand) {
+        if (invalidObjectKeys.includes(command.input.Key)) {
+          throw new Error("Supabase Storage rejected an invalid object key");
+        }
+        const chunks = [];
+        for await (const chunk of command.input.Body) chunks.push(Buffer.from(chunk));
+        invalidKeyTargetObjects.set(command.input.Key, Buffer.concat(chunks));
+        invalidKeyTargetCommittedWrites += 1;
+        return {};
+      }
+      if (command instanceof GetObjectCommand) {
+        const bytes = invalidKeyTargetObjects.get(command.input.Key);
+        if (!bytes) throw new Error("NoSuchKey");
+        return {
+          ContentType: "application/pdf",
+          Metadata: { origin: "manifest-store-test" },
+          Body: Readable.from([bytes]),
+        };
+      }
+      throw new Error("Unexpected invalid-key target command");
+    },
+  };
+  for (const invalidKey of invalidObjectKeys) {
+    const invalidKeyManifest = {
+      ...manifest,
+      object_count: 2,
+      objects: [entries[0], { ...entries[1], key: invalidKey }],
+    };
+    const invalidKeyBytes = Buffer.from(JSON.stringify(invalidKeyManifest));
+    let invalidKeyStore;
+    let invalidKeyStaged;
+    try {
+      await assert.rejects(async () => {
+        invalidKeyStore = await createRestoreManifestStore({
+          body: Readable.from([invalidKeyBytes]),
+          metadata: { sha256: hash(invalidKeyBytes) },
+          tempRoot,
+        });
+        invalidKeyStaged = await stageVerifiedRestoreObjects({
+          client: invalidKeySourceClient, bucket: "r2-backups", GetObjectCommand,
+          manifestStore: invalidKeyStore, tempRoot,
+        });
+        const invalidKeyPreflight = await inspectExistingRestoreTarget({
+          client: invalidKeyTargetClient, bucket: "recovery-bucket",
+          ListObjectsV2Command, GetObjectCommand,
+          manifestStore: invalidKeyStore, readBodyDigest,
+        });
+        await restoreMissingObjects({
+          client: invalidKeyTargetClient, bucket: "recovery-bucket",
+          verifiedObjects: readStagedRestoreObjects(invalidKeyStore),
+          existingKeys: invalidKeyPreflight.existingKeys,
+          PutObjectCommand, GetObjectCommand, readBodyDigest,
+        });
+      }, /invalid or unsafe object entry/);
+      assert.equal(invalidKeySourceReads, 0,
+        "Supabase-invalid manifest keys must be rejected before any source blob read");
+      assert.equal(invalidKeyTargetCommittedWrites, 0,
+        "Supabase-invalid manifest keys must be rejected before any recovery target write");
+    } finally {
+      try { await invalidKeyStaged?.cleanup(); }
+      finally { await invalidKeyStore?.close(); }
+    }
+  }
+  console.log("PASS runtime: Supabase-invalid object keys are rejected before source staging or recovery target writes.");
 
   const invalidFormatBytes = Buffer.from(JSON.stringify(manifest));
   await assert.rejects(() => createRestoreManifestStore({
