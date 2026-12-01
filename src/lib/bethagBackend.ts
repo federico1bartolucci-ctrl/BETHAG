@@ -2009,10 +2009,10 @@ export async function deleteCondominium(workspaceId: string, legacyId: number, s
         .limit(pageSize);
 
       if (error) throw error;
-      if (data !== null && data !== undefined && !Array.isArray(data)) {
+      if (!Array.isArray(data)) {
         throw new Error("Condominium document lookup returned a malformed page.");
       }
-      return data ?? [];
+      return data;
     });
 
     return deleteCondominiumWithStorageCleanup({
