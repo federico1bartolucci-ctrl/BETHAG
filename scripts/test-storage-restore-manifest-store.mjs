@@ -135,6 +135,24 @@ try {
   }), /duplicate JSON object property/);
   console.log("PASS runtime: duplicate JSON object properties, including escaped-equivalent nested metadata keys, are rejected before restore staging.");
 
+  // The delimiter-isolation pass must enforce the same depth ceiling before
+  // it allocates a stack proportional to an attacker-controlled nested value.
+  const excessiveNestingDepth = 100_000;
+  const excessiveNestedValue = "[".repeat(excessiveNestingDepth) + "0" + "]".repeat(excessiveNestingDepth);
+  const excessiveNestingEntryJson = baseEntryJson.slice(0, -1) + ',"extension":' + excessiveNestedValue + "}";
+  const excessiveNestingBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"excessive-nesting","object_count":1,"objects":[' +
+    excessiveNestingEntryJson + "]}",
+  );
+  assert.ok(excessiveNestingBytes.byteLength < 1024 * 1024,
+    "the deep-nesting regression must stay within the existing per-entry byte limit");
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([excessiveNestingBytes]),
+    metadata: { sha256: hash(excessiveNestingBytes) },
+    tempRoot,
+  }), /maximum JSON nesting depth during streaming scan/);
+  console.log("PASS runtime: deeply nested manifest values are rejected by the delimiter scan at the configured depth before unbounded stack growth.");
+
   const folderMarker = { ...manifest, object_count: 1, objects: [{ ...entries[0], key: "empty-folder/" }] };
   const folderBytes = Buffer.from(JSON.stringify(folderMarker));
   await assert.rejects(() => createRestoreManifestStore({
