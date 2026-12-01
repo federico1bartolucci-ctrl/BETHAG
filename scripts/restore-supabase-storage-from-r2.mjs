@@ -7,6 +7,7 @@ import {
   restoreMissingObjects,
   assertRestoreTargetComplete,
 } from "./storage-restore-target-inventory.mjs";
+import { withStorageRestoreClientLifecycle, fetchStorageRestoreMetadataWithTimeout } from "./storage-restore-client-lifecycle.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -102,30 +103,36 @@ async function main() {
   stage = "R2 bucket jurisdiction lookup";
   const metadataUrl = "https://api.cloudflare.com/client/v4/accounts/" +
     encodeURIComponent(accountId) + "/r2/buckets/" + encodeURIComponent(sourceBucket);
-  const metadataResponse = await fetch(metadataUrl, {
-    headers: { Authorization: "Bearer " + cloudflareToken, Accept: "application/json" }
-  });
-  const metadata = await metadataResponse.json().catch(() => null);
+  const { metadataResponse, metadata } = await fetchStorageRestoreMetadataWithTimeout(
+    fetch,
+    metadataUrl,
+    { headers: { Authorization: "Bearer " + cloudflareToken, Accept: "application/json" } },
+    undefined,
+    async (response) => ({
+      metadataResponse: response,
+      metadata: await response.json().catch(() => null),
+    }),
+  );
   if (!metadataResponse.ok || metadata?.success !== true || !metadata.result?.jurisdiction) {
     throw new Error("Unable to verify R2 bucket jurisdiction; refusing to guess endpoint");
   }
   const jurisdiction = metadata.result.jurisdiction;
-  const r2 = new S3Client({
-    endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
-    region: "auto",
-    credentials: { accessKeyId: r2AccessKey, secretAccessKey: r2Secret }
-  });
-  const supabase = apply ? new S3Client({
-    endpoint: recoveryEndpoint,
-    region: required("SUPABASE_RESTORE_S3_REGION"),
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: required("SUPABASE_RESTORE_S3_ACCESS_KEY_ID"),
-      secretAccessKey: required("SUPABASE_RESTORE_S3_SECRET_ACCESS_KEY")
-    }
-  }) : undefined;
-
-  try {
+  const summary = await withStorageRestoreClientLifecycle({
+    createR2Client: () => new S3Client({
+      endpoint: "https://" + accountId + (jurisdiction === "default" ? "" : "." + jurisdiction) + ".r2.cloudflarestorage.com",
+      region: "auto",
+      credentials: { accessKeyId: r2AccessKey, secretAccessKey: r2Secret }
+    }),
+    createSupabaseClient: apply ? () => new S3Client({
+      endpoint: recoveryEndpoint,
+      region: required("SUPABASE_RESTORE_S3_REGION"),
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: required("SUPABASE_RESTORE_S3_ACCESS_KEY_ID"),
+        secretAccessKey: required("SUPABASE_RESTORE_S3_SECRET_ACCESS_KEY")
+      }
+    }) : undefined,
+    run: async ({ r2, supabase }) => {
     const manifest = await readManifest(r2, sourceBucket, manifestKey);
     const seenKeys = new Set();
     const verified = [];
@@ -185,7 +192,7 @@ async function main() {
       restoreStats = { ...writeStats, targetWasEmpty };
     }
 
-    console.log(JSON.stringify({
+    return {
       status: apply ? "RESTORE_VERIFIED" : "DRY_RUN_PASS",
       snapshot_id: manifest.snapshot_id,
       manifest_key: manifestKey,
@@ -199,11 +206,11 @@ async function main() {
         ? (restoreStats.targetWasEmpty ? "EMPTY_TARGET_VERIFIED" : "MATCHING_PARTIAL_RESTORE_VERIFIED")
         : "NOT_RUN_DRY_RUN",
       target_was_empty: apply ? restoreStats.targetWasEmpty : null
-    }, null, 2));
-  } finally {
-    r2.destroy();
-    supabase?.destroy();
-  }
+    };
+    }
+  });
+  // Do not announce success until both SDK clients have been destroyed.
+  console.log(JSON.stringify(summary, null, 2));
 }
 
 main().catch((error) => {

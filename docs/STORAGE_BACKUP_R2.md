@@ -117,3 +117,15 @@ The first successful snapshot on 26 November 2026 contains zero objects because 
 - Restore dry-run: supported using only existing R2 backup credentials; it verifies manifest and blob integrity without contacting Supabase.
 - Non-empty isolated restore drill: NOT RUN; requires a separately provisioned recovery project and four dedicated `SUPABASE_RESTORE_S3_*` secrets.
 - Production and QA data/configuration: unchanged.
+
+
+## Restore S3 client lifecycle
+
+The restore entry point creates the R2 source client and, for `--apply`, the separate recovery Supabase client inside `scripts/storage-restore-client-lifecycle.mjs`. The lifecycle owner releases the recovery client and R2 client independently on every exit path. If recovery-client construction fails, the already-created R2 client is still released. If either `destroy()` call fails, the other cleanup is still attempted and the command does not report a successful restore. When the restore operation and cleanup both fail, the resulting `AggregateError` preserves the original operation error and each cleanup failure.
+
+The lifecycle regression is `scripts/test-storage-restore-client-lifecycle.mjs` and is part of `npm test`. It uses fake SDK clients only; it does not contact R2 or Supabase.
+
+
+## Restore control-plane request deadline
+
+The Cloudflare R2 bucket-jurisdiction lookup runs before the S3 clients are constructed. It uses `fetchStorageRestoreMetadataWithTimeout()` with a 30-second default deadline and a validated maximum of 120 seconds. The deadline remains active through both receipt of response headers and complete JSON body consumption: a server that sends headers promptly but stalls while streaming the body is aborted by the same deadline. A timeout fails the restore before any S3 client is constructed or any restore operation starts. The runtime regression injects both a stalled fetch and a stalled response body without contacting Cloudflare, R2, Supabase, QA, or Production. Successful responses and ordinary transport failures retain their original behavior.
