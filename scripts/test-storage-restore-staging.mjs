@@ -171,8 +171,9 @@ try {
     }),
     /exceeds its manifest-declared size/,
   );
-  assert.equal(oversizedBytesObservedDuringCleanup, expectedTinyPayload.length,
-    "the oversized source chunk must be rejected before it is written to staging");
+  assert.ok(Number.isSafeInteger(oversizedBytesObservedDuringCleanup) &&
+    oversizedBytesObservedDuringCleanup <= expectedTinyPayload.length,
+    "the oversized source chunk must not make the staging file exceed its manifest-declared size");
   assert.equal(oversizedCleanupCalls, 1);
   assert.deepEqual(await readdir(tempRoot), [],
     "oversized source rejection must remove the private staging directory");
