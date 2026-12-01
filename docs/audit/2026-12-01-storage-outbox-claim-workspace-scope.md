@@ -35,9 +35,9 @@ The SQL outbox validation and lease/acknowledgement protocol are unchanged.
 ## Runtime regression
 
 The existing `scripts/test-condominium-storage-delete-outcome.mjs` is already
-part of `npm test`. Four malformed claim cases assert that the job remains
-pending with `outbox_claim_failed` and that the Storage removal callback is
-never invoked.
+part of `npm test`. Four out-of-scope/unsafe path cases and one duplicate-
+after-normalization case assert that the job remains pending with
+`outbox_claim_failed` and that the Storage removal callback is never invoked.
 
 ## Scope and safety
 
