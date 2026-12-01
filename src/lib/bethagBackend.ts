@@ -1997,16 +1997,21 @@ export async function deleteCondominium(workspaceId: string, legacyId: number, s
     if (condominiumError) throw condominiumError;
     if (!condominium?.id) throw new Error("Condominio non trovato sul server.");
 
-    const storagePaths = await collectCondominiumStoragePaths(async (offset, pageSize) => {
-      const { data, error } = await supabase
+    const storagePaths = await collectCondominiumStoragePaths(async (cursor, pageSize) => {
+      let query = supabase
         .from("documents")
-        .select("file_path,data")
+        .select("id,file_path,data")
         .eq("workspace_id", workspaceId)
-        .eq("condominium_id", condominium.id)
+        .eq("condominium_id", condominium.id);
+      if (cursor !== null) query = query.gt("id", cursor);
+      const { data, error } = await query
         .order("id", { ascending: true })
-        .range(offset, offset + pageSize - 1);
+        .limit(pageSize);
 
       if (error) throw error;
+      if (data !== null && data !== undefined && !Array.isArray(data)) {
+        throw new Error("Condominium document lookup returned a malformed page.");
+      }
       return data ?? [];
     });
 
