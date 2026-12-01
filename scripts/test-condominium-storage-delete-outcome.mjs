@@ -5,6 +5,8 @@ import {
   deleteCondominiumWithStorageCleanup,
 } from "../src/lib/condominiumStorageDeletion.mjs";
 
+const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).padStart(12, "0");
+
 // Reproduce the previous false-failure path: the DB RPC commits, Storage fails,
 // and the caller's catch incorrectly leaves the deleted condominium visible.
 {
@@ -30,7 +32,7 @@ import {
  
 // Collect every document path over stable UUID-keyset pages and deduplicate paths.
 {
-  const id = (value) => String(value).padStart(4, "0");
+  const id = (value) => uuid(value);
   const rows = Array.from({ length: 1001 }, (_, index) => ({
     id: id(index + 1),
     file_path: "workspace/condo/file-" + index + ".pdf",
@@ -45,7 +47,7 @@ import {
     requests.push({ cursor, limit });
     return rows.filter((row) => cursor === null || row.id > cursor).slice(0, limit);
   });
-  assert.deepEqual(requests, [{ cursor: null, limit: 1000 }, { cursor: "1000", limit: 1000 }]);
+  assert.deepEqual(requests, [{ cursor: null, limit: 1000 }, { cursor: uuid(1000), limit: 1000 }]);
   assert.equal(paths.length, 1001);
   assert.equal(paths[0], "workspace/condo/file-0.pdf");
   assert.equal(paths.at(-1), "workspace/condo/file-1000.pdf");
@@ -55,7 +57,7 @@ import {
 // offset and silently skips a later document before condominium deletion.
 {
   const offsetRows = Array.from({ length: 5 }, (_, index) => ({
-    id: String(index + 1).padStart(4, "0"),
+    id: uuid(index + 1),
     file_path: "workspace/condo/file-" + (index + 1) + ".pdf",
   }));
   const firstOffsetPage = offsetRows.slice(0, 2);
@@ -72,7 +74,7 @@ import {
     "the old offset scan must reproduce the skipped document");
 
   const keysetRows = Array.from({ length: 5 }, (_, index) => ({
-    id: String(index + 1).padStart(4, "0"),
+    id: uuid(index + 1),
     file_path: "workspace/condo/file-" + (index + 1) + ".pdf",
   }));
   const keysetPaths = await collectCondominiumStoragePaths(async (cursor, limit) => {
@@ -95,8 +97,8 @@ import {
 {
   await assert.rejects(
     () => collectCondominiumStoragePaths(async () => [
-      { id: "0001", file_path: "workspace/condo/a.pdf" },
-      { id: "0001", file_path: "workspace/condo/b.pdf" },
+      { id: uuid(1), file_path: "workspace/condo/a.pdf" },
+      { id: uuid(1), file_path: "workspace/condo/b.pdf" },
     ], 2),
     /strict UUID order/,
   );
@@ -105,11 +107,11 @@ import {
 // Legacy document rows can keep the Storage object path only in data.storagePath.
 {
   const paths = await collectCondominiumStoragePaths(async () => [
-    { id: "0001", file_path: null, data: { storagePath: "workspace/condo/legacy.pdf" } },
-    { id: "0002", file_path: "", data: { storagePath: " workspace/condo/legacy-empty-column.pdf " } },
-    { id: "0003", file_path: "workspace/condo/current.pdf", data: { storagePath: "workspace/condo/current.pdf" } },
-    { id: "0004", file_path: null, data: { storagePath: "workspace/condo/current.pdf" } },
-    { id: "0005", file_path: null, data: {} },
+    { id: uuid(1), file_path: null, data: { storagePath: "workspace/condo/legacy.pdf" } },
+    { id: uuid(2), file_path: "", data: { storagePath: " workspace/condo/legacy-empty-column.pdf " } },
+    { id: uuid(3), file_path: "workspace/condo/current.pdf", data: { storagePath: "workspace/condo/current.pdf" } },
+    { id: uuid(4), file_path: null, data: { storagePath: "workspace/condo/current.pdf" } },
+    { id: uuid(5), file_path: null, data: {} },
   ]);
   assert.deepEqual(paths, [
     "workspace/condo/legacy.pdf",
@@ -136,7 +138,7 @@ import {
   const events = [];
   await assert.rejects(async () => {
     const paths = await collectCondominiumStoragePaths(async () => [{
-      id: "0001",
+      id: uuid(1),
       file_path: "workspace/condo/current.pdf",
       data: { storagePath: "workspace/condo/older.pdf" },
     }]);
@@ -154,7 +156,7 @@ import {
 {
   await assert.rejects(
     () => collectCondominiumStoragePaths(async () => [{
-      id: "0001",
+      id: uuid(1),
       file_path: null,
       data: { storagePath: { path: "workspace/condo/file.pdf" } },
     }]),
@@ -168,9 +170,9 @@ import {
   await assert.rejects(
     () => collectCondominiumStoragePaths(async (cursor) => {
       events.push("page:" + (cursor ?? "start"));
-      if (cursor === "1000") throw new Error("second page unavailable");
+      if (cursor === uuid(1000)) throw new Error("second page unavailable");
       return Array.from({ length: 1000 }, (_, index) => ({
-        id: String(index + 1).padStart(4, "0"),
+        id: uuid(index + 1),
         file_path: "file-" + (index + 1),
       }));
     }),
