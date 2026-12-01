@@ -28,29 +28,88 @@ import {
   assert.match(alerts[0], /non è stato cancellato/);
 }
  
-// Collect every document path over stable 1,000-row pages and deduplicate paths.
+// Collect every document path over stable UUID-keyset pages and deduplicate paths.
 {
-  const rows = Array.from({ length: 1001 }, (_, index) => ({ file_path: "workspace/condo/file-" + index + ".pdf" }));
-  rows.push({ file_path: " workspace/condo/file-0.pdf " }, { file_path: null }, { file_path: "" });
+  const id = (value) => String(value).padStart(4, "0");
+  const rows = Array.from({ length: 1001 }, (_, index) => ({
+    id: id(index + 1),
+    file_path: "workspace/condo/file-" + index + ".pdf",
+  }));
+  rows.push(
+    { id: id(1002), file_path: " workspace/condo/file-0.pdf " },
+    { id: id(1003), file_path: null },
+    { id: id(1004), file_path: "" },
+  );
   const requests = [];
-  const paths = await collectCondominiumStoragePaths(async (offset, limit) => {
-    requests.push({ offset, limit });
-    return rows.slice(offset, offset + limit);
+  const paths = await collectCondominiumStoragePaths(async (cursor, limit) => {
+    requests.push({ cursor, limit });
+    return rows.filter((row) => cursor === null || row.id > cursor).slice(0, limit);
   });
-  assert.deepEqual(requests, [{ offset: 0, limit: 1000 }, { offset: 1000, limit: 1000 }]);
+  assert.deepEqual(requests, [{ cursor: null, limit: 1000 }, { cursor: "1000", limit: 1000 }]);
   assert.equal(paths.length, 1001);
   assert.equal(paths[0], "workspace/condo/file-0.pdf");
   assert.equal(paths.at(-1), "workspace/condo/file-1000.pdf");
 }
 
+// Reproduce the offset-pagination race: deleting an earlier row shifts the next
+// offset and silently skips a later document before condominium deletion.
+{
+  const offsetRows = Array.from({ length: 5 }, (_, index) => ({
+    id: String(index + 1).padStart(4, "0"),
+    file_path: "workspace/condo/file-" + (index + 1) + ".pdf",
+  }));
+  const firstOffsetPage = offsetRows.slice(0, 2);
+  offsetRows.splice(0, 1);
+  const secondOffsetPage = offsetRows.slice(2, 4);
+  const oldOffsetPaths = [...firstOffsetPage, ...secondOffsetPage].map((row) => row.file_path);
+  assert.deepEqual(oldOffsetPaths, [
+    "workspace/condo/file-1.pdf",
+    "workspace/condo/file-2.pdf",
+    "workspace/condo/file-4.pdf",
+    "workspace/condo/file-5.pdf",
+  ]);
+  assert.equal(oldOffsetPaths.includes("workspace/condo/file-3.pdf"), false,
+    "the old offset scan must reproduce the skipped document");
+
+  const keysetRows = Array.from({ length: 5 }, (_, index) => ({
+    id: String(index + 1).padStart(4, "0"),
+    file_path: "workspace/condo/file-" + (index + 1) + ".pdf",
+  }));
+  const keysetPaths = await collectCondominiumStoragePaths(async (cursor, limit) => {
+    const page = keysetRows
+      .filter((row) => cursor === null || row.id > cursor)
+      .slice(0, limit);
+    if (cursor === null) keysetRows.splice(0, 1);
+    return page;
+  }, 2);
+  assert.deepEqual(keysetPaths, [
+    "workspace/condo/file-1.pdf",
+    "workspace/condo/file-2.pdf",
+    "workspace/condo/file-3.pdf",
+    "workspace/condo/file-4.pdf",
+    "workspace/condo/file-5.pdf",
+  ], "keyset pagination must not skip later rows when an earlier row is deleted");
+}
+
+// Duplicate or non-advancing cursors must abort before deletion.
+{
+  await assert.rejects(
+    () => collectCondominiumStoragePaths(async () => [
+      { id: "0001", file_path: "workspace/condo/a.pdf" },
+      { id: "0001", file_path: "workspace/condo/b.pdf" },
+    ], 2),
+    /strict UUID order/,
+  );
+}
+
 // Legacy document rows can keep the Storage object path only in data.storagePath.
 {
   const paths = await collectCondominiumStoragePaths(async () => [
-    { file_path: null, data: { storagePath: "workspace/condo/legacy.pdf" } },
-    { file_path: "", data: { storagePath: " workspace/condo/legacy-empty-column.pdf " } },
-    { file_path: "workspace/condo/current.pdf", data: { storagePath: "workspace/condo/current.pdf" } },
-    { file_path: null, data: { storagePath: "workspace/condo/current.pdf" } },
-    { file_path: null, data: {} },
+    { id: "0001", file_path: null, data: { storagePath: "workspace/condo/legacy.pdf" } },
+    { id: "0002", file_path: "", data: { storagePath: " workspace/condo/legacy-empty-column.pdf " } },
+    { id: "0003", file_path: "workspace/condo/current.pdf", data: { storagePath: "workspace/condo/current.pdf" } },
+    { id: "0004", file_path: null, data: { storagePath: "workspace/condo/current.pdf" } },
+    { id: "0005", file_path: null, data: {} },
   ]);
   assert.deepEqual(paths, [
     "workspace/condo/legacy.pdf",
@@ -77,6 +136,7 @@ import {
   const events = [];
   await assert.rejects(async () => {
     const paths = await collectCondominiumStoragePaths(async () => [{
+      id: "0001",
       file_path: "workspace/condo/current.pdf",
       data: { storagePath: "workspace/condo/older.pdf" },
     }]);
@@ -94,6 +154,7 @@ import {
 {
   await assert.rejects(
     () => collectCondominiumStoragePaths(async () => [{
+      id: "0001",
       file_path: null,
       data: { storagePath: { path: "workspace/condo/file.pdf" } },
     }]),
@@ -105,14 +166,17 @@ import {
 {
   const events = [];
   await assert.rejects(
-    () => collectCondominiumStoragePaths(async (offset) => {
-      events.push("page:" + offset);
-      if (offset === 1000) throw new Error("second page unavailable");
-      return Array.from({ length: 1000 }, (_, index) => ({ file_path: "file-" + (offset + index) }));
+    () => collectCondominiumStoragePaths(async (cursor) => {
+      events.push("page:" + (cursor ?? "start"));
+      if (cursor === "1000") throw new Error("second page unavailable");
+      return Array.from({ length: 1000 }, (_, index) => ({
+        id: String(index + 1).padStart(4, "0"),
+        file_path: "file-" + (index + 1),
+      }));
     }),
     /second page unavailable/,
   );
-  assert.deepEqual(events, ["page:0", "page:1000"]);
+  assert.deepEqual(events, ["page:start", "page:1000"]);
 }
 
 // Database failure must leave Storage untouched.
@@ -266,11 +330,14 @@ import {
   const backendBody = backend.slice(start, end);
   assert.match(backend, /import\s*\{\s*collectCondominiumStoragePaths,\s*deleteCondominiumWithStorageCleanup\s*\}\s*from\s*["']\.\/condominiumStorageDeletion\.mjs["']/);
   assert.match(backendBody, /collectCondominiumStoragePaths/);
-  assert.match(backendBody, /\.select\("file_path,data"\)/);
+  assert.match(backendBody, /\.select\("id,file_path,data"\)/);
   assert.doesNotMatch(backendBody, /\.not\("file_path",\s*"is",\s*null\)/,
     "legacy documents with null file_path must remain in the cleanup scan");
+  assert.match(backendBody, /\.gt\("id",\s*cursor\)/);
   assert.match(backendBody, /\.order\("id",\s*\{\s*ascending:\s*true\s*\}\)/);
-  assert.match(backendBody, /\.range\(offset,\s*offset\s*\+\s*pageSize\s*-\s*1\)/);
+  assert.match(backendBody, /\.limit\(pageSize\)/);
+  assert.doesNotMatch(backendBody, /\.range\(offset,/,
+    "condominium Storage cleanup must not use offset pagination");
   assert.match(deletion, /row\?\.data\?\.storagePath/);
   assert.match(deletion, /conflicting file_path and data\.storagePath/);
   assert.match(backendBody, /deleteCondominiumWithStorageCleanup/);
