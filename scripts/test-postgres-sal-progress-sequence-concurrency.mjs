@@ -140,6 +140,35 @@ expectedSqlFailure(
   /SAL non coerente con workspace e condominio del lavoro/,
 );
 
+
+expectedSqlFailure(
+  "UPDATE public.condominium_works SET start_date='2026-01-11' WHERE id='" + work + "';",
+  /nuova data di inizio del lavoro renderebbe precedente un SAL esistente/i,
+);
+expectedSqlFailure(
+  "UPDATE public.condominium_works SET expected_end_date='2026-04-09' WHERE id='" + work + "';",
+  /nuova data di fine prevista escluderebbe un SAL esistente/i,
+);
+expectedSqlFailure(
+  "UPDATE public.condominium_works SET condominium_id='55555555-5555-4555-8555-555555555555' WHERE id='" + work + "';",
+  /non può cambiare workspace o condominio/i,
+);
+expectedSqlFailure(
+  "UPDATE public.condominium_works SET workspace_id='66666666-6666-4666-8666-666666666666' WHERE id='" + work + "';",
+  /non può cambiare workspace o condominio/i,
+);
+expectedSqlFailure(
+  "UPDATE public.condominium_works SET start_date='2027-01-01' WHERE id='" + work + "';",
+  /data di inizio del lavoro non può essere successiva alla fine prevista/i,
+);
+psql("UPDATE public.condominium_works SET start_date='2026-01-05', expected_end_date='2027-01-01' WHERE id='" + work + "';");
+const parentState = psql(
+  "SELECT workspace_id::text || '|' || condominium_id::text || '|' || start_date::text || '|' || expected_end_date::text " +
+  "FROM public.condominium_works WHERE id='" + work + "';"
+);
+assert.equal(parentState, workspace + "|" + condominium + "|2026-01-05|2027-01-01",
+  "only valid parent work date edits may commit");
+
 const count = Number(psql("SELECT count(*) FROM public.condominium_work_progress WHERE work_id='" + work + "';"));
 assert.equal(count, 4, "rejected SAL rows must not be persisted");
 

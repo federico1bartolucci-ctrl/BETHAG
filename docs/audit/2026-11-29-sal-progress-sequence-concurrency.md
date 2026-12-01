@@ -43,3 +43,18 @@ Promotion to the deployable canonical chain requires a new reviewed migration fr
 - No QA or Production connection or write.
 - No main modification.
 - No merge, deploy, reset or manual workflow dispatch.
+
+
+## Residual parent-update gap found — 2026-12-01
+
+The first concurrency trigger validated dates and scope only when a SAL row was inserted or updated. The active work-edit form can independently change `condominium_works.start_date`, `expected_end_date`, `workspace_id` and `condominium_id`. Such a parent edit could therefore make already-persisted SAL rows fall outside the work date interval or leave their workspace/condominium scope inconsistent, without firing the child trigger.
+
+The same proposed migration now adds a SECURITY DEFINER parent BEFORE UPDATE trigger on those four fields. It:
+- rejects an inverted work date interval;
+- rejects a new start date later than any existing SAL date;
+- rejects an expected end date earlier than any existing SAL date;
+- rejects changing workspace or condominium while SAL rows remain linked;
+- uses the same parent row as the serialization point as the child trigger, preserving ordering between parent edits and concurrent SAL writes;
+- keeps the function outside the frozen canonical migration chain and revokes direct EXECUTE from application roles.
+
+The existing `npm test` concurrency-contract script now executes the actual proposed migration in isolated PGlite and tests rejected and accepted parent edits. The separate PostgreSQL 17 CI test also covers the same parent-update cases. No canonical migration, QA database or Production data is changed.

@@ -163,3 +163,81 @@ EXECUTE FUNCTION public.validate_condominium_work_progress_sequence();
 
 COMMENT ON FUNCTION public.validate_condominium_work_progress_sequence()
 IS 'Serializes SAL sequence writes by locking the parent work and validating chronological and cumulative neighbour invariants.';
+
+
+-- Parent edits must not invalidate SAL rows that were valid when they were written.
+-- The child trigger locks this same parent row, so parent edits and SAL writes
+-- serialize on one row and cannot pass each other using stale snapshots.
+CREATE OR REPLACE FUNCTION public.validate_condominium_work_progress_parent_update()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+BEGIN
+  IF NEW.start_date IS NOT DISTINCT FROM OLD.start_date
+     AND NEW.expected_end_date IS NOT DISTINCT FROM OLD.expected_end_date
+     AND NEW.workspace_id IS NOT DISTINCT FROM OLD.workspace_id
+     AND NEW.condominium_id IS NOT DISTINCT FROM OLD.condominium_id THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.start_date IS NOT NULL
+     AND NEW.expected_end_date IS NOT NULL
+     AND NEW.start_date > NEW.expected_end_date THEN
+    RAISE EXCEPTION USING ERRCODE = '23514',
+      MESSAGE = 'La data di inizio del lavoro non può essere successiva alla fine prevista';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.condominium_work_progress
+    WHERE work_id = NEW.id
+      AND (
+        workspace_id IS DISTINCT FROM NEW.workspace_id
+        OR condominium_id IS DISTINCT FROM NEW.condominium_id
+      )
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514',
+      MESSAGE = 'Il lavoro non può cambiare workspace o condominio mentre esistono SAL collegati';
+  END IF;
+
+  IF NEW.start_date IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM public.condominium_work_progress
+    WHERE work_id = NEW.id
+      AND progress_date < NEW.start_date
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514',
+      MESSAGE = 'La nuova data di inizio del lavoro renderebbe precedente un SAL esistente';
+  END IF;
+
+  IF NEW.expected_end_date IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM public.condominium_work_progress
+    WHERE work_id = NEW.id
+      AND progress_date > NEW.expected_end_date
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514',
+      MESSAGE = 'La nuova data di fine prevista escluderebbe un SAL esistente';
+  END IF;
+
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.validate_condominium_work_progress_parent_update()
+FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS validate_condominium_work_progress_parent_update
+ON public.condominium_works;
+
+CREATE TRIGGER validate_condominium_work_progress_parent_update
+BEFORE UPDATE OF workspace_id, condominium_id, start_date, expected_end_date
+ON public.condominium_works
+FOR EACH ROW
+EXECUTE FUNCTION public.validate_condominium_work_progress_parent_update();
+
+COMMENT ON FUNCTION public.validate_condominium_work_progress_parent_update()
+IS 'Prevents work date or scope edits from invalidating existing SAL rows; parent edits serialize with SAL writes on the same work row.';
