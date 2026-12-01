@@ -21,6 +21,10 @@ function parseSupabaseS3Endpoint(value, label) {
   return url;
 }
 
+export function normalizeSupabaseS3Endpoint(value, label = "SUPABASE_S3_ENDPOINT") {
+  return parseSupabaseS3Endpoint(value, label).origin + S3_PATH;
+}
+
 export function assertSafeRestoreTarget({
   sourceEndpoint,
   qaEndpoint,
