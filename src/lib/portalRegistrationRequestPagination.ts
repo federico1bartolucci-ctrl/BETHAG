@@ -1,26 +1,62 @@
 export async function loadPortalRegistrationRequests(client: any, workspaceId: string) {
   if (!workspaceId) return [];
   const statusFilter = ["pending", "email_mismatch"];
-  const [assigned, unassigned] = await Promise.all([
+  const [workspaceCondominiums, assigned, unassigned] = await Promise.all([
+    loadPages(() => client
+      .from("condominiums")
+      .select("id,name")
+      .eq("workspace_id", workspaceId)
+      .is("archived_at", null)),
     loadPages(() => client
       .from("portal_registration_requests")
       .select("*")
       .eq("workspace_id", workspaceId)
       .in("status", statusFilter)),
-    // RLS returns only unassigned requests whose condominium name matches
-    // a condominium managed by this workspace. These requests need manual
-    // resolution when identical names exist across different workspaces.
+    // RLS permits unassigned requests matching any workspace the user can manage.
+    // Narrow them to names in the currently selected workspace; duplicate names
+    // remain visible in each matching workspace for deliberate manual resolution.
     loadPages(() => client
       .from("portal_registration_requests")
       .select("*")
       .is("workspace_id", null)
       .in("status", statusFilter)),
   ]);
-  return [...assigned, ...unassigned]
+
+  const workspaceCondominiumNames = new Set<string>(
+    workspaceCondominiums
+      .map((row) => normalizeCondominiumName(row?.name))
+      .filter((name) => name.length > 0),
+  );
+  const scopedUnassigned = unassigned.filter((row) =>
+    workspaceCondominiumNames.has(normalizeCondominiumName(row?.condominium_name))
+  );
+
+  // The assigned and unassigned queries have independent database snapshots.
+  // A concurrent workspace_id reassignment can therefore return the same request
+  // in both result sets. Prefer the selected-workspace assigned row and dedupe by ID.
+  const uniqueRequests = new Map<string, any>();
+  for (const row of assigned) {
+    uniqueRequests.set(requestIdKey(row), row);
+  }
+  for (const row of scopedUnassigned) {
+    const key = requestIdKey(row);
+    if (!uniqueRequests.has(key)) uniqueRequests.set(key, row);
+  }
+
+  return [...uniqueRequests.values()]
     .sort((a, b) =>
       String(b.created_at || "").localeCompare(String(a.created_at || "")) ||
       compareIds(a.id, b.id)
     );
+}
+
+function requestIdKey(row: any) {
+  const id = validateCursor(row);
+  return String(typeof id) + ":" + String(id).toLowerCase();
+}
+
+function normalizeCondominiumName(value: unknown) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
 function compareIds(left: string | number, right: string | number) {
