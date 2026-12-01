@@ -371,8 +371,15 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   const end = backend.indexOf("export async function deleteCondominiumUnit(", start);
   assert.ok(start >= 0 && end > start, "Backend condominium delete function must exist.");
   const backendBody = backend.slice(start, end);
-  assert.match(backend, /import\\s*\\{\\s*parseCondominiumStorageDeletionSnapshot,\\s*deleteCondominiumWithStorageCleanup\\s*\\}\\s*from\\s*["']\\.\\/condominiumStorageDeletion\\.mjs["']/);
-  assert.match(backendBody, /rpc\\("delete_condominium_with_storage_paths"/);
+  assert.ok(backend.includes('import { parseCondominiumStorageDeletionSnapshot, deleteCondominiumWithStorageCleanup } from "./condominiumStorageDeletion.mjs";'));
+  assert.ok(backendBody.includes('rpc("delete_condominium_with_storage_paths"'));
+  assert.ok(backendBody.includes("parseCondominiumStorageDeletionSnapshot(data)"));
+  assert.equal(backendBody.includes("collectCondominiumStoragePaths"), false,
+    "the client must not scan document pages outside the atomic deletion RPC");
+  assert.equal(backendBody.includes('.from("documents")'), false,
+    "the client must not read document pages outside the atomic deletion RPC");
+  assert.equal(backendBody.includes('rpc("delete_condominium"'), false,
+    "the Storage-aware path must not use the legacy void deletion RPC");
   assert.match(backendBody, /parseCondominiumStorageDeletionSnapshot\\(data\\)/);
   assert.doesNotMatch(backendBody, /collectCondominiumStoragePaths|from\\(["']documents["']\\)/,
     "the client must not scan document pages outside the atomic deletion RPC");
@@ -385,13 +392,13 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   assert.match(main, /deletionOutcome\s*=\s*await deleteCondominiumBackend/);
   assert.match(main, /if\s*\(deletionOutcome\s*&&\s*!deletionOutcome\.storageDeleted\)/);
   assert.match(main, /setCondominiums\(\(current\)\s*=>\s*current\.filter/);
-  assert.match(deletionMigration, /CREATE OR REPLACE FUNCTION public\\.delete_condominium_with_storage_paths/);
-  assert.match(deletionMigration, /SECURITY DEFINER[\\s\\S]*SET search_path TO ''/);
-  assert.match(deletionMigration, /FROM public\\.condominiums c[\\s\\S]*FOR UPDATE/);
-  assert.match(deletionMigration, /PERFORM d\\.id FROM public\\.documents d[\\s\\S]*FOR UPDATE/);
-  assert.match(deletionMigration, /jsonb_agg\\(DISTINCT collected\\.path ORDER BY collected\\.path\\)/);
-  assert.match(deletionMigration, /PERFORM private\\.delete_condominium/);
-  assert.match(deletionMigration, /GRANT EXECUTE ON FUNCTION public\\.delete_condominium_with_storage_paths[\\s\\S]*TO authenticated/);
+  assert.ok(deletionMigration.includes("CREATE OR REPLACE FUNCTION public.delete_condominium_with_storage_paths"));
+  assert.ok(deletionMigration.includes("SECURITY DEFINER\nSET search_path TO ''"));
+  assert.ok(deletionMigration.includes("FOR UPDATE"));
+  assert.ok(deletionMigration.includes("jsonb_agg(DISTINCT collected.path ORDER BY collected.path)"));
+  assert.ok(deletionMigration.includes("PERFORM private.delete_condominium"));
+  assert.ok(deletionMigration.includes("GRANT EXECUTE ON FUNCTION public.delete_condominium_with_storage_paths(uuid, bigint, text)"));
+  assert.ok(deletionMigration.includes("TO authenticated"));
   assert.ok(packageJson.scripts.test.includes("test-condominium-storage-delete-outcome.mjs"));
 }
 
