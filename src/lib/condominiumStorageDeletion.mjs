@@ -67,7 +67,11 @@ export function parseCondominiumStorageDeletionJob(value) {
   return { cleanupId, storagePathCount, cleanupStatus };
 }
 
-export function parseCondominiumStorageCleanupClaim(value) {
+export function parseCondominiumStorageCleanupClaim(value, workspaceId) {
+  const normalizedWorkspaceId = typeof workspaceId === "string" ? workspaceId.trim() : "";
+  if (!normalizedWorkspaceId || normalizedWorkspaceId.includes("/")) {
+    throw new TypeError("A valid workspace ID is required to validate a Storage cleanup claim.");
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Condominium Storage cleanup claim is malformed.");
   }
@@ -80,15 +84,19 @@ export function parseCondominiumStorageCleanupClaim(value) {
   const jobId = typeof value.jobId === "string" ? value.jobId.trim().toLowerCase() : "";
   const leaseToken = typeof value.leaseToken === "string" ? value.leaseToken.trim().toLowerCase() : "";
   const paths = value.paths;
+  const normalizedPaths = Array.isArray(paths)
+    ? paths.map((path) => typeof path === "string" ? path.trim() : "")
+    : [];
   const remainingCount = value.remainingCount;
   if (value.claimed !== true || !UUID_PATTERN.test(jobId) || !UUID_PATTERN.test(leaseToken) ||
       !Array.isArray(paths) || paths.length < 1 || paths.length > 1000 ||
       !Number.isInteger(remainingCount) || remainingCount < paths.length ||
       paths.some((path) => typeof path !== "string" || !path.trim()) ||
-      new Set(paths).size !== paths.length) {
-    throw new Error("Condominium Storage cleanup claim contains invalid job, lease, or paths.");
+      new Set(normalizedPaths).size !== normalizedPaths.length ||
+      normalizedPaths.some((path) => !belongsToWorkspaceStoragePath(path, normalizedWorkspaceId))) {
+    throw new Error("Condominium Storage cleanup claim contains invalid job, lease, or workspace paths.");
   }
-  return { claimed: true, jobId, leaseToken, paths: paths.map((path) => path.trim()), remainingCount };
+  return { claimed: true, jobId, leaseToken, paths: normalizedPaths, remainingCount };
 }
 
 function parseCondominiumStorageCleanupAcknowledgement(value) {
@@ -156,7 +164,8 @@ export async function drainCondominiumStorageCleanupOutbox({
     let claim;
     try {
       claim = parseCondominiumStorageCleanupClaim(
-        await claimNext({ workspaceId, cleanupId, batchSize })
+        await claimNext({ workspaceId, cleanupId, batchSize }),
+        workspaceId
       );
     } catch {
       summary.pending = true;
