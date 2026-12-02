@@ -7,8 +7,8 @@ const registerPayment = source.slice(source.indexOf("async function registerProg
 const recordPayment = source.slice(source.indexOf("async function recordProgressPayment"), source.indexOf("async function saveProgress"));
 assert.ok(source.includes('import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOutcome } from "./lib/salPaymentCompensation.mjs";'), "RegisterPage must import the compensation and event-outcome helpers");
 assert.ok(registerPayment.includes("compensateSalPaymentAfterEventFailure"), "event failure must use the concurrency-safe compensation helper");
-assert.ok(registerPayment.includes("paymentEntryIdBefore:paymentProgress.payment_entry_id"), "compensation must preserve the previous payment-entry reference");
-assert.ok(registerPayment.includes("paymentAmount:amount"), "compensation must receive the payment amount");
+assert.match(registerPayment, /paymentEntryIdBefore\\s*:\\s*paymentProgress\\.payment_entry_id/, "compensation must preserve the previous payment-entry reference");
+assert.match(registerPayment, /paymentAmount\\s*:\\s*amount/, "compensation must receive the payment amount");
 assert.ok(registerPayment.includes("concurrent-change"), "concurrent payment changes must not be overwritten");
 assert.ok(registerPayment.includes("ledger-delete-failed"), "ledger deletion failure must be reported");
 assert.ok(registerPayment.includes("rollback-incomplete"), "incomplete compensation must be surfaced");
