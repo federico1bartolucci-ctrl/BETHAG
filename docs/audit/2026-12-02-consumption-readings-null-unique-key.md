@@ -85,3 +85,10 @@ The PGlite regression proves:
 - No secrets or environment changes.
 - No merge, deploy, reset or manual workflow dispatch.
 - The new exact-head CI must complete before this follow-up is considered certified.
+
+
+### CI fixture correction
+
+The first exact-head CI attempt on `624c27abd45d1224452ebc19ed92e6451a94b6ef` failed in the new regression fixture before reaching the PGlite upsert reproduction: each NULL-period test row had one extra CSV delimiter (11 fields supplied for a 10-column header). This was a test-data construction error, not a production-code or database failure.
+
+The fixture was corrected to encode exactly two empty period columns. The test continues to assert SQLSTATE `21000` for duplicate batches. The corrected source is committed on a new SHA; all CI results must be rechecked on that exact head.
