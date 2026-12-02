@@ -121,7 +121,8 @@ export function parseConsumptionCsv(text) {
   if (typeof text !== "string") throw new TypeError("Il contenuto CSV deve essere una stringa.");
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const delimiter = firstRecordDelimiter(source);
-  const parsedRecords = parseRecords(source, delimiter);\n  const records = parsedRecords.records;
+  const parsedRecords = parseRecords(source, delimiter);
+  const records = parsedRecords.records;
   if (records.length < 2) throw new Error("Il CSV non contiene righe dati.");
   const headers = records[0].map(normalizeHeader);
   if (headers.some((header) => !header)) throw new Error("Il CSV contiene intestazioni vuote.");
@@ -141,6 +142,7 @@ export function prepareConsumptionCsvImport(text, { workspaceId, condominiumId, 
   const parsed = parseConsumptionCsv(text);
   const errors = [];
   const rows = [];
+  const seenReadingKeys = new Map();
   const find = (row, names) => {
     const index = parsed.headers.findIndex((header) => names.includes(header));
     return index >= 0 ? row[index] ?? "" : "";
