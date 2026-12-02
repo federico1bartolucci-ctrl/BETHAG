@@ -550,8 +550,26 @@ function AccountingPage({
       load: async () => {
         if (!supabase) throw new Error("Supabase non configurato.");
         const resolvedDbCondominiumId = await resolveCondominium();
-    const [yearsResult, ledgerResult, fundsResult, taxResult, caseResult, allocationsResult, allocationIntakesResult, unitsResult, membersResult, millesimalTablesResult, millesimalValuesResult, consumptionReadingsResult, allocationRulesResult, installmentsResult, budgetsResult, carryoversResult, settingsResult, carryoverCompensationsResult] =
-      await Promise.all([
+        const [
+          yearsResult,
+          ledgerResult,
+          fundsResult,
+          taxResult,
+          caseResult,
+          allocationsResult,
+          allocationIntakesResult,
+          unitsResult,
+          membersResult,
+          millesimalTablesResult,
+          millesimalValuesResult,
+          consumptionReadingsResult,
+          allocationRulesResult,
+          installmentsResult,
+          budgetsResult,
+          carryoversResult,
+          settingsResult,
+          carryoverCompensationsResult,
+        ] = await Promise.all([
           supabase
             .from("condominium_fiscal_years")
             .select("*")
@@ -606,12 +624,12 @@ function AccountingPage({
             .from("condominium_consumption_readings")
             .select("*")
             .eq("workspace_id", workspaceId)
-            .order("period_end", { ascending:false }),
+            .order("period_end", { ascending: false }),
           supabase
             .from("condominium_allocation_rules")
             .select("*")
             .eq("workspace_id", workspaceId)
-            .order("priority", { ascending:false }),
+            .order("priority", { ascending: false }),
           supabase
             .from("condominium_installments")
             .select("*")
@@ -627,54 +645,61 @@ function AccountingPage({
             .select("*")
             .eq("workspace_id", workspaceId)
             .order("created_at"),
-          supabase.from("condominium_accounting_settings").select("*").eq("workspace_id", workspaceId),
-          supabase.from("condominium_fiscal_carryover_compensations").select("*").eq("workspace_id", workspaceId).order("created_at", { ascending:false }),
+          supabase
+            .from("condominium_accounting_settings")
+            .select("*")
+            .eq("workspace_id", workspaceId),
+          supabase
+            .from("condominium_fiscal_carryover_compensations")
+            .select("*")
+            .eq("workspace_id", workspaceId)
+            .order("created_at", { ascending: false }),
         ]);
 
-    for (const result of [
-        yearsResult,
-        ledgerResult,
-        fundsResult,
-        taxResult,
-        caseResult,
-        allocationsResult,
-        allocationIntakesResult,
-        unitsResult,
-        membersResult,
-        millesimalTablesResult,
-        millesimalValuesResult,
-        consumptionReadingsResult,
-        allocationRulesResult,
-        installmentsResult,
-        budgetsResult,
-        carryoversResult,
-        settingsResult,
-        carryoverCompensationsResult,
-      ]) {
-        if (result.error) throw result.error;
-      }
+        for (const result of [
+          yearsResult,
+          ledgerResult,
+          fundsResult,
+          taxResult,
+          caseResult,
+          allocationsResult,
+          allocationIntakesResult,
+          unitsResult,
+          membersResult,
+          millesimalTablesResult,
+          millesimalValuesResult,
+          consumptionReadingsResult,
+          allocationRulesResult,
+          installmentsResult,
+          budgetsResult,
+          carryoversResult,
+          settingsResult,
+          carryoverCompensationsResult,
+        ]) {
+          if (result.error) throw result.error;
+        }
 
-    return {
-      resolvedDbCondominiumId,
-      yearsResult,
-      ledgerResult,
-      fundsResult,
-      taxResult,
-      caseResult,
-      allocationsResult,
-      allocationIntakesResult,
-      unitsResult,
-      membersResult,
-      millesimalTablesResult,
-      millesimalValuesResult,
-      consumptionReadingsResult,
-      allocationRulesResult,
-      installmentsResult,
-      budgetsResult,
-      carryoversResult,
-      settingsResult,
-      carryoverCompensationsResult,
-    };
+        return {
+          resolvedDbCondominiumId,
+          yearsResult,
+          ledgerResult,
+          fundsResult,
+          taxResult,
+          caseResult,
+          allocationsResult,
+          allocationIntakesResult,
+          unitsResult,
+          membersResult,
+          millesimalTablesResult,
+          millesimalValuesResult,
+          consumptionReadingsResult,
+          allocationRulesResult,
+          installmentsResult,
+          budgetsResult,
+          carryoversResult,
+          settingsResult,
+          carryoverCompensationsResult,
+        };
       },
       apply: ({
         resolvedDbCondominiumId,
@@ -698,24 +723,23 @@ function AccountingPage({
         carryoverCompensationsResult,
       }) => {
         setDbCondominiumId(resolvedDbCondominiumId);
-    setFiscalYears((yearsResult.data ?? []) as FiscalYear[]);
-    setLedger((ledgerResult.data ?? []) as LedgerEntry[]);
-    setFunds((fundsResult.data ?? []) as Fund[]);
-    setTaxes((taxResult.data ?? []) as TaxObligation[]);
-    setLegalCases((caseResult.data ?? []) as LegalCase[]);
-    setAllocations((allocationsResult.data ?? []) as Allocation[]);
-    setAllocationIntakes((allocationIntakesResult.data ?? []) as AllocationIntake[]);
-    setUnits((unitsResult.data ?? []) as UnitOption[]);
-    setMembers((membersResult.data ?? []) as MemberOption[]);
-    setMillesimalTables((millesimalTablesResult.data ?? []) as MillesimalTable[]);
-    setMillesimalValues((millesimalValuesResult.data ?? []) as MillesimalValue[]);
-    setConsumptionReadings((consumptionReadingsResult.data ?? []) as ConsumptionReading[]);
-    setAllocationRules((allocationRulesResult.data ?? []) as AllocationRule[]);
-    setInstallments((installmentsResult.data ?? []) as Installment[]);
-    setBudgets((budgetsResult.data ?? []) as BudgetItem[]);
-    setCarryovers((carryoversResult.data ?? []) as FiscalCarryover[]);
-    setCarryoverCompensations((carryoverCompensationsResult.data ?? []) as CarryoverCompensation[]);
-
+        setFiscalYears((yearsResult.data ?? []) as FiscalYear[]);
+        setLedger((ledgerResult.data ?? []) as LedgerEntry[]);
+        setFunds((fundsResult.data ?? []) as Fund[]);
+        setTaxes((taxResult.data ?? []) as TaxObligation[]);
+        setLegalCases((caseResult.data ?? []) as LegalCase[]);
+        setAllocations((allocationsResult.data ?? []) as Allocation[]);
+        setAllocationIntakes((allocationIntakesResult.data ?? []) as AllocationIntake[]);
+        setUnits((unitsResult.data ?? []) as UnitOption[]);
+        setMembers((membersResult.data ?? []) as MemberOption[]);
+        setMillesimalTables((millesimalTablesResult.data ?? []) as MillesimalTable[]);
+        setMillesimalValues((millesimalValuesResult.data ?? []) as MillesimalValue[]);
+        setConsumptionReadings((consumptionReadingsResult.data ?? []) as ConsumptionReading[]);
+        setAllocationRules((allocationRulesResult.data ?? []) as AllocationRule[]);
+        setInstallments((installmentsResult.data ?? []) as Installment[]);
+        setBudgets((budgetsResult.data ?? []) as BudgetItem[]);
+        setCarryovers((carryoversResult.data ?? []) as FiscalCarryover[]);
+        setCarryoverCompensations((carryoverCompensationsResult.data ?? []) as CarryoverCompensation[]);
         applyAccountingSettingsSnapshot({
           rows: settingsResult.data ?? [],
           condominiumId: resolvedDbCondominiumId,
