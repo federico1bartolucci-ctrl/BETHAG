@@ -14,6 +14,7 @@ import { calculateRendicontoUnitBalances } from "./lib/accountingRendicontoUnitB
 import { millesimalTableScopeMatchesUnit } from "./lib/millesimalTableScope.mjs";
 import { persistFiscalYearRecord } from "./lib/fiscalYearSave.mjs";
 import { validateAiAllocationProposalRows } from "./lib/aiAllocationProposalValidation.mjs";
+import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
 
 type Condominium = {
   id: number;
@@ -1366,13 +1367,21 @@ function AccountingPage({
     const scopedUnits = units
       .filter(u => u.condominium_id === dbCondominiumId)
       .filter(u => table.scope_mode === "all" || (table.scope_mode === "units" && table.scope_unit_ids.includes(u.id)) || (table.scope_mode === "buildings" && table.scope_building_codes.some(code => code.trim().toLowerCase() === String((u as any).building_code || "").trim().toLowerCase())));
+    const parseOptionalAllocationNumber = (value:any) => {
+      if (value === null || value === undefined || String(value).trim() === "") return { ok: true, value: 0 };
+      return parseInvoiceAmountStrict(value);
+    };
     const sourceRows = extractedRows.length ? extractedRows.map((r:any) => {
       const byId = units.find(u => u.id === String(r.unit_id || r.unitId || ""));
       const byCode = units.find(u => u.condominium_id === dbCondominiumId && String(u.unit_code).trim().toLowerCase() === String(r.unit_code || r.unitCode || "").trim().toLowerCase());
+      const rawMillesimi = [r.millesimi, r.millesimal].find(value => value !== null && value !== undefined && String(value).trim() !== "");
+      const rawAmount = [r.amount, r.importo].find(value => value !== null && value !== undefined && String(value).trim() !== "");
+      const parsedMillesimi = parseOptionalAllocationNumber(rawMillesimi);
+      const parsedAmount = parseOptionalAllocationNumber(rawAmount);
       return {
         unit_id: String(r.unit_id || r.unitId || byCode?.id || ""),
-        millesimi: Number(r.millesimi ?? r.millesimal ?? 0),
-        amount: Number(r.amount ?? r.importo ?? 0)
+        millesimi: parsedMillesimi.ok ? parsedMillesimi.value : Number.NaN,
+        amount: parsedAmount.ok ? parsedAmount.value : Number.NaN
       };
     }).filter((r:any) => r.unit_id && scopedUnits.some(u => u.id === r.unit_id)) : scopedUnits
       .map(u => ({ unit_id:u.id, millesimi:Number(scopedMillesimalValues.find(v=>v.table_id===table.id && v.unit_id===u.id)?.value || 0), amount:0 }));
@@ -1395,7 +1404,12 @@ function AccountingPage({
     const extractedExpenseAmount = [extracted?.expense_amount, extracted?.amount].find(
       value => value !== null && value !== undefined && String(value).trim() !== ""
     );
-    const expenseAmount = Number(extractedExpenseAmount === undefined ? expense.amount : extractedExpenseAmount);
+    const parsedExpenseAmount = parseInvoiceAmountStrict(extractedExpenseAmount === undefined ? expense.amount : extractedExpenseAmount);
+    if (!parsedExpenseAmount.ok || parsedExpenseAmount.value <= 0) {
+      setError("L'importo totale del riparto AI non è valido o non è riconosciuto. Correggi il documento prima di generare la proposta.");
+      return;
+    }
+    const expenseAmount = parsedExpenseAmount.value;
     const rows = sourceRows.map((r:any) => ({
       unit_id:r.unit_id,
       millesimi:Number(r.millesimi || 0),
