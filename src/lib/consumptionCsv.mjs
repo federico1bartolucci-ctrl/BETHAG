@@ -5,7 +5,11 @@ const DELIMITERS = [";", ",", "\t"];
 function firstRecordDelimiter(source) {
   const counts = new Map(DELIMITERS.map((delimiter) => [delimiter, 0]));
   let quoted = false;
-  for (let index = 0; index < source.length; index += 1) {
+  // Blank leading lines are ignored by parseRecords too; delimiter detection
+  // must start at the first non-empty header character rather than line 1.
+  const firstContentIndex = source.search(/\\S/);
+  if (firstContentIndex < 0) throw new Error("Separatore CSV non riconosciuto: usa punto e virgola, virgola o tabulazione.");
+  for (let index = firstContentIndex; index < source.length; index += 1) {
     const character = source[index];
     if (character === '"') {
       if (quoted && source[index + 1] === '"') index += 1;
