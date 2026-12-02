@@ -61,3 +61,13 @@ All tests use local deterministic fixtures. No live Supabase, OpenAI, QA, Produc
 - No live Storage or OpenAI calls.
 - No main modification, merge, deploy, reset or manual workflow dispatch.
 - Draft only; exact-head Build and PostgreSQL CI are required before certification.
+
+## Additional finding — malformed strong ETag accepted
+
+During follow-up review, the normalizer was found to reject only CR and LF. It still accepted other values that are not valid entity-tag opaque characters, including NUL, HTAB, other C0 controls, space, DEL and an embedded double quote.
+
+A deterministic regression was added to the existing Storage preflight runtime test. It demonstrates that malformed metadata ETags previously passed identity validation, caused signed-URL creation and reached the download path instead of failing closed. A second fixture verifies that malformed response ETags are rejected before acquiring a stream reader and that the response body is cancelled.
+
+The normalizer now enforces the RFC 9110 entity-tag character set (%x21, %x23-7E and obs-text), while preserving valid quoted and unquoted strong ETags. The same normalizer is used for both Storage metadata and the signed GET response.
+
+The regression remains in `scripts/test-ai-document-storage-size-preflight.mjs`, already registered once in `npm test`. The final correction must be certified on the exact new PR head by both Build and PostgreSQL bootstrap.
