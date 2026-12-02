@@ -137,6 +137,17 @@ const clone = value => JSON.parse(JSON.stringify(value));
   assert.equal(result.status, "unknown");
 }
 
+// HTTP timeout/early-data responses remain ambiguous because the server may have committed.
+{
+  const { request } = pendingRequest();
+  const result = await insertWorkExpenseWithOutcome({
+    requestId: request.id, payload: rowFor(request),
+    write: async () => ({ data: null, error: { status: 408, message: "request timeout" } }),
+    read: async () => ({ data: null, error: null }),
+  });
+  assert.equal(result.status, "unknown");
+}
+
 // A row with the same ID but different content is never treated as success.
 {
   const { request } = pendingRequest();
