@@ -46,3 +46,42 @@ PostgreSQL 15+ supports `NULLS NOT DISTINCT`; the project CI uses PostgreSQL 17.
 - No merge, deploy, reset or manual workflow dispatch.
 - Exact-head Build/npm test, PostgreSQL bootstrap and Baseline Safety are required before closure.
 - Any pre-existing duplicate logical readings must be reviewed manually before this migration can be applied to a real environment.
+
+
+## Follow-up audit — duplicate logical keys inside one CSV batch (2 December 2026)
+
+### Reproduction
+
+The active Accounting importer sends every prepared CSV row in one PostgREST `upsert` using the eight-column consumption-reading conflict key.
+
+Two valid CSV rows can carry the same logical key while containing different readings. PostgreSQL rejects a multi-row `INSERT ... ON CONFLICT DO UPDATE` that would affect the same target row twice (SQLSTATE `21000`). Before this preflight, the entire import failed at the database with a low-level cardinality error.
+
+For rows whose period bounds are both NULL, the current ordinary unique index permits duplicate rows. The proposed #775 `NULLS NOT DISTINCT` index instead makes those duplicate batch keys fail with the same cardinality error. Therefore duplicate detection must be independent of the current index semantics and run before the batch write.
+
+### Correction
+
+- Detect duplicate keys in `prepareConsumptionCsvImport()` using the exact payload key: workspace, condominium, fiscal year, unit, service type, meter code, period start and period end.
+- Preserve database key semantics: trimmed service/meter values remain case-sensitive; NULL period bounds are treated as the same logical key.
+- Report both CSV record numbers.
+- Keep the existing all-or-nothing contract: any duplicate returns an empty `rows` array, so `AccountingPage.importConsumptionCsv()` does not call PostgREST.
+
+### Runtime regression
+
+Extended the existing `scripts/test-consumption-csv-parser.mjs`, already registered exactly once in `npm test`.
+
+The PGlite regression proves:
+- duplicate non-NULL keys reproduce SQLSTATE 21000 on the baseline unique index;
+- duplicate NULL-period keys silently create two rows under the baseline NULLS DISTINCT index;
+- duplicate NULL-period keys reproduce SQLSTATE 21000 under the proposed NULLS NOT DISTINCT index;
+- the corrected CSV preflight rejects both cases before any database write;
+- different service, meter or period keys remain importable;
+- the complete CSV batch is rejected rather than partially imported.
+
+### Scope
+
+- Same isolated Draft branch as #775; no duplicate PR created.
+- No canonical migration history changes beyond the already proposed #775 migration.
+- No QA/Production access or writes; no live Supabase, Storage or R2 calls.
+- No secrets or environment changes.
+- No merge, deploy, reset or manual workflow dispatch.
+- The new exact-head CI must complete before this follow-up is considered certified.
