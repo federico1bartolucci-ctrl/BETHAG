@@ -57,9 +57,16 @@ begin
 end;
 $function$;
 
+-- Idempotency key: a lost RPC response can be retried without creating a second payment.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_condominium_ledger_entries_sal_payment_request_id
+  ON public.condominium_ledger_entries (workspace_id, (data->>'sal_payment_request_id'))
+  WHERE data ? 'sal_payment_request_id';
+DROP FUNCTION IF EXISTS public.register_condominium_work_progress_payment(uuid,uuid,uuid,uuid,date,numeric,text);
+DROP FUNCTION IF EXISTS public.record_condominium_work_progress_payment(uuid,uuid,uuid,uuid,date,text);
+
 CREATE OR REPLACE FUNCTION public.register_condominium_work_progress_payment(
   p_workspace_id uuid,p_condominium_id uuid,p_work_id uuid,p_progress_id uuid,
-  p_entry_date date,p_amount numeric,p_notes text DEFAULT ''
+  p_request_id uuid,p_entry_date date,p_amount numeric,p_notes text DEFAULT ''
 )
 RETURNS uuid
 LANGUAGE plpgsql
@@ -68,11 +75,12 @@ SET search_path TO ''
 AS $function$
 DECLARE
   v_work record;v_progress record;v_fiscal_year_id uuid;v_total_sal numeric;
-  v_amount numeric;v_new_paid numeric;v_payment_entry_id uuid;v_updated integer;
+  v_amount numeric;v_new_paid numeric;v_payment_entry_id uuid;v_updated integer;v_existing record;
 BEGIN
   if p_workspace_id is null or p_condominium_id is null or p_work_id is null or p_progress_id is null then
     raise exception 'Workspace, condominio, lavoro e SAL sono obbligatori';
   end if;
+  if p_request_id is null then raise exception 'Identificativo richiesta pagamento obbligatorio' using errcode='22023'; end if;
   if p_entry_date is null then raise exception 'La data del pagamento è obbligatoria'; end if;
   if p_amount is null then raise exception 'L''importo del pagamento è obbligatorio'; end if;
   v_amount:=pg_catalog.round(p_amount,2);
@@ -88,6 +96,21 @@ BEGIN
   where id=p_progress_id and workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id
   for update;
   if not found then raise exception 'SAL non trovato per l''intervento indicato'; end if;
+  select id,condominium_id,entry_date,amount,data into v_existing
+  from public.condominium_ledger_entries
+  where workspace_id=p_workspace_id and data->>'sal_payment_request_id'=p_request_id::text
+  for update;
+  if found then
+    if v_existing.condominium_id is distinct from p_condominium_id
+      or v_existing.entry_date is distinct from p_entry_date
+      or v_existing.amount is distinct from v_amount
+      or v_existing.data->>'work_id' is distinct from p_work_id::text
+      or v_existing.data->>'progress_id' is distinct from p_progress_id::text
+      or v_existing.data->>'source' is distinct from 'SAL pagamento' then
+      raise exception 'SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED' using errcode='22023';
+    end if;
+    return v_existing.id;
+  end if;
   if v_progress.ledger_entry_id is not null then raise exception 'SAL già contabilizzato; non è possibile aggiungere pagamenti parziali'; end if;
   select pg_catalog.round(coalesce(sum(amount),0)::numeric,2) into v_total_sal
   from public.condominium_work_progress
@@ -111,7 +134,7 @@ BEGIN
     p_workspace_id,p_condominium_id,v_fiscal_year_id,p_entry_date,'Uscita','Pagamento SAL',
     'Pagamento '||v_work.title||' · SAL '||v_progress.progress_no,
     v_amount,'Pagato',p_entry_date,v_work.supplier_id,coalesce(p_notes,''),
-    pg_catalog.jsonb_build_object('work_id',p_work_id,'progress_id',p_progress_id,'source','SAL pagamento')
+    pg_catalog.jsonb_build_object('work_id',p_work_id,'progress_id',p_progress_id,'source','SAL pagamento','sal_payment_request_id',p_request_id)
   )
   returning id into v_payment_entry_id;
   update public.condominium_work_progress
@@ -122,14 +145,14 @@ BEGIN
   insert into public.condominium_work_events(workspace_id,condominium_id,work_id,event_type,event_date,title,description,amount,data)
   values(p_workspace_id,p_condominium_id,p_work_id,'Pagamento SAL',p_entry_date,
     'Pagamento SAL '||v_progress.progress_no,'Pagamento parziale registrato in Contabilità.',v_amount,
-    pg_catalog.jsonb_build_object('progressId',p_progress_id,'paymentEntryId',v_payment_entry_id,'source','SAL pagamento'));
+    pg_catalog.jsonb_build_object('progressId',p_progress_id,'paymentEntryId',v_payment_entry_id,'source','SAL pagamento','salPaymentRequestId',p_request_id));
   return v_payment_entry_id;
 END;
 $function$;
 
 CREATE OR REPLACE FUNCTION public.record_condominium_work_progress_payment(
   p_workspace_id uuid,p_condominium_id uuid,p_work_id uuid,p_progress_id uuid,
-  p_entry_date date,p_notes text DEFAULT ''
+  p_request_id uuid,p_entry_date date,p_notes text DEFAULT ''
 )
 RETURNS uuid
 LANGUAGE plpgsql
@@ -138,11 +161,12 @@ SET search_path TO ''
 AS $function$
 DECLARE
   v_work record;v_progress record;v_fiscal_year_id uuid;v_total_sal numeric;
-  v_amount numeric;v_payment_entry_id uuid;v_updated integer;
+  v_amount numeric;v_payment_entry_id uuid;v_updated integer;v_existing record;
 BEGIN
   if p_workspace_id is null or p_condominium_id is null or p_work_id is null or p_progress_id is null then
     raise exception 'Workspace, condominio, lavoro e SAL sono obbligatori';
   end if;
+  if p_request_id is null then raise exception 'Identificativo richiesta pagamento obbligatorio' using errcode='22023'; end if;
   if p_entry_date is null then raise exception 'La data del pagamento è obbligatoria'; end if;
   select id,title,supplier_id,approved_amount into v_work
   from public.condominium_works
@@ -154,9 +178,24 @@ BEGIN
   where id=p_progress_id and workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id
   for update;
   if not found then raise exception 'SAL non trovato per l''intervento indicato'; end if;
+  v_amount:=pg_catalog.round(coalesce(v_progress.paid_amount,0),2);
+  select id,condominium_id,entry_date,amount,data into v_existing
+  from public.condominium_ledger_entries
+  where workspace_id=p_workspace_id and data->>'sal_payment_request_id'=p_request_id::text
+  for update;
+  if found then
+    if v_existing.condominium_id is distinct from p_condominium_id
+      or v_existing.entry_date is distinct from p_entry_date
+      or v_existing.amount is distinct from v_amount
+      or v_existing.data->>'work_id' is distinct from p_work_id::text
+      or v_existing.data->>'work_progress_id' is distinct from p_progress_id::text
+      or v_existing.data->>'source' is distinct from 'SAL' then
+      raise exception 'SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED' using errcode='22023';
+    end if;
+    return v_existing.id;
+  end if;
   if v_progress.ledger_entry_id is not null then raise exception 'Questo SAL è già contabilizzato'; end if;
   if v_progress.payment_entry_id is not null then raise exception 'SAL con pagamenti parziali: usare il flusso di pagamento parziale'; end if;
-  v_amount:=pg_catalog.round(coalesce(v_progress.paid_amount,0),2);
   if v_amount<=0 then raise exception 'Il SAL non contiene un importo pagato'; end if;
   if v_amount>v_progress.amount+0.005 then raise exception 'Il pagato del SAL supera l''importo del SAL'; end if;
   select pg_catalog.round(coalesce(sum(amount),0)::numeric,2) into v_total_sal
@@ -180,7 +219,7 @@ BEGIN
     v_work.title||' · SAL '||v_progress.progress_no,
     v_amount,'Pagato',p_entry_date,v_work.supplier_id,
     'Pagamento collegato al SAL '||v_progress.progress_no||case when coalesce(p_notes,'')<>'' then ': '||p_notes else '' end,
-    pg_catalog.jsonb_build_object('work_id',p_work_id,'work_progress_id',p_progress_id,'source','SAL')
+    pg_catalog.jsonb_build_object('work_id',p_work_id,'work_progress_id',p_progress_id,'source','SAL','sal_payment_request_id',p_request_id)
   )
   returning id into v_payment_entry_id;
   update public.condominium_work_progress
@@ -191,7 +230,7 @@ BEGIN
   insert into public.condominium_work_events(workspace_id,condominium_id,work_id,event_type,event_date,title,description,amount,data)
   values(p_workspace_id,p_condominium_id,p_work_id,'Pagamento SAL',p_entry_date,
     'Pagamento SAL '||v_progress.progress_no,'SAL contabilizzato e pagamento collegato alla Contabilità.',v_amount,
-    pg_catalog.jsonb_build_object('progressId',p_progress_id,'paymentEntryId',v_payment_entry_id,'source','SAL'));
+    pg_catalog.jsonb_build_object('progressId',p_progress_id,'paymentEntryId',v_payment_entry_id,'source','SAL','salPaymentRequestId',p_request_id));
   return v_payment_entry_id;
 END;
 $function$;

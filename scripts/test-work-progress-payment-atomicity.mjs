@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
+import { invokeSalPaymentRpcWithIdempotency } from "../src/lib/salPaymentRequestKey.mjs";
 const baselineFunctionsPath="supabase/migrations/20261017000003_bethag_baseline_functions.sql";
 const migrationPath="supabase/rebuild/proposed-forward-migrations/20261123050000_atomic_work_progress_payment_registration.sql";
 const baselineSource=await readFile(baselineFunctionsPath,"utf8");
@@ -45,18 +46,85 @@ try{
  await db.query("UPDATE public.condominium_work_progress SET paid_amount=0,payment_entry_id=null,status='Presentato' WHERE id=$1",[progressA]);
  await db.query("DELETE FROM public.condominium_ledger_entries WHERE id=$1 OR id=$2",[oldPayment1,oldPayment2]);
  await db.exec(migrationSource);
- const partialRpc=(amount,progressId=progressA,date=today,notes="runtime regression")=>db.query("SELECT public.register_condominium_work_progress_payment($1,$2,$3,$4,$5,$6,$7) AS payment_entry_id",[workspace,condominium,workA,progressId,date,amount,notes]);
- const first=(await partialRpc(60)).rows[0].payment_entry_id,second=(await partialRpc(40)).rows[0].payment_entry_id;
- assert.notEqual(first,second);assert.equal(Number((await progressRow(progressA)).paid_amount),100);assert.equal((await progressRow(progressA)).payment_entry_id,second); assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workA,progressA])).rows[0].n,2,"each partial payment must create its event in the same transaction");
+ const partialRpc=(amount,progressId=progressA,date=today,notes="runtime regression",requestId)=>db.query("SELECT public.register_condominium_work_progress_payment($1,$2,$3,$4,$5,$6,$7,$8) AS payment_entry_id",[workspace,condominium,workA,progressId,requestId,date,amount,notes]);
+ const partialRequest1="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+ const partialRequest2="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+ const partialRequest3="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
+ const partialRequest4="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4";
+ const first=(await partialRpc(60,progressA,today,"runtime regression",partialRequest1)).rows[0].payment_entry_id;
+ const afterFirst=await ledgerCount();
+ const firstRetry=(await partialRpc(60,progressA,today,"runtime regression",partialRequest1)).rows[0].payment_entry_id;
+ assert.equal(firstRetry,first,"retry after a committed response loss must return the original payment ID");
+ assert.equal(await ledgerCount(),afterFirst,"same idempotency key must not create another ledger movement");
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workA,progressA])).rows[0].n,1,"retry must not duplicate the work event");
+ const beforeMismatch=await ledgerCount();
+ await assert.rejects(()=>partialRpc(61,progressA,today,"runtime regression",partialRequest1),/SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED/i);
+ await assert.rejects(()=>partialRpc(25,progressB,today,"runtime regression",partialRequest1),/SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED/i);
+ assert.equal(await ledgerCount(),beforeMismatch,"reusing a request key for different payment data must not write");
+ const second=(await partialRpc(40,progressA,today,"runtime regression",partialRequest2)).rows[0].payment_entry_id;
+ assert.notEqual(first,second);assert.equal(Number((await progressRow(progressA)).paid_amount),100);assert.equal((await progressRow(progressA)).payment_entry_id,second);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workA,progressA])).rows[0].n,2,"two distinct partial payments must create two events");
  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_ledger_entries WHERE data->>'progress_id'=$1 AND data->>'source'='SAL pagamento'",[progressA])).rows[0].n,2);
- const beforeOverpay=await ledgerCount();await assert.rejects(()=>partialRpc(0.01),/supera l'importo residuo del SAL/i);assert.equal(await ledgerCount(),beforeOverpay);
+ const beforeOverpay=await ledgerCount();await assert.rejects(()=>partialRpc(0.01,progressA,today,"runtime regression",partialRequest3),/supera l'importo residuo del SAL/i);assert.equal(await ledgerCount(),beforeOverpay);
  // Forced post-insert update failures prove the RPC rolls the ledger insert back.
  await db.exec("CREATE FUNCTION public.test_fail_work_progress_payment_update() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN IF new.id='55555555-5555-4555-8555-555555555555'::uuid AND new.payment_entry_id IS NOT NULL AND new.paid_amount>old.paid_amount THEN RAISE EXCEPTION 'forced partial-payment update failure'; END IF; IF new.id='88888888-8888-4888-8888-888888888888'::uuid AND new.ledger_entry_id IS NOT NULL AND old.ledger_entry_id IS NULL THEN RAISE EXCEPTION 'forced full-payment update failure'; END IF; RETURN new; END; $function$; CREATE TRIGGER zzz_test_fail_work_progress_payment_update BEFORE UPDATE ON public.condominium_work_progress FOR EACH ROW EXECUTE FUNCTION public.test_fail_work_progress_payment_update();");
- const beforeForcedPartial=await ledgerCount();await assert.rejects(()=>partialRpc(25,progressB),/forced partial-payment update failure/i);assert.equal(await ledgerCount(),beforeForcedPartial);assert.equal(Number((await progressRow(progressB)).paid_amount),0);assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workA,progressB])).rows[0].n,0,"failed partial payment must roll back its event");
- const fullRpc=(progressId,notes="full payment regression")=>db.query("SELECT public.record_condominium_work_progress_payment($1,$2,$3,$4,$5,$6) AS payment_entry_id",[workspace,condominium,workB,progressId,today,notes]);
- const full=(await fullRpc(progressC)).rows[0].payment_entry_id;assert.ok(full);const fullRow=await progressRow(progressC);assert.equal(fullRow.ledger_entry_id,full);assert.equal(fullRow.status,"Pagato");assert.equal(await ledgerCount(),beforeForcedPartial+1);assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workB,progressC])).rows[0].n,1,"full payment must create its work-history event transactionally");
- const beforeForcedFull=await ledgerCount();await assert.rejects(()=>fullRpc(progressD),/forced full-payment update failure/i);assert.equal(await ledgerCount(),beforeForcedFull);assert.equal((await progressRow(progressD)).ledger_entry_id,null);assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workB,progressD])).rows[0].n,0,"failed full payment must roll back its event");
+ const beforeForcedPartial=await ledgerCount();await assert.rejects(()=>partialRpc(25,progressB,today,"runtime regression",partialRequest4),/forced partial-payment update failure/i);assert.equal(await ledgerCount(),beforeForcedPartial);assert.equal(Number((await progressRow(progressB)).paid_amount),0);assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workA,progressB])).rows[0].n,0,"failed partial payment must roll back its event");
+ const fullRpc=(progressId,notes,requestId)=>db.query("SELECT public.record_condominium_work_progress_payment($1,$2,$3,$4,$5,$6,$7) AS payment_entry_id",[workspace,condominium,workB,progressId,requestId,today,notes]);
+ const fullRequest1="cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+ const fullRequest2="cccccccc-cccc-4ccc-8ccc-ccccccccccc2";
+ const full=(await fullRpc(progressC,"full payment regression",fullRequest1)).rows[0].payment_entry_id;assert.ok(full);const fullRow=await progressRow(progressC);assert.equal(fullRow.ledger_entry_id,full);assert.equal(fullRow.status,"Pagato");assert.equal(await ledgerCount(),beforeForcedPartial+1);
+ const fullCountAfterFirst=await ledgerCount();
+ const fullRetry=(await fullRpc(progressC,"full payment regression",fullRequest1)).rows[0].payment_entry_id;
+ assert.equal(fullRetry,full,"full-payment retry must return the original payment ID");
+ assert.equal(await ledgerCount(),fullCountAfterFirst,"full-payment retry must not duplicate the ledger movement");
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workB,progressC])).rows[0].n,1,"full-payment retry must not duplicate its event");
+ const beforeForcedFull=await ledgerCount();await assert.rejects(()=>fullRpc(progressD,"full payment regression",fullRequest2),/forced full-payment update failure/i);assert.equal(await ledgerCount(),beforeForcedFull);assert.equal((await progressRow(progressD)).ledger_entry_id,null);assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workB,progressD])).rows[0].n,0,"failed full payment must roll back its event");
  await db.exec("DROP TRIGGER zzz_test_fail_work_progress_payment_update ON public.condominium_work_progress; DROP FUNCTION public.test_fail_work_progress_payment_update();");
- const beforeInvalidDate=await ledgerCount();await assert.rejects(()=>partialRpc(1,progressA,nextYearDate),/Non esiste un esercizio aperto/i);assert.equal(await ledgerCount(),beforeInvalidDate);
- console.log("PASS atomic payment runtime: cumulative partials, overpayment rejection, full-payment linking, and rollback on update failure.");
+ const beforeMissingRequest=await ledgerCount();await assert.rejects(()=>partialRpc(1,progressB,today,"runtime regression",null),/Identificativo richiesta pagamento obbligatorio/i);assert.equal(await ledgerCount(),beforeMissingRequest);
+ const beforeInvalidDate=await ledgerCount();await assert.rejects(()=>partialRpc(1,progressA,nextYearDate,"runtime regression","dddddddd-dddd-4ddd-8ddd-ddddddddddd1"),/Non esiste un esercizio aperto/i);assert.equal(await ledgerCount(),beforeInvalidDate);
+ console.log("PASS atomic payment runtime: cumulative partials, idempotent lost-response retries, request-key payload binding, overpayment rejection, full-payment linking, and rollback on update failure.");
 }finally{await db.close();}
+
+
+class MemoryStorage {
+  constructor() { this.values = new Map(); }
+  getItem(key) { return this.values.has(key) ? this.values.get(key) : null; }
+  setItem(key, value) { this.values.set(key, String(value)); }
+  removeItem(key) { this.values.delete(key); }
+}
+const clientStorage = new MemoryStorage();
+const clientScope = { storage: clientStorage, workspaceId: workspace, condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34 };
+const clientRequest1 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+const clientRequest2 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+let simulatedCommittedRequestId = null, simulatedPaymentId = null;
+await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
+  ...clientScope, createId: () => clientRequest1,
+  invoke: async requestId => { simulatedCommittedRequestId = requestId; simulatedPaymentId = "99999999-9999-4999-8999-999999999993"; throw new TypeError("fetch failed after PostgreSQL commit"); },
+}), error => error?.code === "SAL_PAYMENT_OUTCOME_UNCONFIRMED");
+assert.equal(clientStorage.values.size, 1, "ambiguous transport outcome must retain the request key");
+let changedPayloadInvoked = false;
+await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
+  ...clientScope, amount: 13.34, createId: () => clientRequest2,
+  invoke: async () => { changedPayloadInvoked = true; return { data: "unused", error: null }; },
+}), error => error?.code === "SAL_PAYMENT_REQUEST_PENDING_DIFFERENT_PAYLOAD");
+assert.equal(changedPayloadInvoked, false, "changed payment must not bypass an unresolved request key");
+const clientRetry = await invokeSalPaymentRpcWithIdempotency({
+  ...clientScope, createId: () => clientRequest2,
+  invoke: async requestId => { assert.equal(requestId, simulatedCommittedRequestId); return { data: simulatedPaymentId, error: null }; },
+});
+assert.equal(clientRetry.paymentEntryId, simulatedPaymentId);
+assert.equal(clientRetry.requestId, clientRequest1);
+assert.equal(clientStorage.values.size, 0, "confirmed retry must clear the request key");
+const nextPayment = await invokeSalPaymentRpcWithIdempotency({
+  ...clientScope, createId: () => clientRequest2,
+  invoke: async () => ({ data: "99999999-9999-4999-8999-999999999994", error: null }),
+});
+assert.equal(nextPayment.requestId, clientRequest2, "confirmed prior payment allows a new independent request");
+const rejectedStorage = new MemoryStorage();
+await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
+  ...clientScope, storage: rejectedStorage, progressId: progressB,
+  createId: () => "ffffffff-ffff-4fff-8fff-fffffffffff1",
+  invoke: async () => ({ data: null, error: Object.assign(new Error("row-level security violation"), { code: "42501" }) }),
+}), /row-level security violation/);
+assert.equal(rejectedStorage.values.size, 0, "definitive SQL rejection must release the request key");
+console.log("PASS runtime: SAL payment client reuses request IDs after ambiguous outcomes, blocks changed-payload retries, and releases keys only after confirmed success or definitive SQL rejection.");
