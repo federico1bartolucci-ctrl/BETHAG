@@ -1416,7 +1416,7 @@ function AccountingPage({
     const validationNote = scopeMismatch
       ? `Attenzione: il documento indica ${extractedTotalMillesimi} millesimi, mentre l'ambito della tabella selezionata ne comprende ${totalMillesimi}. Verificare tabella e unità partecipanti.`
       : extractedScope ? `Ambito rilevato dal documento: ${extractedScope}.` : "Ambito determinato dalla tabella millesimale selezionata.";
-    const extractedExpenseAmount = [extracted?.expense_amount, extracted?.amount].find(
+    const extractedExpenseAmount = [extracted?.expense_amount, extracted?.expenseAmount, extracted?.amount, extracted?.totalAmount].find(
       value => value !== null && value !== undefined && String(value).trim() !== ""
     );
     const parsedExpenseAmount = parseInvoiceAmountStrict(extractedExpenseAmount === undefined ? expense.amount : extractedExpenseAmount);
