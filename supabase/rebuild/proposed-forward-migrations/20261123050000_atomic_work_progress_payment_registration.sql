@@ -235,10 +235,10 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.register_condominium_work_progress_payment(uuid,uuid,uuid,uuid,date,numeric,text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.register_condominium_work_progress_payment(uuid,uuid,uuid,uuid,date,numeric,text) TO authenticated, service_role;
-REVOKE ALL ON FUNCTION public.record_condominium_work_progress_payment(uuid,uuid,uuid,uuid,date,text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_condominium_work_progress_payment(uuid,uuid,uuid,uuid,date,text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.register_condominium_work_progress_payment(uuid,uuid,uuid,uuid,uuid,date,numeric,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.register_condominium_work_progress_payment(uuid,uuid,uuid,uuid,uuid,date,numeric,text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.record_condominium_work_progress_payment(uuid,uuid,uuid,uuid,uuid,date,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_condominium_work_progress_payment(uuid,uuid,uuid,uuid,uuid,date,text) TO authenticated, service_role;
 
 -- Atomically create a SAL and synchronize the work progress percentage.
 -- Locks the parent work so concurrent SAL creation cannot exceed approved totals.
