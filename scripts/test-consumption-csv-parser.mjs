@@ -128,8 +128,8 @@ assert.match(duplicateNonNull.errors[0], /riga 3.*riga 2/, "the duplicate error 
 assert.equal(duplicateNonNull.rows.length, 0, "a duplicate key must cancel the whole CSV batch");
 
 const duplicateNullPeriods = prepareKeyedRows([
-  "A1;2026;Acqua;M-1;100;110;10;;;;prima",
-  "A1;2026;Acqua;M-1;110;120;10;;;;seconda",
+  "A1;2026;Acqua;M-1;100;110;10;;;prima",
+  "A1;2026;Acqua;M-1;110;120;10;;;seconda",
 ]);
 assert.equal(duplicateNullPeriods.errors.length, 1, "duplicate NULL-period keys must be rejected consistently with NULLS NOT DISTINCT");
 assert.equal(duplicateNullPeriods.rows.length, 0);
