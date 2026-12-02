@@ -42,3 +42,29 @@ Coverage includes:
 ## Browser-profile scope
 
 The persistent key is scoped by authenticated user, workspace and SAL, so another account in the same browser does not inherit the first user's pending request. It is shared across tabs in the same browser profile. It is not shared across different devices or browser profiles; those are separate user-initiated requests and require a server-issued durable operation token if cross-device deduplication is required.
+
+## SAL creation percentage integrity — 2 December 2026
+
+### Finding
+
+The atomic `create_condominium_work_progress_atomic` RPC still silently clamped `p_percentage` to 0–100 and clamped the cumulative work percentage to 100. The Register handler also clamped/coerced the raw input before the RPC. This meant negative, blank, malformed or over-100 values could be persisted as a different valid percentage, and cumulative percentages above 100 could be hidden.
+
+### Correction
+
+- Preserve the raw percentage input until validation; blank input is no longer converted to zero.
+- Reject non-numeric, non-finite, null, negative and over-100 percentages in the client helper.
+- Repeat the range check inside PostgreSQL so direct RPC callers cannot bypass it.
+- Reject existing malformed SAL percentages and cumulative work percentages above 100; do not clamp.
+- Keep 0 and 100 as valid boundaries and preserve numeric-string compatibility.
+
+### Regression
+
+- Runtime helper cases cover 0/100, numeric strings, negative/over-100, NaN/infinities, blank/whitespace, null/undefined and booleans.
+- PGlite applies the proposed migration on PostgreSQL-compatible runtime and verifies 0/100 acceptance, invalid percentage rejection, cumulative-over-100 rejection and no extra SAL rows.
+- The existing `test-sal-creation-guards.mjs` and `test-work-progress-payment-atomicity.mjs` remain in the `npm test` chain; no duplicate test registration.
+
+### Scope
+
+- Implemented on the existing isolated Draft PR #344 branch; no new PR created.
+- Proposed-forward migration only; canonical migration history unchanged.
+- CI must pass on the final updated head before closure.
