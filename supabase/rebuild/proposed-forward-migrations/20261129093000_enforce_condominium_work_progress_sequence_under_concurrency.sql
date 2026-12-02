@@ -22,6 +22,14 @@ BEGIN
       MESSAGE = 'Non è consentito spostare un SAL tra interventi';
   END IF;
 
+  -- progress_no is the immutable sequence key for an existing milestone.
+  -- Renumbering one persisted row would leave a gap even if its new neighbours
+  -- happened to satisfy the date and percentage checks below.
+  IF TG_OP = 'UPDATE' AND NEW.progress_no IS DISTINCT FROM OLD.progress_no THEN
+    RAISE EXCEPTION USING ERRCODE = '23514',
+      MESSAGE = 'Non è consentito modificare il numero di un SAL esistente';
+  END IF;
+
   IF TG_OP = 'UPDATE' THEN
     v_excluded_id := OLD.id;
   ELSE
