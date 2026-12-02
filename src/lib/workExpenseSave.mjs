@@ -7,6 +7,63 @@ function requestError(code, message, cause) {
   return error;
 }
 
+const PENDING_STORAGE_PREFIX = "bethag:work-expense-pending:v1:";
+
+function pendingStorageKey(key) {
+  return PENDING_STORAGE_PREFIX + encodeURIComponent(key);
+}
+
+function isValidPendingRequest(value) {
+  return !!value && value.version === 1 &&
+    typeof value.id === "string" && UUID_PATTERN.test(value.id) &&
+    typeof value.fingerprint === "string" &&
+    typeof value.entryDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(value.entryDate);
+}
+
+function samePendingRequest(left, right) {
+  return isValidPendingRequest(left) && isValidPendingRequest(right) &&
+    left.id === right.id && left.fingerprint === right.fingerprint &&
+    left.entryDate === right.entryDate && left.version === right.version;
+}
+
+function readStoredPendingRequest(storage, key) {
+  if (!storage) return null;
+  let raw;
+  try {
+    raw = storage.getItem(pendingStorageKey(key));
+  } catch (error) {
+    throw requestError("WORK_EXPENSE_PENDING_STORAGE_UNAVAILABLE",
+      "Impossibile verificare il tentativo di spesa salvato nella sessione. Nessuna nuova registrazione è stata inviata.", error);
+  }
+  if (raw === null || raw === undefined) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw requestError("WORK_EXPENSE_PENDING_UNREADABLE",
+      "Il tentativo di spesa salvato nella sessione non è leggibile. Verificare la Contabilità prima di riprovare.", error);
+  }
+  if (!isValidPendingRequest(parsed)) {
+    throw requestError("WORK_EXPENSE_PENDING_UNREADABLE",
+      "Il tentativo di spesa salvato nella sessione non è valido. Verificare la Contabilità prima di riprovare.");
+  }
+  return parsed;
+}
+
+function writeStoredPendingRequest(storage, key, request) {
+  if (!storage) return;
+  const serialized = JSON.stringify(request);
+  try {
+    storage.setItem(pendingStorageKey(key), serialized);
+    if (storage.getItem(pendingStorageKey(key)) !== serialized) {
+      throw new Error("La verifica del token di sessione non coincide.");
+    }
+  } catch (error) {
+    throw requestError("WORK_EXPENSE_PENDING_STORAGE_FAILED",
+      "Impossibile conservare in modo sicuro il tentativo di spesa. Nessuna nuova registrazione è stata inviata.", error);
+  }
+}
+
 function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value && typeof value === "object") {
@@ -41,38 +98,64 @@ function createUuid(createId) {
   return value;
 }
 
-export function getOrCreateWorkExpenseRequest({ pending, key, payload, createId }) {
+export function getOrCreateWorkExpenseRequest({ pending, key, payload, createId, storage }) {
   if (!pending || typeof pending !== "object" || Array.isArray(pending)) throw new TypeError("Pending work-expense request map is required.");
   if (typeof key !== "string" || !key.trim()) throw requestError("WORK_EXPENSE_REQUEST_ARGUMENTS_INVALID", "Contesto della spesa incompleto.");
-  if (!payload || typeof payload.entry_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(payload.entry_date)) {
+  if (!payload || typeof payload.entry_date !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(payload.entry_date)) {
     throw requestError("WORK_EXPENSE_DATE_INVALID", "Data della spesa non valida.");
   }
 
   const fingerprint = workExpenseFingerprint(payload);
-  const existing = pending[key];
+  const memoryExisting = pending[key];
+  const storedExisting = readStoredPendingRequest(storage, key);
+  if (memoryExisting && storedExisting && !samePendingRequest(memoryExisting, storedExisting)) {
+    throw requestError("WORK_EXPENSE_PENDING_CONFLICT",
+      "Il tentativo di spesa in memoria non coincide con quello conservato nella sessione. Verificare la Contabilità prima di riprovare.");
+  }
+
+  const existing = memoryExisting || storedExisting;
   if (existing) {
-    if (existing.version !== 1 || typeof existing.id !== "string" || !UUID_PATTERN.test(existing.id) ||
-        typeof existing.fingerprint !== "string" || typeof existing.entryDate !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(existing.entryDate)) {
-      throw requestError("WORK_EXPENSE_PENDING_UNREADABLE", "Esiste una spesa con esito precedente non verificabile. Verificare la Contabilità prima di riprovare.");
+    if (!isValidPendingRequest(existing)) {
+      throw requestError("WORK_EXPENSE_PENDING_UNREADABLE",
+        "Esiste una spesa con esito precedente non verificabile. Verificare la Contabilità prima di riprovare.");
     }
     if (existing.fingerprint !== fingerprint) {
-      throw requestError("WORK_EXPENSE_PENDING_DIFFERENT_PAYLOAD", "La spesa precedente ha un esito non confermato. Ripetere gli stessi dati prima di modificarla.");
+      throw requestError("WORK_EXPENSE_PENDING_DIFFERENT_PAYLOAD",
+        "La spesa precedente ha un esito non confermato. Ripetere gli stessi dati prima di modificarla.");
     }
+    if (storage && !storedExisting) writeStoredPendingRequest(storage, key, existing);
+    pending[key] = existing;
     return existing;
   }
 
   const request = { version: 1, id: createUuid(createId), fingerprint, entryDate: payload.entry_date };
+  writeStoredPendingRequest(storage, key, request);
   pending[key] = request;
   return request;
 }
 
-export function clearWorkExpenseRequest({ pending, key, id }) {
+export function clearWorkExpenseRequest({ pending, key, id, storage }) {
   if (!pending || typeof pending !== "object" || typeof key !== "string") return false;
-  const existing = pending[key];
+  let storedExisting;
+  try {
+    storedExisting = readStoredPendingRequest(storage, key);
+  } catch {
+    return false;
+  }
+  const memoryExisting = pending[key];
+  if (memoryExisting && storedExisting && !samePendingRequest(memoryExisting, storedExisting)) return false;
+  const existing = memoryExisting || storedExisting;
   if (!existing) return true;
   if (existing.id !== id) return false;
-  delete pending[key];
+  if (storage) {
+    try {
+      storage.removeItem(pendingStorageKey(key));
+      if (storage.getItem(pendingStorageKey(key)) !== null) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (memoryExisting?.id === id) delete pending[key];
   return true;
 }
 
