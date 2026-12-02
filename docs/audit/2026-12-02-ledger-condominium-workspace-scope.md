@@ -10,11 +10,11 @@ The baseline PGlite regression executes the actual baseline trigger function wit
 
 ## Correction
 
-The forward-only migration replaces `validate_condominium_ledger_scope()` while preserving all existing fiscal-year, unit, member, supplier and document checks. It adds an unconditional base check that the condominium's authoritative `workspace_id` equals the ledger row's `workspace_id`.
+The forward-only migration replaces `validate_condominium_ledger_scope()`, preserving its fiscal-year, unit, member, supplier and document checks and adding an unconditional base workspace/condominium check.
 
-The function is `SECURITY DEFINER` with an empty `search_path` and fully schema-qualified table references. This is intentional: an accounting collaborator may have permission to manage ledger entries without having SELECT permission for the condominiums module. An invoker-security SELECT would be filtered by condominium RLS and could reject legitimate accounting-only users. The definer check reads only the authoritative workspace relationship, fails closed for mismatches, and does not expose the condominium row.
+The function is `SECURITY DEFINER` with an empty `search_path` and fully schema-qualified references. This is required to preserve valid accounting-only collaborators who may manage ledger entries without SELECT access to the condominiums module. An invoker-security lookup would be hidden by condominium RLS and could reject legitimate writes.
 
-Direct EXECUTE remains revoked from PUBLIC, anon and authenticated; the existing service_role grant is preserved. The existing ledger trigger remains attached, so both INSERT and UPDATE are protected.
+The definer check reads only the authoritative condominium workspace. Missing and cross-workspace condominium IDs return the same generic error, avoiding an existence oracle across workspaces. Direct EXECUTE remains revoked from PUBLIC, anon and authenticated; the existing service_role grant is preserved. The existing ledger trigger remains attached, protecting both INSERT and UPDATE. No new trigger, table, column, index or data rewrite is introduced.
 
 ## Runtime regression
 
@@ -22,12 +22,12 @@ Direct EXECUTE remains revoked from PUBLIC, anon and authenticated; the existing
 - extracts and executes the actual baseline ledger-scope function;
 - reproduces the cross-workspace INSERT before the proposed migration;
 - applies the exact proposed function replacement in PGlite;
-- verifies rejection for a foreign-workspace condominium hidden by RLS;
-- verifies rejection when the caller can see both workspaces;
-- verifies a valid same-workspace INSERT for an accounting-only role with no condominium SELECT privilege;
-- verifies cross-workspace INSERT and UPDATE are rejected;
+- rejects a foreign-workspace condominium hidden by RLS;
+- rejects a visible but mismatched condominium with the same non-disclosing error;
+- proves an accounting-only role with no condominium SELECT privilege can still insert a valid same-workspace ledger row;
+- rejects cross-workspace INSERT and UPDATE;
 - verifies rejected writes leave no extra ledger rows;
-- verifies the trigger function remains non-executable directly by authenticated while service_role retains EXECUTE.
+- verifies authenticated cannot directly execute the trigger function and service_role retains EXECUTE.
 
 ## Scope and safety
 
