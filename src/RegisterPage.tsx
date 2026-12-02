@@ -95,7 +95,7 @@ async function registerProgressPayment(e:React.FormEvent){e.preventDefault();if(
     if (eventOutcome.status === "unknown") {
       setShowPayment(false);
       await load();
-      setError("Pagamento e movimento contabile sono stati salvati. L'esito del registro eventi non è verificabile; non ripetere il pagamento. Verifica lo storico prima di qualsiasi nuovo tentativo.");
+      setError("Pagamento e movimento contabile sono stati salvati. L'esito del registro eventi non è verificabile; Non ripetere il pagamento. Verifica lo storico prima di qualsiasi nuovo tentativo.");
       return;
     }
     if (eventOutcome.status === "rejected") {
