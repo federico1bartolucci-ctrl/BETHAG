@@ -97,11 +97,14 @@ export function validateWorkProgressSequence({
   const previous = neighbours.filter((row) => row.progressNo < normalizedProgressNo).at(-1);
   const next = neighbours.find((row) => row.progressNo > normalizedProgressNo);
 
-  if (isNew && previous && normalizedProgressNo !== previous.progressNo + 1) {
-    throw new Error(
-      "La numerazione dei SAL deve essere progressiva. Inserisci prima il SAL n. " +
-      (previous.progressNo + 1) + "."
-    );
+  if (isNew) {
+    const expectedProgressNo = previous ? previous.progressNo + 1 : 1;
+    if (normalizedProgressNo !== expectedProgressNo) {
+      throw new Error(
+        "La numerazione dei SAL deve essere progressiva. Inserisci prima il SAL n. " +
+        expectedProgressNo + "."
+      );
+    }
   }
 
   if (previous && normalizedProgressDate < previous.progressDate) {

@@ -7,6 +7,21 @@ const migrationName = "20261129093000_enforce_condominium_work_progress_sequence
 const migrationPath = "supabase/rebuild/proposed-forward-migrations/" + migrationName;
 const migration = await readFile(migrationPath, "utf8");
 const canonicalFiles = await readdir("supabase/migrations");
+const postgresConcurrencySource = await readFile("scripts/test-postgres-sal-progress-sequence-concurrency.mjs", "utf8");
+assert.match(
+  migration,
+  /CREATE OR REPLACE FUNCTION public\.validate_condominium_work_progress_sequence\(\)[\s\S]*?LANGUAGE plpgsql\s+VOLATILE/,
+  "the child trigger must be VOLATILE so post-lock validation obtains a fresh READ COMMITTED snapshot",
+);
+assert.match(
+  migration,
+  /CREATE OR REPLACE FUNCTION public\.validate_condominium_work_progress_parent_update\(\)[\s\S]*?LANGUAGE plpgsql\s+VOLATILE/,
+  "the parent trigger must be VOLATILE so post-lock validation obtains a fresh READ COMMITTED snapshot",
+);
+assert.match(postgresConcurrencySource, /child-insert-first parent-update race/);
+assert.match(postgresConcurrencySource, /parent-update-first child-insert race/);
+assert.match(postgresConcurrencySource, /wait_event_type='Lock'/);
+
 
 const snapshot = [
   { progress_no: 1, progress_date: "2026-01-10", percentage: 30 },
@@ -32,6 +47,17 @@ const secondEdit = validateWorkProgressSequence({
 });
 assert.equal(firstEdit.percentage, 50);
 assert.equal(secondEdit.percentage, 30);
+assert.throws(
+  () => validateWorkProgressSequence({
+    rows: [],
+    progressNo: 5,
+    progressDate: "2026-01-10",
+    percentage: 10,
+    isNew: true,
+  }),
+  /numerazione dei SAL deve essere progressiva/,
+  "the first SAL must start at number 1",
+);
 const combined = snapshot.map((row) => ({
   ...row,
   percentage: row.progress_no === 1
@@ -92,7 +118,7 @@ console.log("PASS: stale concurrent SAL edits reproduce a cumulative inversion; 
         expected_end_date date
       );
       CREATE TABLE public.condominium_work_progress (
-        id uuid PRIMARY KEY,
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         workspace_id uuid NOT NULL,
         condominium_id uuid NOT NULL,
         work_id uuid NOT NULL REFERENCES public.condominium_works(id) ON DELETE CASCADE,
@@ -116,6 +142,38 @@ console.log("PASS: stale concurrent SAL edits reproduce a cumulative inversion; 
       "('44444444-4444-4444-8444-444444444442',$1,$2,$3,2,'2026-02-10',50)," +
       "('44444444-4444-4444-8444-444444444443',$1,$2,$3,3,'2026-03-10',70)",
       [workspace, condominium, work],
+    );
+
+    // Direct row renumbering must not create gaps in an already-persisted SAL sequence.
+    await assert.rejects(
+      db.query(
+        "UPDATE public.condominium_work_progress SET progress_no=4 WHERE id=$1",
+        ["44444444-4444-4444-8444-444444444443"],
+      ),
+      /Non è consentito modificare il numero di un SAL esistente/i,
+    );
+    const persistedNumbers = await db.query(
+      "SELECT string_agg(progress_no::text, ',' ORDER BY progress_no) AS numbers FROM public.condominium_work_progress WHERE work_id=$1",
+      [work],
+    );
+    assert.equal(persistedNumbers.rows[0].numbers, "1,2,3",
+      "a rejected direct renumber must leave the existing SAL sequence contiguous");
+
+    const firstOnlyWork = "77777777-7777-4777-8777-777777777771";
+    await db.query(
+      "INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ($1,$2,$3,'2026-01-01','2026-12-31')",
+      [firstOnlyWork, workspace, condominium],
+    );
+    await assert.rejects(
+      db.query(
+        "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) VALUES ($1,$2,$3,5,'2026-01-10',10)",
+        [workspace, condominium, firstOnlyWork],
+      ),
+      /Il primo SAL deve essere numerato 1/i,
+    );
+    await db.query(
+      "INSERT INTO public.condominium_work_progress(workspace_id,condominium_id,work_id,progress_no,progress_date,percentage) VALUES ($1,$2,$3,1,'2026-01-10',10)",
+      [workspace, condominium, firstOnlyWork],
     );
 
     await assert.rejects(

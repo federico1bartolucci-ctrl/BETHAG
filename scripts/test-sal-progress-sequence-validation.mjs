@@ -85,6 +85,11 @@ assert.throws(
   "a new SAL cannot skip a preceding number"
 );
 assert.throws(
+  () => validateWorkProgressSequence({ rows: [], progressNo: 5, progressDate: "2026-01-10", percentage: 10, isNew: true }),
+  /numerazione dei SAL deve essere progressiva/,
+  "the first SAL must be numbered 1 even when no preceding row exists"
+);
+assert.throws(
   () => validateWorkProgressSequence({ rows: [], progressNo: 1, progressDate: "2026-02-31", percentage: 10 }),
   /data del SAL non è valida/,
   "impossible calendar dates must be rejected"
