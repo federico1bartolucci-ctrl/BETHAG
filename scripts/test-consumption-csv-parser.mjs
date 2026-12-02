@@ -382,6 +382,6 @@ assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || (i > 0
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.equal((packageJson.scripts.test.match(/node scripts\/test-consumption-csv-parser\.mjs/g) || []).length, 1, "runtime regression must be registered exactly once in npm test");
-assert.equal((packageJson.scripts.test.match(/node scripts\\/test-consumption-reading-null-unique-key\\.mjs/g) || []).length, 1, "nullable unique-key regression must be registered exactly once in npm test");
+assert.equal((packageJson.scripts.test.match(/node scripts\/test-consumption-reading-null-unique-key\.mjs/g) || []).length, 1, "nullable unique-key regression must be registered exactly once in npm test");
 
 console.log("PASS consumption CSV delimiter, quoted-field, numeric, date, scope, physical-line diagnostics, duplicate conflict-key and all-or-nothing runtime regression.");
