@@ -96,7 +96,7 @@ function isDefinitiveWorkExpenseRejection(error) {
   if (code === "23505" || code === "PGRST116" || code.startsWith("08")) return false;
   if (["22", "23", "28", "40", "42"].includes(code.slice(0, 2))) return true;
   const status = Number(error.status);
-  return Number.isInteger(status) && status >= 400 && status < 500 && status !== 409 && status !== 429;
+  return Number.isInteger(status) && status >= 400 && status < 500 && ![408, 409, 425, 429, 499].includes(status);
 }
 
 export async function insertWorkExpenseWithOutcome({ requestId, payload, write, read }) {
