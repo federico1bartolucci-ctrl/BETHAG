@@ -72,7 +72,7 @@ function parseRecords(source, delimiter) {
       lineNumber += 1;
       recordStartLine = lineNumber;
     } else if (afterQuote) {
-      if (!/\\s/.test(character)) throw new Error("Testo inatteso dopo una virgoletta CSV di chiusura.");
+      if (!/\s/.test(character)) throw new Error("Testo inatteso dopo una virgoletta CSV di chiusura.");
     } else {
       field += character;
     }
