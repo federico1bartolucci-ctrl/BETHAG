@@ -4758,7 +4758,10 @@ function App() {
       }
 
       if (document.aiDocumentType === "Fattura" && extracted) {
-        const parseAmount = (value: any) => Number(String(value ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
+        const parseAmount = (value: any) => {
+          const parsed = parseInvoiceAmountStrict(value);
+          return parsed.ok ? parsed.value : Number.NaN;
+        };
         const normalize = (value: any) => String(value ?? "").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
         const supplierName = String(extracted.supplier ?? "").trim();
         const amount = parseAmount(extracted.expenseAmount ?? extracted.amount ?? extracted.totalAmount);
