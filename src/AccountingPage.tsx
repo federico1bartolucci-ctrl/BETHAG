@@ -15,6 +15,7 @@ import { millesimalTableScopeMatchesUnit } from "./lib/millesimalTableScope.mjs"
 import { persistFiscalYearRecord } from "./lib/fiscalYearSave.mjs";
 import { validateAiAllocationProposalRows } from "./lib/aiAllocationProposalValidation.mjs";
 import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
+import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
 
 type Condominium = {
   id: number;
@@ -1363,21 +1364,31 @@ function AccountingPage({
     }
     const extractedRows = Array.isArray(extracted?.rows) ? extracted.rows : [];
     const extractedScope = String(extracted?.scope || extracted?.ambito || "").trim();
-    const extractedTotalMillesimi = Number(extracted?.total_millesimi ?? extracted?.totalMillesimi ?? 0);
+    const rawExtractedTotalMillesimi = [extracted?.total_millesimi, extracted?.totalMillesimi].find(
+      value => value !== null && value !== undefined && String(value).trim() !== ""
+    );
+    const extractedTotalMillesimi = rawExtractedTotalMillesimi === undefined
+      ? 0
+      : parseBethagAmount(rawExtractedTotalMillesimi, Number.NaN);
     const scopedUnits = units
       .filter(u => u.condominium_id === dbCondominiumId)
       .filter(u => table.scope_mode === "all" || (table.scope_mode === "units" && table.scope_unit_ids.includes(u.id)) || (table.scope_mode === "buildings" && table.scope_building_codes.some(code => code.trim().toLowerCase() === String((u as any).building_code || "").trim().toLowerCase())));
-    const parseOptionalAllocationNumber = (value:any) => {
+    const parseOptionalAllocationAmount = (value:any) => {
       if (value === null || value === undefined || String(value).trim() === "") return { ok: true, value: 0 };
       return parseInvoiceAmountStrict(value);
+    };
+    const parseOptionalAllocationMillesimi = (value:any) => {
+      if (value === null || value === undefined || String(value).trim() === "") return { ok: true, value: 0 };
+      const parsed = parseBethagAmount(value, Number.NaN);
+      return Number.isFinite(parsed) ? { ok: true, value: parsed } : { ok: false, value: Number.NaN };
     };
     const sourceRows = extractedRows.length ? extractedRows.map((r:any) => {
       const byId = units.find(u => u.id === String(r.unit_id || r.unitId || ""));
       const byCode = units.find(u => u.condominium_id === dbCondominiumId && String(u.unit_code).trim().toLowerCase() === String(r.unit_code || r.unitCode || "").trim().toLowerCase());
       const rawMillesimi = [r.millesimi, r.millesimal].find(value => value !== null && value !== undefined && String(value).trim() !== "");
       const rawAmount = [r.amount, r.importo].find(value => value !== null && value !== undefined && String(value).trim() !== "");
-      const parsedMillesimi = parseOptionalAllocationNumber(rawMillesimi);
-      const parsedAmount = parseOptionalAllocationNumber(rawAmount);
+      const parsedMillesimi = parseOptionalAllocationMillesimi(rawMillesimi);
+      const parsedAmount = parseOptionalAllocationAmount(rawAmount);
       return {
         unit_id: String(r.unit_id || r.unitId || byCode?.id || ""),
         millesimi: parsedMillesimi.ok ? parsedMillesimi.value : Number.NaN,
@@ -1393,6 +1404,10 @@ function AccountingPage({
 
     if (sourceRows.some((row:any) => !Number.isFinite(row.millesimi) || row.millesimi < 0 || !Number.isFinite(row.amount) || row.amount < 0)) {
       setError("Il documento AI contiene millesimi o importi non validi. Verifica i dati estratti prima di generare la proposta.");
+      return;
+    }
+    if (rawExtractedTotalMillesimi !== undefined && !Number.isFinite(extractedTotalMillesimi)) {
+      setError("Il totale dei millesimi estratto dal documento AI non è valido o non è riconosciuto.");
       return;
     }
     const totalMillesimi = sourceRows.reduce((sum:any,r:any)=>sum + Number(r.millesimi || 0), 0);
