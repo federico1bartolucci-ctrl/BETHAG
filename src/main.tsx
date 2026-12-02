@@ -4696,7 +4696,10 @@ function App() {
           .eq("workspace_id", workspaceId)
           .eq("condominium_id", condominium.id);
 
-        const parseAiAllocationAmount = (value: any) => {
+        const parseAiAllocationAmount = (value: any, allowBlank = false) => {
+          if (value === null || value === undefined || String(value).trim() === "") {
+            return allowBlank ? { ok: true, value: 0 } : { ok: false, value: 0 };
+          }
           const result = parseInvoiceAmountStrict(value);
           return result.ok && result.value >= 0
             ? { ok: true, value: result.value }
@@ -4720,7 +4723,7 @@ function App() {
           const rawAmount = [row.amount, row.importo].find(
             value => value !== null && value !== undefined && String(value).trim() !== ""
           );
-          const parsedAmount = parseAiAllocationAmount(rawAmount);
+          const parsedAmount = parseAiAllocationAmount(rawAmount, true);
           if (!parsedAmount.ok) {
             numericValidationErrors.push("Importo non valido o non riconosciuto per l'unità " + (unitCode || "senza codice") + ".");
           }
