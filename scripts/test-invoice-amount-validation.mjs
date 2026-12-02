@@ -90,6 +90,7 @@ test("AI allocation intake and Accounting builder use shared locale parsing with
   assert.match(builder, /parseOptionalAllocationMillesimi/, "proposal builder must use a separate locale-aware millesimi parser");
   assert.match(builder, /parseInvoiceAmountStrict/, "proposal builder must parse original monetary values strictly");
   assert.match(builder, /parsedExpenseAmount\.ok/, "proposal builder must fail closed on malformed extracted totals");
+  assert.match(builder, /extractedExpenseAmount = \[extracted\?\.expense_amount, extracted\?\.expenseAmount, extracted\?\.amount, extracted\?\.totalAmount\]/, "Accounting must recognize all supported extracted total amount aliases");
   assert.match(builder, /sourceRows\.some\(/, "proposal builder must reject malformed rows before proportional calculation");
   assert.match(builder, /parseBethagAmount\(rawExtractedTotalMillesimi, Number\.NaN\)/, "grouped extracted total millesimi must use the shared locale parser");
 
