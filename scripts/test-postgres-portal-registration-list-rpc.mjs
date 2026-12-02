@@ -128,6 +128,8 @@ BEGIN
 END;
 $invalid_page$;
 
+RESET ROLE;
+
 INSERT INTO public.portal_registration_requests(id,workspace_id,email,full_name,condominium_name,status)
 SELECT
   ('60000000-0000-4000-8000-' || lpad(g::text,12,'0'))::uuid,
@@ -138,6 +140,7 @@ SELECT
   'pending'
 FROM generate_series(1,1001) AS g;
 
+SET LOCAL ROLE authenticated;
 DO $pagination$
 DECLARE
   v_first_count integer;
