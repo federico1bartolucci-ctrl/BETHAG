@@ -9,7 +9,8 @@ assert.match(helper, /nextDate\.setDate\(nextDate\.getDate\(\) \+ days\)/);
 
 const register = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 assert.match(register, /import \{ localISODate, localISODateAfterDays \} from "\.\/lib\/local-date"/);
-assert.equal((register.match(/localISODate\(\)/g) ?? []).length, 10, "all Register date-only defaults and today's comparisons use the local calendar");
+assert.equal((register.match(/localISODate\(\)/g) ?? []).length, 11, "all Register date-only defaults and today's comparisons use the local calendar, including work-history event dates");
+assert.match(register, /eventDate:localISODate\(\)/, "work-save history event identity binds a local calendar date");
 assert.equal((register.match(/localISODateAfterDays\(30\)/g) ?? []).length, 2, "both 30-day warning windows use calendar-day arithmetic");
 assert.doesNotMatch(register, /toISOString\(\)/, "date-only register operations must not derive their day from UTC");
 
