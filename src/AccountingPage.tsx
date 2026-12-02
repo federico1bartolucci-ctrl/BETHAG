@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import { ledgerEditMatchesCondominium, requireUpdatedLedgerEntry } from "./lib/ledgerUpdateResult.mjs";
 import { isValidISOCalendarDate } from "./lib/isoCalendarDate.mjs";
@@ -7,6 +7,8 @@ import { requireAccountingUpdatedRow } from "./lib/accountingUpdateResult.mjs";
 import { hasGeneratedInstallmentAllocationMutation } from "./lib/allocationInstallmentGuard.mjs";
 import MemberTransferPanel from "./MemberTransferPanel";
 import { localISODate } from "./lib/local-date";
+import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
+import { applyAccountingSettingsSnapshot, createAccountingLoadScopeKey, runLatestAccountingLoad } from "./lib/accountingLoadGuard.mjs";
 import { loadAccountingCondominiumMembers } from "./lib/accountingCondominiumMembers.mjs";
 import { loadAccountingUnitMembers } from "./lib/accountingMemberLookup.mjs";
 import { calculateLedgerExpensePaid, getReportableAccountingInstallments } from "./lib/accountingExpensePaidSummary.js";
@@ -241,6 +243,15 @@ function AccountingPage({
     notes: "",
   });
   const [loading, setLoading] = useState(true);
+  const loadGuardRef = useRef(createLatestRequestGuard());
+  const activeLoadRef = useRef(true);
+  const currentWorkspaceIdRef = useRef(workspaceId);
+  const currentSelectedCondominiumIdRef = useRef(selectedCondominiumId);
+  currentWorkspaceIdRef.current = workspaceId;
+  currentSelectedCondominiumIdRef.current = selectedCondominiumId;
+  const accountingScopeKey = createAccountingLoadScopeKey(workspaceId, selectedCondominiumId);
+  const [loadedAccountingScopeKey, setLoadedAccountingScopeKey] = useState("");
+  const accountingScopeReady = loadedAccountingScopeKey === accountingScopeKey;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -486,10 +497,7 @@ function AccountingPage({
   }, [scopedLedger]);
 
   async function resolveCondominium() {
-    if (!supabase || selectedCondominiumId === "all") {
-      setDbCondominiumId(null);
-      return;
-    }
+    if (!supabase || selectedCondominiumId === "all") return null;
     const { data, error: readError } = await supabase
       .from("condominiums")
       .select("id")
@@ -497,7 +505,7 @@ function AccountingPage({
       .eq("legacy_id", selectedCondominiumId)
       .maybeSingle();
     if (readError) throw readError;
-    setDbCondominiumId(data?.id ?? null);
+    return data?.id ?? null;
   }
 
   const rendicontoPrintStyles = `
@@ -529,17 +537,39 @@ function AccountingPage({
   }
 
   async function load() {
-    if (!supabase) {
-      setError("Supabase non configurato.");
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError("");
-    try {
-      await resolveCondominium();
-      const [yearsResult, ledgerResult, fundsResult, taxResult, caseResult, allocationsResult, allocationIntakesResult, unitsResult, membersResult, millesimalTablesResult, millesimalValuesResult, consumptionReadingsResult, allocationRulesResult, installmentsResult, budgetsResult, carryoversResult, settingsResult, carryoverCompensationsResult] =
-        await Promise.all([
+    return runLatestAccountingLoad({
+      guard: loadGuardRef.current,
+      isContextCurrent: () =>
+        activeLoadRef.current &&
+        currentWorkspaceIdRef.current === workspaceId &&
+        currentSelectedCondominiumIdRef.current === selectedCondominiumId,
+      scopeKey: accountingScopeKey,
+      setLoading,
+      setError,
+      setLoadedScope: setLoadedAccountingScopeKey,
+      load: async () => {
+        if (!supabase) throw new Error("Supabase non configurato.");
+        const resolvedDbCondominiumId = await resolveCondominium();
+        const [
+          yearsResult,
+          ledgerResult,
+          fundsResult,
+          taxResult,
+          caseResult,
+          allocationsResult,
+          allocationIntakesResult,
+          unitsResult,
+          membersResult,
+          millesimalTablesResult,
+          millesimalValuesResult,
+          consumptionReadingsResult,
+          allocationRulesResult,
+          installmentsResult,
+          budgetsResult,
+          carryoversResult,
+          settingsResult,
+          carryoverCompensationsResult,
+        ] = await Promise.all([
           supabase
             .from("condominium_fiscal_years")
             .select("*")
@@ -594,12 +624,12 @@ function AccountingPage({
             .from("condominium_consumption_readings")
             .select("*")
             .eq("workspace_id", workspaceId)
-            .order("period_end", { ascending:false }),
+            .order("period_end", { ascending: false }),
           supabase
             .from("condominium_allocation_rules")
             .select("*")
             .eq("workspace_id", workspaceId)
-            .order("priority", { ascending:false }),
+            .order("priority", { ascending: false }),
           supabase
             .from("condominium_installments")
             .select("*")
@@ -615,10 +645,64 @@ function AccountingPage({
             .select("*")
             .eq("workspace_id", workspaceId)
             .order("created_at"),
-          supabase.from("condominium_accounting_settings").select("*").eq("workspace_id", workspaceId),
-          supabase.from("condominium_fiscal_carryover_compensations").select("*").eq("workspace_id", workspaceId).order("created_at", { ascending:false }),
+          supabase
+            .from("condominium_accounting_settings")
+            .select("*")
+            .eq("workspace_id", workspaceId),
+          supabase
+            .from("condominium_fiscal_carryover_compensations")
+            .select("*")
+            .eq("workspace_id", workspaceId)
+            .order("created_at", { ascending: false }),
         ]);
-      for (const result of [
+
+        for (const result of [
+          yearsResult,
+          ledgerResult,
+          fundsResult,
+          taxResult,
+          caseResult,
+          allocationsResult,
+          allocationIntakesResult,
+          unitsResult,
+          membersResult,
+          millesimalTablesResult,
+          millesimalValuesResult,
+          consumptionReadingsResult,
+          allocationRulesResult,
+          installmentsResult,
+          budgetsResult,
+          carryoversResult,
+          settingsResult,
+          carryoverCompensationsResult,
+        ]) {
+          if (result.error) throw result.error;
+        }
+
+        return {
+          resolvedDbCondominiumId,
+          yearsResult,
+          ledgerResult,
+          fundsResult,
+          taxResult,
+          caseResult,
+          allocationsResult,
+          allocationIntakesResult,
+          unitsResult,
+          membersResult,
+          millesimalTablesResult,
+          millesimalValuesResult,
+          consumptionReadingsResult,
+          allocationRulesResult,
+          installmentsResult,
+          budgetsResult,
+          carryoversResult,
+          settingsResult,
+          carryoverCompensationsResult,
+        };
+      },
+      apply: ({
+        resolvedDbCondominiumId,
         yearsResult,
         ledgerResult,
         fundsResult,
@@ -637,37 +721,42 @@ function AccountingPage({
         carryoversResult,
         settingsResult,
         carryoverCompensationsResult,
-      ]) {
-        if (result.error) throw result.error;
-      }
-      setFiscalYears((yearsResult.data ?? []) as FiscalYear[]);
-      setLedger((ledgerResult.data ?? []) as LedgerEntry[]);
-      setFunds((fundsResult.data ?? []) as Fund[]);
-      setTaxes((taxResult.data ?? []) as TaxObligation[]);
-      setLegalCases((caseResult.data ?? []) as LegalCase[]);
-      setAllocations((allocationsResult.data ?? []) as Allocation[]);
-      setAllocationIntakes((allocationIntakesResult.data ?? []) as AllocationIntake[]);
-      setUnits((unitsResult.data ?? []) as UnitOption[]);
-      setMembers((membersResult.data ?? []) as MemberOption[]);
-      setMillesimalTables((millesimalTablesResult.data ?? []) as MillesimalTable[]);
-      setMillesimalValues((millesimalValuesResult.data ?? []) as MillesimalValue[]);
-      setConsumptionReadings((consumptionReadingsResult.data ?? []) as ConsumptionReading[]);
-      setAllocationRules((allocationRulesResult.data ?? []) as AllocationRule[]);
-      setInstallments((installmentsResult.data ?? []) as Installment[]);
-      setBudgets((budgetsResult.data ?? []) as BudgetItem[]);
-      setCarryovers((carryoversResult.data ?? []) as FiscalCarryover[]);
-      setCarryoverCompensations((carryoverCompensationsResult.data ?? []) as CarryoverCompensation[]);
-      const settingsRow = (settingsResult.data ?? []).find((row:any) => row.condominium_id === dbCondominiumId) as AccountingSettings | undefined;
-      if (settingsRow) { setAccountingSettings(settingsRow); setAccountingSettingsForm({accounting_start_date:settingsRow.accounting_start_date,accounting_end_date:settingsRow.accounting_end_date,ordinary_installment_count:Number(settingsRow.ordinary_installment_count||12),ordinary_due_dates:Array.isArray(settingsRow.ordinary_due_dates)?settingsRow.ordinary_due_dates.join(", "):"",extraordinary_mode:settingsRow.extraordinary_mode==="integrata"?"integrata":"separata",extraordinary_allow_multi_year:settingsRow.extraordinary_allow_multi_year!==false}); }
-    } catch (e: any) {
-      setError(e?.message || "Errore nel caricamento della contabilità.");
-    } finally {
-      setLoading(false);
-    }
+      }) => {
+        setDbCondominiumId(resolvedDbCondominiumId);
+        setFiscalYears((yearsResult.data ?? []) as FiscalYear[]);
+        setLedger((ledgerResult.data ?? []) as LedgerEntry[]);
+        setFunds((fundsResult.data ?? []) as Fund[]);
+        setTaxes((taxResult.data ?? []) as TaxObligation[]);
+        setLegalCases((caseResult.data ?? []) as LegalCase[]);
+        setAllocations((allocationsResult.data ?? []) as Allocation[]);
+        setAllocationIntakes((allocationIntakesResult.data ?? []) as AllocationIntake[]);
+        setUnits((unitsResult.data ?? []) as UnitOption[]);
+        setMembers((membersResult.data ?? []) as MemberOption[]);
+        setMillesimalTables((millesimalTablesResult.data ?? []) as MillesimalTable[]);
+        setMillesimalValues((millesimalValuesResult.data ?? []) as MillesimalValue[]);
+        setConsumptionReadings((consumptionReadingsResult.data ?? []) as ConsumptionReading[]);
+        setAllocationRules((allocationRulesResult.data ?? []) as AllocationRule[]);
+        setInstallments((installmentsResult.data ?? []) as Installment[]);
+        setBudgets((budgetsResult.data ?? []) as BudgetItem[]);
+        setCarryovers((carryoversResult.data ?? []) as FiscalCarryover[]);
+        setCarryoverCompensations((carryoverCompensationsResult.data ?? []) as CarryoverCompensation[]);
+        applyAccountingSettingsSnapshot({
+          rows: settingsResult.data ?? [],
+          condominiumId: resolvedDbCondominiumId,
+          setSettings: setAccountingSettings,
+          setForm: setAccountingSettingsForm,
+        });
+      },
+    });
   }
 
   useEffect(() => {
+    activeLoadRef.current = true;
     void load();
+    return () => {
+      activeLoadRef.current = false;
+      loadGuardRef.current.invalidate();
+    };
   }, [workspaceId, selectedCondominiumId]);
 
   async function compensateCarryover() {
@@ -1949,13 +2038,15 @@ function AccountingPage({
       {error && <div className="alert error" role="alert" style={{margin:"15px 0",padding:"16px",border:"2px solid #b42318",borderRadius:12,background:"#fff1f2",color:"#b42318",textAlign:"left"}}><b style={{display:"block",fontSize:18,letterSpacing:".04em"}}>ERRORE</b><span style={{display:"block",marginTop:6,fontSize:14,fontWeight:500,letterSpacing:0}}>{error}</span></div>}
       {message && <div className="alert success">{message}</div>}
 
-      <div className="quick-stats">
-        <div className="quick-stat"><b>{money(totals.income)}</b><span>Entrate</span></div>
-        <div className="quick-stat"><b>{money(totals.expenses)}</b><span>Uscite</span></div>
-        <div className="quick-stat"><b>{money(totals.balance)}</b><span>Saldo movimenti</span></div>
-        <div className="quick-stat"><b>{money(totals.due)}</b><span>Uscite non pagate</span></div>
-        <div className="quick-stat"><b>{money(arrears)}</b><span>Residuo rate</span></div>
-      </div>
+      {accountingScopeReady && (
+        <div className="quick-stats">
+          <div className="quick-stat"><b>{money(totals.income)}</b><span>Entrate</span></div>
+          <div className="quick-stat"><b>{money(totals.expenses)}</b><span>Uscite</span></div>
+          <div className="quick-stat"><b>{money(totals.balance)}</b><span>Saldo movimenti</span></div>
+          <div className="quick-stat"><b>{money(totals.due)}</b><span>Uscite non pagate</span></div>
+          <div className="quick-stat"><b>{money(arrears)}</b><span>Residuo rate</span></div>
+        </div>
+      )}
 
       <div className="filter-bar">
         {([
@@ -1981,8 +2072,8 @@ function AccountingPage({
         ))}
       </div>
 
-      {loading ? (
-        <div className="card"><p>Caricamento contabilità…</p></div>
+      {!accountingScopeReady || loading ? (
+        <div className="card"><p>{loading ? "Caricamento contabilità…" : "Dati non disponibili per il contesto selezionato."}</p></div>
       ) : tab === "rendiconto" ? (
         <section className="cards-grid">
           <article className="card">
