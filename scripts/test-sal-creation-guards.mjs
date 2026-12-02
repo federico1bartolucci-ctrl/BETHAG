@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { requireValidSalPercentage } from "../src/lib/salPercentage.mjs";
 
 const src = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 const migration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261123050000_atomic_work_progress_payment_registration.sql", import.meta.url), "utf8");
@@ -29,4 +30,14 @@ assert.doesNotMatch(progressFormMarkup, /label>Importo pagato<input[^>]*value=\{
 assert.match(progressFormMarkup, /Importo pagato[\s\S]*i pagamenti si registrano dopo la creazione del SAL/, "SAL UI must explain payment registration workflow");
 assert.match(fn, /if v_paid>0 then[\s\S]*Registra pagamento[\s\S]*end if;/, "database must reject initial paid amounts without ledger registration");
 
+assert.match(handler, /requireValidSalPercentage\(progressForm\.percentage\)/, "Register must reject invalid percentages before calling the RPC");
+assert.doesNotMatch(handler, /Math\.min\(100,\s*Math\.max\(0,/, "Register must not silently clamp SAL percentages");
+assert.match(src, /percentage:e\.target\.value/, "Register must preserve blank percentage input for validation");
+assert.doesNotMatch(src, /percentage:Number\(e\.target\.value\)/, "Register must not coerce a blank percentage to zero");
+assert.match(fn, /if p_percentage is null or p_percentage<0 or p_percentage>100 then[\s\S]*percentuale del SAL deve essere compresa tra 0 e 100/i, "database must reject null, negative and over-100 percentages");
+assert.match(fn, /v_total_percentage\+v_percentage>100[\s\S]*percentuali dei SAL cumulative superano/i, "database must reject cumulative SAL percentages above 100");
+assert.doesNotMatch(fn, /least\(100,\s*greatest\(0,\s*coalesce\(p_percentage/i, "database must not clamp invalid SAL percentages");
+assert.doesNotMatch(fn, /least\(100,\s*v_total_percentage\+v_percentage/i, "database must not clamp cumulative SAL percentages");
+for (const value of [0, 100, "50"]) assert.equal(requireValidSalPercentage(value), Number(value), "valid percentage boundaries and numeric strings must be preserved");
+for (const value of [-0.01, 100.01, NaN, Infinity, -Infinity, "abc", "", "   ", null, undefined, true]) assert.throws(() => requireValidSalPercentage(value), /percentuale del SAL deve essere compresa tra 0 e 100/i, "invalid SAL percentage must be rejected rather than clamped");
 console.log("PASS SAL creation atomicity: client RPC, parent lock, cumulative budget validation, insert+progress update and row-count guard.");

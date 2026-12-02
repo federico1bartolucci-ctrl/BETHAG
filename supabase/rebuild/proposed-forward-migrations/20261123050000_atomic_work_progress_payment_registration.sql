@@ -255,7 +255,7 @@ AS $function$
 DECLARE
   v_work record; v_total_amount numeric; v_total_percentage numeric;
   v_progress_id uuid; v_updated integer;
-  v_amount numeric; v_paid numeric; v_percentage numeric;
+  v_amount numeric; v_paid numeric; v_percentage numeric; v_invalid_percentage_count integer;
 BEGIN
   if p_workspace_id is null or p_condominium_id is null or p_work_id is null then
     raise exception 'Workspace, condominio e intervento sono obbligatori';
@@ -267,7 +267,10 @@ BEGIN
   end if;
   v_amount:=pg_catalog.round(coalesce(p_amount,0)::numeric,2);
   v_paid:=pg_catalog.round(coalesce(p_paid_amount,0)::numeric,2);
-  v_percentage:=pg_catalog.least(100,pg_catalog.greatest(0,coalesce(p_percentage,0)));
+  if p_percentage is null or p_percentage<0 or p_percentage>100 then
+    raise exception 'La percentuale del SAL deve essere compresa tra 0 e 100' using errcode='22023';
+  end if;
+  v_percentage:=p_percentage;
   if coalesce(p_amount,0)<>v_amount or coalesce(p_paid_amount,0)<>v_paid then
     raise exception 'Gli importi devono essere espressi in centesimi';
   end if;
@@ -288,15 +291,22 @@ BEGIN
     raise exception 'Esiste già un SAL con questo numero per l''intervento';
   end if;
   select pg_catalog.round(coalesce(sum(amount),0)::numeric,2),
-         pg_catalog.least(100,pg_catalog.round(coalesce(sum(percentage),0)::numeric,2))
-    into v_total_amount,v_total_percentage
+         coalesce(sum(percentage),0)::numeric,
+         count(*) filter (where percentage is null or percentage<0 or percentage>100)
+    into v_total_amount,v_total_percentage,v_invalid_percentage_count
   from public.condominium_work_progress
   where workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id;
+  if v_invalid_percentage_count>0 then
+    raise exception 'La percentuale di un SAL esistente non è valida' using errcode='23514';
+  end if;
   v_total_amount:=v_total_amount+v_amount;
   if v_work.approved_amount>0 and v_total_amount>v_work.approved_amount+0.005 then
     raise exception 'Il totale dei SAL supera l''importo approvato del lavoro';
   end if;
-  v_total_percentage:=pg_catalog.least(100,v_total_percentage+v_percentage);
+  if v_total_percentage+v_percentage>100 then
+    raise exception 'Le percentuali dei SAL cumulative superano il 100 percento' using errcode='23514';
+  end if;
+  v_total_percentage:=v_total_percentage+v_percentage;
   insert into public.condominium_work_progress(
     workspace_id,condominium_id,work_id,progress_no,progress_date,title,status,
     percentage,amount,paid_amount,notes
