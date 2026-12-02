@@ -166,7 +166,8 @@ async function saveWork(e:React.FormEvent){
       pending:pendingWorkSaveRequests.current,
       key:operationKey,
       workId:editingWork||null,
-      payload
+      payload,
+      eventDate:localISODate()
     });
     const workId=request.workId;
     const eventType=editingWork?"Modifica":"Creazione";
