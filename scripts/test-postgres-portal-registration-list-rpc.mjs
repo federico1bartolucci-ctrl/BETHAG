@@ -47,7 +47,7 @@ INSERT INTO public.condominiums(id,workspace_id,name,archived_at) VALUES
  ('30000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000002','Condominio B',NULL),
  ('30000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000001','Shared',NULL),
  ('30000000-0000-4000-8000-000000000004','20000000-0000-4000-8000-000000000002','Shared',NULL),
- ('30000000-0000-4000-8000-000000000005','20000000-0000-4000-8000-000000000001','Archived',now());
+ ('30000000-0000-4000-8000-000000000005','20000000-0000-4000-8000-000000000001','Archived',NULL);
 
 INSERT INTO public.portal_registration_requests(id,workspace_id,requested_user_id,email,full_name,condominium_name,status) VALUES
  ('50000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001',NULL,'a@example.invalid','Assigned A','Condominio A','pending'),
@@ -57,6 +57,12 @@ INSERT INTO public.portal_registration_requests(id,workspace_id,requested_user_i
  ('50000000-0000-4000-8000-000000000005',NULL,NULL,'shared@example.invalid','Shared request','Shared','email_mismatch'),
  ('50000000-0000-4000-8000-000000000006',NULL,NULL,'archived@example.invalid','Archived request','Archived','pending'),
  ('50000000-0000-4000-8000-000000000007','20000000-0000-4000-8000-000000000001',NULL,'approved@example.invalid','Approved request','Condominio A','approved');
+
+-- The registration guard requires an active matching Portal condominium at insert time.
+-- Archive it only after the request exists, then verify the list RPC excludes it.
+UPDATE public.condominiums
+SET archived_at = now()
+WHERE id = '30000000-0000-4000-8000-000000000005';
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub = '10000000-0000-4000-8000-000000000001';
