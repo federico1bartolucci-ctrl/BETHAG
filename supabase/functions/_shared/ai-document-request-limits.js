@@ -127,7 +127,10 @@ function normalizeStorageObjectEtag(value) {
   if (hasOpeningQuote !== hasClosingQuote) return null;
 
   const normalized = hasOpeningQuote ? trimmed.slice(1, -1) : trimmed;
-  if (!normalized || normalized.includes(String.fromCharCode(13)) || normalized.includes(String.fromCharCode(10))) return null;
+  // RFC 9110 entity-tag opaque values allow %x21, %x23-7E and obs-text only.
+  // Reject controls, SP, DEL, embedded DQUOTE and non-byte Unicode before using
+  // the value as an If-Match validator.
+  if (!normalized || /[^\\x21\\x23-\\x7e\\x80-\\xff]/.test(normalized)) return null;
   return normalized;
 }
 
