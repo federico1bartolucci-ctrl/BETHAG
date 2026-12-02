@@ -6,6 +6,7 @@ import { deleteRegisterRecordSafely } from "./lib/registerRecordDeletion.mjs";
 import { mapRegisterDocumentRows } from "./lib/registerDocumentRows.mjs";
 import { mapWorkDocumentLinkIds, replaceWorkDocumentLinksAtomically } from "./lib/workDocumentLinks.mjs";
 import { canCloseWork, closeWorkAtomically } from "./lib/workClosure.mjs";
+import { clearWorkSaveRequest, getOrCreateWorkSaveRequest, saveWorkWithHistory } from "./lib/workSaveWithHistory.mjs";
 import { insertActivityWithUniqueLegacyId } from "./lib/activityLegacyId.mjs";
 import { compensateSalPaymentAfterEventFailure } from "./lib/salPaymentCompensation.mjs";
 import { updateRegisterItemWithinScope } from "./lib/registerItemUpdateScope.mjs";
@@ -20,6 +21,7 @@ export default function RegisterPage({workspaceId,condominiums,isAdministrator=f
  const [dbId,setDbId]=useState<string|null>(null); const [items,setItems]=useState<RegisterItem[]>([]); const [suppliers,setSuppliers]=useState<Supplier[]>([]); const [works,setWorks]=useState<Work[]>([]); const [progress,setProgress]=useState<WorkProgress[]>([]); const [funds,setFunds]=useState<Fund[]>([]); const [documents,setDocuments]=useState<DocumentItem[]>([]); const [showDocuments,setShowDocuments]=useState(false); const [documentWork,setDocumentWork]=useState<Work|null>(null); const [linkedDocumentIds,setLinkedDocumentIds]=useState<number[]>([]); const [documentLinkSnapshot,setDocumentLinkSnapshot]=useState<number[]>([]); const [showExpense,setShowExpense]=useState(false); const [showProgress,setShowProgress]=useState(false); const [showPayment,setShowPayment]=useState(false); const [showHistory,setShowHistory]=useState(false); const [historyWork,setHistoryWork]=useState<Work|null>(null); const [historyEvents,setHistoryEvents]=useState<any[]>([]); const [paymentProgress,setPaymentProgress]=useState<WorkProgress|null>(null); const [paymentWork,setPaymentWork]=useState<Work|null>(null); const [paymentForm,setPaymentForm]=useState({entry_date:"",amount:0,notes:""}); const [progressWork,setProgressWork]=useState<Work|null>(null); const [progressForm,setProgressForm]=useState({progress_no:1,progress_date:"",title:"",status:"Presentato",percentage:0,amount:0,paid_amount:0,notes:""}); const [expenseWork,setExpenseWork]=useState<Work|null>(null); const [expenseForm,setExpenseForm]=useState({entry_date:"",due_date:"",category:"Manutenzione",description:"",amount:0,payment_status:"Da pagare",notes:""});
  const [tab,setTab]=useState<"registro"|"fornitori"|"lavori">("registro"); const [loading,setLoading]=useState(true); const [saving,setSaving]=useState(false); const [error,setError]=useState("");
  const pendingWorkClosureRequestIds=useRef<Record<string,string>>({});
+ const pendingWorkSaveRequests=useRef<Record<string,{version:1;workId:string;eventId:string;fingerprint:string}>>({});
  const [form,setForm]=useState({item_type:"Sicurezza",category:"Impianti",title:"",location:"",responsible:"",expiry_date:"",status:"Attivo",notes:"",supplier_id:"",estimated_amount:0});
  const [supplierForm,setSupplierForm]=useState({business_name:"",contact_name:"",fiscal_code:"",vat_number:"",email:"",phone:"",category:"",contract_start:"",contract_end:"",notes:""});
  const [editing,setEditing]=useState<string|null>(null); const [editingItemScope,setEditingItemScope]=useState<{id:string;workspaceId:string;condominiumId:string;selectedCondominium:number|"all"}|null>(null); const [editingSupplier,setEditingSupplier]=useState<string|null>(null); const [showWorkForm,setShowWorkForm]=useState(false); const [editingWork,setEditingWork]=useState<string|null>(null); const [workForm,setWorkForm]=useState({title:"",category:"Manutenzione",description:"",status:"Da programmare",priority:"Media",supplier_id:"",register_item_id:"",fund_id:"",start_date:"",expected_end_date:"",actual_end_date:"",estimated_amount:0,approved_amount:0,actual_amount:0,progress_percent:0,notes:""}); const [showItemForm,setShowItemForm]=useState(false); const [showSupplierForm,setShowSupplierForm]=useState(false);
@@ -137,7 +139,92 @@ async function closeWork(w:Work){
     setSaving(false);
   }
 }
-async function saveWork(e:React.FormEvent){e.preventDefault();if(!supabase||!dbId||!workForm.title.trim())return;setSaving(true);setError("");try{const payload={workspace_id:workspaceId,condominium_id:dbId,...workForm,supplier_id:workForm.supplier_id||null,register_item_id:workForm.register_item_id||null,fund_id:workForm.fund_id||null,start_date:workForm.start_date||null,expected_end_date:workForm.expected_end_date||null,actual_end_date:workForm.actual_end_date||null,estimated_amount:Number(workForm.estimated_amount)||0,approved_amount:Number(workForm.approved_amount)||0,actual_amount:Number(workForm.actual_amount)||0,title:workForm.title.trim()};let workId=editingWork; if(editingWork){const {error}=await supabase.from("condominium_works").update(payload).eq("id",editingWork).eq("workspace_id",workspaceId);if(error)throw error;}else{const {data,error}=await supabase.from("condominium_works").insert(payload).select("id").single();if(error)throw error;workId=data.id;} if(workId)await logWorkEvent({id:workId,condominium_id:dbId} as Work,editingWork?"Modifica":"Creazione",editingWork?"Intervento modificato":"Intervento creato",workForm.title.trim(),Number(workForm.actual_amount||workForm.approved_amount||workForm.estimated_amount||0));setEditingWork(null);setShowWorkForm(false);await auditWork(editingWork?"UPDATE":"CREATE",dbId,editingWork?"Intervento modificato":"Intervento creato",{title:payload.title},workId||undefined);await load();}catch(e:any){setError(e?.message||"Impossibile salvare il lavoro.");}finally{setSaving(false);}}
+async function saveWork(e:React.FormEvent){
+  e.preventDefault();
+  if(!supabase||!dbId||!workForm.title.trim())return;
+  setSaving(true);setError("");
+  try{
+    const {data:sessionData,error:sessionError}=await supabase.auth.getSession();
+    const actorId=sessionData.session?.user?.id;
+    if(sessionError||!actorId)throw new Error("Sessione autenticata non disponibile per salvare l'intervento.");
+    const payload={
+      workspace_id:workspaceId,condominium_id:dbId,...workForm,
+      supplier_id:workForm.supplier_id||null,
+      register_item_id:workForm.register_item_id||null,
+      fund_id:workForm.fund_id||null,
+      start_date:workForm.start_date||null,
+      expected_end_date:workForm.expected_end_date||null,
+      actual_end_date:workForm.actual_end_date||null,
+      estimated_amount:Number(workForm.estimated_amount)||0,
+      approved_amount:Number(workForm.approved_amount)||0,
+      actual_amount:Number(workForm.actual_amount)||0,
+      title:workForm.title.trim()
+    };
+    const operationKey=[workspaceId,actorId,dbId,editingWork||"new"].join(":");
+    const request=getOrCreateWorkSaveRequest({
+      pending:pendingWorkSaveRequests.current,
+      key:operationKey,
+      workId:editingWork||null,
+      payload
+    });
+    const workId=request.workId;
+    const eventType=editingWork?"Modifica":"Creazione";
+    const eventPayload={
+      workspace_id:workspaceId,
+      condominium_id:dbId,
+      work_id:workId,
+      event_type:eventType,
+      event_date:localISODate(),
+      title:editingWork?"Intervento modificato":"Intervento creato",
+      description:workForm.title.trim(),
+      amount:Number(workForm.actual_amount||workForm.approved_amount||workForm.estimated_amount||0),
+      data:{source:"BETHAG",workSaveRequestId:request.eventId}
+    };
+    const workColumns="id,workspace_id,condominium_id,title,category,description,status,priority,supplier_id,register_item_id,fund_id,start_date,expected_end_date,actual_end_date,estimated_amount,approved_amount,actual_amount,progress_percent,notes";
+    const eventColumns="id,workspace_id,condominium_id,work_id,event_type,event_date,title,description,amount,data";
+    const matchesWork=(row:any)=>Object.entries(payload).every(([field,value])=>{
+      const actual=row[field];
+      return typeof value==="number"?Number(actual)===value:(actual??null)===(value??null);
+    });
+    const matchesEvent=(row:any)=>
+      String(row.id||"")===request.eventId&&
+      String(row.workspace_id||"")===workspaceId&&
+      String(row.condominium_id||"")===dbId&&
+      String(row.work_id||"")===workId&&
+      row.event_type===eventPayload.event_type&&
+      row.event_date===eventPayload.event_date&&
+      row.title===eventPayload.title&&
+      row.description===eventPayload.description&&
+      Number(row.amount)===eventPayload.amount&&
+      row.data?.workSaveRequestId===request.eventId;
+    await saveWorkWithHistory({
+      workId,
+      eventId:request.eventId,
+      writeWork:()=>editingWork
+        ?supabase.from("condominium_works").update(payload).eq("id",workId).eq("workspace_id",workspaceId).eq("condominium_id",dbId).select(workColumns).maybeSingle()
+        :supabase.from("condominium_works").insert({...payload,id:workId}).select(workColumns).single(),
+      readWork:()=>supabase.from("condominium_works").select(workColumns).eq("id",workId).eq("workspace_id",workspaceId).eq("condominium_id",dbId).maybeSingle(),
+      matchesWork,
+      writeEvent:()=>supabase.from("condominium_work_events").insert({...eventPayload,id:request.eventId}).select(eventColumns).single(),
+      readEvent:()=>supabase.from("condominium_work_events").select(eventColumns).eq("id",request.eventId).eq("workspace_id",workspaceId).eq("work_id",workId).maybeSingle(),
+      matchesEvent
+    });
+    clearWorkSaveRequest({pending:pendingWorkSaveRequests.current,key:operationKey,workId,eventId:request.eventId});
+    setEditingWork(null);setShowWorkForm(false);
+    await auditWork(editingWork?"UPDATE":"CREATE",dbId,editingWork?"Intervento modificato":"Intervento creato",{title:payload.title},workId);
+    await load();
+  }catch(e:any){
+    if(e?.code==="WORK_SAVE_HISTORY_UNCONFIRMED"){
+      setError("Intervento salvato, ma lo storico non è confermato. Premi di nuovo Salva senza modificare i dati: la richiesta riutilizzerà gli stessi identificativi.");
+    }else if(e?.code==="WORK_SAVE_OUTCOME_UNCONFIRMED"){
+      setError("Esito del salvataggio non confermato. Non creare un altro intervento: ripeti la stessa operazione.");
+    }else if(e?.code==="WORK_SAVE_PENDING_DIFFERENT_PAYLOAD"){
+      setError("Esiste un salvataggio precedente non confermato con dati diversi. Ripeti gli stessi dati o verifica l'intervento prima di modificarli.");
+    }else{
+      setError(e?.message||"Impossibile salvare il lavoro.");
+    }
+  }finally{setSaving(false);}
+}
  async function createWorkActivity(w:Work){if(!supabase||!dbId)return;const title="Lavoro: "+w.title;const due=w.expected_end_date||w.start_date||localISODateAfterDays(7);const {error}=await insertActivityWithUniqueLegacyId({insert:row=>supabase.from("activities").insert(row),payload:{workspace_id:workspaceId,condominium_id:dbId,title,due_date:due,status:"Aperta",data:{title,condominiumId:selected,dueDate:due,priority:w.priority==="Alta"?"Alta":"Media",status:"Aperta",notes:"Attività generata dal lavoro: "+w.title}}});if(error){setError(error.message||"Impossibile creare l'attività del lavoro.");return;}alert("Attività creata.");}async function createActivity(item:RegisterItem){if(!supabase||!dbId)return;const title="Verifica: "+item.title;const due=item.expiry_date||localISODateAfterDays(7);const {error}=await insertActivityWithUniqueLegacyId({insert:row=>supabase.from("activities").insert(row),payload:{workspace_id:workspaceId,condominium_id:dbId,title,due_date:due,status:"Aperta",data:{title,condominiumId:selected,dueDate:due,priority:"Alta",status:"Aperta",notes:"Attività generata dal Registro e sicurezza: "+item.title}}});if(error){setError(error.message||"Impossibile creare l'attività di verifica.");return;}alert("Attività creata e collegata alla scadenza tecnica.");}async function remove(table:"condominium_register_items"|"condominium_works"|"condominium_suppliers",id:string,label:string){
   if(!supabase||!dbId||!window.confirm("Sei sicuro di voler cancellare "+label+"?"))return;
   setSaving(true);
