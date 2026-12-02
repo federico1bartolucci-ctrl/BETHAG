@@ -25,12 +25,17 @@ function firstRecordDelimiter(source) {
 
 function parseRecords(source, delimiter) {
   const records = [];
+  const recordNumbers = [];
   let row = [];
   let field = "";
   let quoted = false;
   let afterQuote = false;
+  let lineNumber = 1;
+  let recordStartLine = 1;
+
   for (let index = 0; index < source.length; index += 1) {
     const character = source[index];
+
     if (quoted) {
       if (character === '"') {
         if (source[index + 1] === '"') {
@@ -42,9 +47,11 @@ function parseRecords(source, delimiter) {
         }
       } else {
         field += character;
+        if (character === "\n") lineNumber += 1;
       }
       continue;
     }
+
     if (character === '"') {
       if (field.trim() !== "" || afterQuote) throw new Error("Virgolette CSV in posizione non valida.");
       field = "";
@@ -55,22 +62,31 @@ function parseRecords(source, delimiter) {
       afterQuote = false;
     } else if (character === "\n") {
       row.push(field.trim());
-      if (row.some((value) => value !== "")) records.push(row);
+      if (row.some((value) => value !== "")) {
+        records.push(row);
+        recordNumbers.push(recordStartLine);
+      }
       row = [];
       field = "";
       afterQuote = false;
+      lineNumber += 1;
+      recordStartLine = lineNumber;
     } else if (afterQuote) {
-      if (!/\s/.test(character)) throw new Error("Testo inatteso dopo una virgoletta CSV di chiusura.");
+      if (!/\\s/.test(character)) throw new Error("Testo inatteso dopo una virgoletta CSV di chiusura.");
     } else {
       field += character;
     }
   }
+
   if (quoted) throw new Error("Riga CSV con virgolette non chiuse.");
   row.push(field.trim());
-  if (row.some((value) => value !== "")) records.push(row);
-  return records;
-}
+  if (row.some((value) => value !== "")) {
+    records.push(row);
+    recordNumbers.push(recordStartLine);
+  }
 
+  return { records, recordNumbers };
+}
 function normalizeHeader(value) {
   return value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
 }
@@ -105,18 +121,19 @@ export function parseConsumptionCsv(text) {
   if (typeof text !== "string") throw new TypeError("Il contenuto CSV deve essere una stringa.");
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const delimiter = firstRecordDelimiter(source);
-  const records = parseRecords(source, delimiter);
+  const parsedRecords = parseRecords(source, delimiter);\n  const records = parsedRecords.records;
   if (records.length < 2) throw new Error("Il CSV non contiene righe dati.");
   const headers = records[0].map(normalizeHeader);
   if (headers.some((header) => !header)) throw new Error("Il CSV contiene intestazioni vuote.");
   if (new Set(headers).size !== headers.length) throw new Error("Il CSV contiene intestazioni duplicate.");
   const rows = records.slice(1);
   rows.forEach((row, index) => {
+    const recordNumber = parsedRecords.recordNumbers[index + 1];
     if (row.length !== headers.length) {
-      throw new Error("Riga CSV " + (index + 2) + ": trovate " + row.length + " colonne, attese " + headers.length + ".");
+      throw new Error("Riga CSV " + recordNumber + ": trovate " + row.length + " colonne, attese " + headers.length + ".");
     }
   });
-  return { delimiter, headers, rows };
+  return { delimiter, headers, rows, recordNumbers: parsedRecords.recordNumbers.slice(1) };
 }
 
 export function prepareConsumptionCsvImport(text, { workspaceId, condominiumId, units, fiscalYears }) {
@@ -130,7 +147,7 @@ export function prepareConsumptionCsvImport(text, { workspaceId, condominiumId, 
   };
 
   parsed.rows.forEach((row, index) => {
-    const recordNumber = index + 2;
+    const recordNumber = parsed.recordNumbers[index];
     const unitCode = find(row, ["unita", "unita_immobiliare", "unit_code", "unita_codice"]).trim();
     const unit = (units || []).find((candidate) =>
       String(candidate.condominium_id ?? candidate.condominiumId ?? "") === String(condominiumId)
@@ -177,13 +194,35 @@ export function prepareConsumptionCsvImport(text, { workspaceId, condominiumId, 
       return;
     }
 
+    const serviceType = find(row, ["servizio", "service_type"]).trim() || "Riscaldamento";
+    const meterCode = find(row, ["matricola", "meter_code"]).trim();
+    const readingKey = JSON.stringify([
+      workspaceId,
+      condominiumId,
+      fiscalYear.id,
+      unit.id,
+      serviceType,
+      meterCode,
+      periodStart || null,
+      periodEnd || null,
+    ]);
+    const firstRecordNumber = seenReadingKeys.get(readingKey);
+    if (firstRecordNumber !== undefined) {
+      errors.push(
+        "riga " + recordNumber + ": lettura duplicata rispetto alla riga " + firstRecordNumber +
+        " (stessa unità, esercizio, servizio, matricola e periodo)"
+      );
+      return;
+    }
+    seenReadingKeys.set(readingKey, recordNumber);
+
     rows.push({
       workspace_id: workspaceId,
       condominium_id: condominiumId,
       fiscal_year_id: fiscalYear.id,
       unit_id: unit.id,
-      service_type: find(row, ["servizio", "service_type"]).trim() || "Riscaldamento",
-      meter_code: find(row, ["matricola", "meter_code"]).trim(),
+      service_type: serviceType,
+      meter_code: meterCode,
       period_start: periodStart || null,
       period_end: periodEnd || null,
       previous_reading: previous,
