@@ -7,7 +7,7 @@ function firstRecordDelimiter(source) {
   let quoted = false;
   // Blank leading lines are ignored by parseRecords too; delimiter detection
   // must start at the first non-empty header character rather than line 1.
-  const firstContentIndex = source.search(/\\S/);
+  const firstContentIndex = source.search(/\S/);
   if (firstContentIndex < 0) throw new Error("Separatore CSV non riconosciuto: usa punto e virgola, virgola o tabulazione.");
   for (let index = firstContentIndex; index < source.length; index += 1) {
     const character = source[index];
