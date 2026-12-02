@@ -21,7 +21,7 @@ La regressione riproduce il comportamento precedente e verifica la lettura di im
 - Introdurre `src/lib/parseBethagAmount.mjs` come parser numerico condiviso, con esito rigoroso e fallback esplicito; supporta separatori italiani/statunitensi, raggruppamenti ripetuti, spazi di migliaia, simboli/codici valuta, segno meno Unicode e parentesi negative.
 - Delegare `src/lib/invoiceAmount.mjs` al parser condiviso e mantenere `parseInvoiceAmount()` compatibile con i chiamanti esistenti: continua a restituire zero per input non validi e rifiuta importi monetari con precisione inferiore al centesimo.
 - Sostituire il parser duplicato in `src/lib/bethagBackend.ts` con il parser condiviso, mantenendo il fallback backend a zero.
-- Usare il parser rigoroso nell'acquisizione AI dei riparti, sia per il totale sia per gli importi delle singole unità.
+- Usare il parser rigoroso nell'acquisizione AI dei riparti, sia per il totale sia per gli importi delle singole unità, e nella conferma delle fatture AI: la vecchia sostituzione del solo separatore produceva `NaN` anche per totali italiani validi.
 - Registrare nei `validation_errors` gli importi totali non riconosciuti e gli importi di riga non vuoti ma malformati, invece di convertirli silenziosamente in zero.
 - Conservare il valore zero per una quota di riga realmente assente, così il generatore Accounting può calcolarla proporzionalmente dai millesimi; un testo non vuoto ma malformato resta invece un errore.
 - Usare il parser monetario rigoroso nel generatore Accounting per importi totali e quote; usare il parser numerico generale per millesimi e totale millesimi, rifiutando valori non vuoti ma malformati.
@@ -38,7 +38,7 @@ Copertura:
 - zero esplicito distinto da stringa vuota e precisione sub-centesimale rifiutata per importi monetari;
 - rifiuto di OCR malformato;
 - riproduzione del precedente `NaN -> 0`;
-- wiring del parser rigoroso in `confirmDocumentAI()`;
+- wiring del parser rigoroso in `confirmDocumentAI()` per riparti e fatture;
 - wiring del parser rigoroso in `buildAIAllocationProposal()`;
 - uso del parser condiviso nel backend, senza una seconda implementazione;
 - registrazione del test esattamente una volta in `npm test`.
