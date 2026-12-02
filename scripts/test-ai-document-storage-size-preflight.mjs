@@ -114,15 +114,17 @@ assert.equal(weakMetadataEtag.allowed, false);
 assert.equal(weakMetadataEtag.code, "AI_DOCUMENT_STORAGE_IDENTITY_UNAVAILABLE");
 assert.equal(weakMetadataEtagStorage.calls.signed, 0);
 
-// RFC entity-tag opaque values cannot contain controls, DEL, or embedded DQUOTE.
-// The previous normalizer rejected only CR/LF and accepted these malformed validators.
-for (const invalidEtag of [
-  '"source\\u0000etag"',
-  '"source\\u0009etag"',
-  '"source\\u001Fetag"',
-  '"source\\u007Fetag"',
-  '"source"etag"',
+// RFC entity-tag opaque values exclude controls, SP, DEL and embedded DQUOTE.
+// The previous normalizer rejected only CR/LF and accepted the other malformed bytes.
+for (const invalidCharacter of [
+  String.fromCharCode(0x00),
+  String.fromCharCode(0x09),
+  String.fromCharCode(0x1f),
+  String.fromCharCode(0x20),
+  String.fromCharCode(0x7f),
+  '"',
 ]) {
+  const invalidEtag = `"source${invalidCharacter}etag"`;
   const invalidEtagStorage = fakeStorage({ size: 4, etag: invalidEtag });
   let invalidEtagFetchCalls = 0;
   const invalidEtagResult = await downloadAiDocumentWithByteLimit(
@@ -143,11 +145,12 @@ for (const invalidEtag of [
 // A malformed response ETag must be rejected before acquiring a body reader.
 let invalidResponseEtagCancelCalls = 0;
 let invalidResponseEtagReaderCalls = 0;
+const malformedResponseEtag = `"response${String.fromCharCode(0)}etag"`;
 const invalidResponseEtag = await downloadAiDocumentWithByteLimit(
   fakeStorage({ size: 4 }),
   async () => ({
     ok: true,
-    headers: { get: (name) => name.toLowerCase() === "etag" ? '"response\\u0000etag"' : null },
+    headers: { get: (name) => name.toLowerCase() === "etag" ? malformedResponseEtag : null },
     body: {
       cancel() { invalidResponseEtagCancelCalls += 1; },
       getReader() {
@@ -163,7 +166,7 @@ assert.equal(invalidResponseEtag.allowed, false);
 assert.equal(invalidResponseEtag.code, "AI_DOCUMENT_STORAGE_IDENTITY_UNAVAILABLE");
 assert.equal(invalidResponseEtagCancelCalls, 1);
 assert.equal(invalidResponseEtagReaderCalls, 0);
-console.log("PASS runtime: malformed Storage ETags containing controls, DEL or embedded quotes fail closed before download or body reads.");
+console.log("PASS runtime: malformed Storage ETags containing controls, SP, DEL or embedded quotes fail closed before download or body reads.");
 
 const signedUrlErrorStorage = fakeStorage({ size: 4, signedUrlError: new Error("private signing detail") });
 const signedUrlError = await downloadAiDocumentWithByteLimit(
