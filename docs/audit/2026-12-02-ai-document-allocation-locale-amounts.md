@@ -21,7 +21,8 @@ La regressione riproduce il comportamento precedente e verifica la lettura di im
 - Estendere il parser condiviso `src/lib/invoiceAmount.mjs` con `parseInvoiceAmountStrict()`, che distingue un valore valido pari a zero da un campo vuoto o da OCR malformato.
 - Mantenere `parseInvoiceAmount()` compatibile con i chiamanti esistenti: continua a restituire zero per input non validi.
 - Usare il parser rigoroso nell'acquisizione AI dei riparti, sia per il totale sia per gli importi delle singole unità.
-- Registrare nei `validation_errors` gli importi totali o di riga mancanti/non riconosciuti invece di convertirli silenziosamente in zero.
+- Registrare nei `validation_errors` gli importi totali non riconosciuti e gli importi di riga non vuoti ma malformati, invece di convertirli silenziosamente in zero.
+- Conservare il valore zero per una quota di riga realmente assente, così il generatore Accounting può calcolarla proporzionalmente dai millesimi; un testo non vuoto ma malformato resta invece un errore.
 - Usare lo stesso parser nel generatore Accounting, conservando il calcolo proporzionale per gli importi di riga realmente assenti e rifiutando i valori non vuoti ma malformati.
 
 ## Regressione runtime
