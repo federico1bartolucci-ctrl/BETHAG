@@ -24,6 +24,7 @@ No SQL migration or canonical migration change is required. The work and history
 `scripts/test-work-save-history-retry.mjs` is registered exactly once in `npm test`.
 
 It verifies:
+- baseline reproduction: the old create-then-history flow produces a second work ID on blind retry after a history failure;
 - work insert committed but response lost, followed by exact-ID read-back;
 - history insert committed but response lost, followed by exact-ID read-back;
 - work saved but history insert not committed, then retry with the same work/event IDs;
