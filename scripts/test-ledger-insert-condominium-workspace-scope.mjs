@@ -90,7 +90,7 @@ try {
     "CREATE TABLE public.documents(id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid);",
     "CREATE TABLE public.condominium_funds(id uuid PRIMARY KEY, workspace_id uuid NOT NULL, condominium_id uuid NOT NULL);",
     "CREATE TABLE public.condominium_ledger_entries(id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES public.workspaces(id), condominium_id uuid NOT NULL REFERENCES public.condominiums(id), fiscal_year_id uuid, unit_id uuid, member_id uuid, supplier_id uuid, document_id uuid, fund_id uuid, direction text NOT NULL, entry_date date NOT NULL, amount numeric(14,2) NOT NULL);",
-    "CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_workspace_id = ANY(COALESCE(string_to_array(NULLIF(current_setting('app.allowed_workspace_ids', true), ''), ',')::uuid[], ARRAY[]::uuid[]) $$;",
+    "CREATE FUNCTION private.can_manage_workspace_module(p_workspace_id uuid, p_module text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT p_workspace_id = ANY(COALESCE(string_to_array(NULLIF(current_setting('app.allowed_workspace_ids', true), ''), ',')::uuid[], ARRAY[]::uuid[])) $;",
     "GRANT USAGE ON SCHEMA public, private TO authenticated;",
     "GRANT EXECUTE ON FUNCTION private.can_manage_workspace_module(uuid, text) TO authenticated;",
     "GRANT SELECT ON public.condominiums TO authenticated;",
