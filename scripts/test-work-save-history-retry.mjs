@@ -180,8 +180,8 @@ const packageJson = JSON.parse(await readFile(new URL("../package.json", import.
 assert.match(registerSource, /getOrCreateWorkSaveRequest\([\s\S]*?eventDate:localISODate\(\)/);
 assert.match(registerSource, /event_date:request\.eventDate/);
 assert.match(registerSource, /saveWorkWithHistory\(\{/);
-assert.match(registerSource, /async function auditWork[\\s\\S]*?return error\\|\\|null/);
-assert.match(registerSource, /if\\(auditError\\)setError\\(/);
+assert.match(registerSource, /async function auditWork[\s\S]*?return error\|\|null/);
+assert.match(registerSource, /if\(auditError\)setError\(/);
 assert.equal((packageJson.scripts.test.match(/test-work-save-history-retry/g) || []).length, 1);
 
 console.log("PASS runtime: Register work saves reconcile lost work/event responses by stable IDs and retry without duplicate work rows or history events.");
