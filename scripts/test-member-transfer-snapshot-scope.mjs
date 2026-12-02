@@ -107,6 +107,9 @@ assert.equal(unmountedResult.status, "stale");
 assert.equal(applied.length, beforeUnmountApplied, "an unmounted component must not accept a late snapshot");
 assert.equal(finishes, beforeUnmountFinishes, "an unmounted request must not run its finish callback");
 
+const source = await readFile(new URL("../src/MemberTransferPanel.tsx", import.meta.url), "utf8");
+const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+
 const effectStart = source.indexOf("useEffect(() => {", source.indexOf("const loadRows"));
 const effectEnd = source.indexOf("async function makePreviewFor", effectStart);
 assert.ok(effectStart >= 0 && effectEnd > effectStart, "scope effect exists");
@@ -114,8 +117,6 @@ const scopeEffect = source.slice(effectStart, effectEnd);
 assert.match(scopeEffect, /return \(\) => \{ active = false; snapshotRequestSequence\.current\.invalidate\(\); \}/);
 
 
-const source = await readFile(new URL("../src/MemberTransferPanel.tsx", import.meta.url), "utf8");
-const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.match(source, /createScopedSnapshotRequestSequence/);
 assert.match(source, /getVisibleMemberTransferSnapshot\(snapshotState, snapshotScopeKey\)/);
 assert.match(source, /snapshotScopeRef\.current = snapshotScopeKey/);
