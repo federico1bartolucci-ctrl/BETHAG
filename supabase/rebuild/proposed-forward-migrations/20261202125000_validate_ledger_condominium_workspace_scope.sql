@@ -19,12 +19,10 @@ begin
   from public.condominiums
   where id = new.condominium_id;
 
-  if not found then
-    raise exception 'Il condominio indicato non esiste';
-  end if;
-
-  if v_ws is distinct from new.workspace_id then
-    raise exception 'Record e condominio devono appartenere allo stesso workspace';
+  if not found or v_ws is distinct from new.workspace_id then
+    raise exception using
+      errcode = '23514',
+      message = 'Il condominio indicato non appartiene al workspace corrente';
   end if;
 
   if new.fiscal_year_id is not null then
