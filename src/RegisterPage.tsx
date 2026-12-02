@@ -174,7 +174,7 @@ async function saveWork(e:React.FormEvent){
       condominium_id:dbId,
       work_id:workId,
       event_type:eventType,
-      event_date:localISODate(),
+      event_date:request.eventDate,
       title:editingWork?"Intervento modificato":"Intervento creato",
       description:workForm.title.trim(),
       amount:Number(workForm.actual_amount||workForm.approved_amount||workForm.estimated_amount||0),
