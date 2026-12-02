@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "./lib/supabase";
+import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
 import MemberTransferPanel from "./MemberTransferPanel";
 
 type Condominium = {
@@ -1406,10 +1407,12 @@ function AccountingPage({
     const sourceRows = extractedRows.length ? extractedRows.map((r:any) => {
       const byId = units.find(u => u.id === String(r.unit_id || r.unitId || ""));
       const byCode = units.find(u => u.condominium_id === dbCondominiumId && String(u.unit_code).trim().toLowerCase() === String(r.unit_code || r.unitCode || "").trim().toLowerCase());
+      const rawMillesimi = [r.millesimi, r.millesimal].find(value => value !== null && value !== undefined && String(value).trim() !== "");
+      const rawAmount = [r.amount, r.importo].find(value => value !== null && value !== undefined && String(value).trim() !== "");
       return {
         unit_id: String(r.unit_id || r.unitId || byCode?.id || ""),
-        millesimi: Number(r.millesimi ?? r.millesimal ?? 0),
-        amount: Number(r.amount ?? r.importo ?? 0)
+        millesimi: rawMillesimi === undefined ? 0 : parseBethagAmount(rawMillesimi, Number.NaN),
+        amount: rawAmount === undefined ? 0 : parseBethagAmount(rawAmount, Number.NaN)
       };
     }).filter((r:any) => r.unit_id && scopedUnits.some(u => u.id === r.unit_id)) : scopedUnits
       .map(u => ({ unit_id:u.id, millesimi:Number(scopedMillesimalValues.find(v=>v.table_id===table.id && v.unit_id===u.id)?.value || 0), amount:0 }));
@@ -1420,7 +1423,14 @@ function AccountingPage({
     const validationNote = scopeMismatch
       ? `Attenzione: il documento indica ${extractedTotalMillesimi} millesimi, mentre l'ambito della tabella selezionata ne comprende ${totalMillesimi}. Verificare tabella e unità partecipanti.`
       : extractedScope ? `Ambito rilevato dal documento: ${extractedScope}.` : "Ambito determinato dalla tabella millesimale selezionata.";
-    const expenseAmount = Number(extracted?.expense_amount ?? extracted?.amount ?? expense.amount ?? 0);
+    const rawExpenseAmount = [extracted?.expense_amount, extracted?.amount, extracted?.totalAmount].find(
+      value => value !== null && value !== undefined && String(value).trim() !== ""
+    );
+    const expenseAmount = parseBethagAmount(rawExpenseAmount === undefined ? expense.amount : rawExpenseAmount, Number.NaN);
+    if (!Number.isFinite(expenseAmount) || expenseAmount <= 0) {
+      setError("L'importo totale del riparto AI non è valido o non è riconosciuto. Correggi il documento prima di generare la proposta.");
+      return;
+    }
     const rows = sourceRows.map((r:any) => ({
       unit_id:r.unit_id,
       millesimi:Number(r.millesimi || 0),
