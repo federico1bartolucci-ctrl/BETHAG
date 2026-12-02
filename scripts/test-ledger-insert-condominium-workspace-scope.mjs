@@ -152,14 +152,14 @@ try {
     () => asRole("authenticated", [workspaceA], () =>
       insertLedger(baselineRow, workspaceA, condominiumB),
     ),
-    /Record e condominio devono appartenere allo stesso workspace/,
+    /Il condominio indicato non appartiene al workspace corrente/,
     "a hidden foreign-workspace condominium must be rejected",
   );
   await assert.rejects(
     () => asRole("authenticated", [workspaceA, workspaceB], () =>
       insertLedger(baselineRow, workspaceA, condominiumB),
     ),
-    /Record e condominio devono appartenere allo stesso workspace/,
+    /Il condominio indicato non appartiene al workspace corrente/,
     "a visible but mismatched condominium must be rejected",
   );
 
@@ -175,7 +175,7 @@ try {
     () => asRole("accounting_only", [workspaceA], () =>
       insertLedger(baselineRow, workspaceA, condominiumB),
     ),
-    /Record e condominio devono appartenere allo stesso workspace/,
+    /Il condominio indicato non appartiene al workspace corrente/,
     "accounting-only collaborator must not be able to cross-link another workspace condominium",
   );
   await assert.rejects(
@@ -185,7 +185,7 @@ try {
         [condominiumB, validRow],
       ),
     ),
-    /Record e condominio devono appartenere allo stesso workspace/,
+    /Il condominio indicato non appartiene al workspace corrente/,
     "an update must not move an existing ledger row across condominium workspaces",
   );
 
