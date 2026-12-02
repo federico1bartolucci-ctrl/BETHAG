@@ -51,6 +51,34 @@ assert.equal(prepared.rows[0].current_reading, 1244.5);
 assert.equal(prepared.rows[0].consumption, 10);
 assert.equal(prepared.rows[0].unit_id, "unit-1");
 
+
+const physicalLineCsv = [
+  header,
+  "",
+  'A1;2026;1;2;1;;;"prima riga',
+  'seconda riga"',
+  "",
+  "UNKNOWN;2026;1;2;1;;;"
+].join("\r\n");
+const physicalLineParsed = parseConsumptionCsv(physicalLineCsv);
+assert.deepEqual(physicalLineParsed.recordNumbers, [3, 6], "data records must retain their physical starting line numbers");
+const physicalLinePrepared = prepareConsumptionCsvImport(physicalLineCsv, {
+  workspaceId: "workspace-1",
+  condominiumId: "condo-1",
+  units,
+  fiscalYears,
+});
+assert.equal(physicalLinePrepared.rows.length, 0);
+assert.match(physicalLinePrepared.errors[0], /^riga 6:/, "validation errors must report the actual physical CSV line after blank and multiline records");
+assert.throws(
+  () => parseConsumptionCsv("Unita;Esercizio\r\n\r\nA1;2026;extra"),
+  /Riga CSV 3:/,
+  "column-count errors must report the physical CSV line rather than the compacted record index"
+);
+
+const trailingQuoteWhitespaceCsv = 'Unita;Esercizio;Note\nA1;2026;"nota"   \n';
+assert.equal(parseConsumptionCsv(trailingQuoteWhitespaceCsv).rows[0][2], "nota", "whitespace after a closing quote must remain accepted");
+
 const commaCsv = [
   "Unita,Esercizio,Lettura precedente,Lettura attuale,Consumo,Note",
   "A1,2026,100,\"110,5\",\"10,5\",\"lettura, principale\"",
@@ -123,6 +151,6 @@ assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.end
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || (i > 0"), "allocation due-date validation must use a real digit matcher");
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
-assert.ok(packageJson.scripts.test.includes("test-consumption-csv-parser.mjs"), "runtime regression must be wired into npm test");
+assert.equal((packageJson.scripts.test.match(/node scripts\\/test-consumption-csv-parser\\.mjs/g) || []).length, 1, "runtime regression must be registered exactly once in npm test");
 
 console.log("PASS consumption CSV delimiter, quoted-field, numeric, date, scope and all-or-nothing runtime regression.");
