@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   clearWorkSaveRequest,
   getOrCreateWorkSaveRequest,
@@ -155,5 +156,12 @@ assert.throws(() => getOrCreateWorkSaveRequest({
   eventDate: "2026-12-02",
   createId,
 }), error => error?.code === "WORK_SAVE_PENDING_DIFFERENT_PAYLOAD");
+
+const registerSource = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
+const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+assert.match(registerSource, /getOrCreateWorkSaveRequest\\([\\s\\S]*?eventDate:localISODate\\(\\)/);
+assert.match(registerSource, /event_date:request\\.eventDate/);
+assert.match(registerSource, /saveWorkWithHistory\\(\\{/);
+assert.equal((packageJson.scripts.test.match(/test-work-save-history-retry/g) || []).length, 1);
 
 console.log("PASS runtime: Register work saves reconcile lost work/event responses by stable IDs and retry without duplicate work rows or history events.");
