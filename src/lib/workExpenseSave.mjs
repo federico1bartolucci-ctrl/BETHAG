@@ -180,7 +180,7 @@ function singleRow(data) {
 function matchesWorkExpense(row, payload, requestId) {
   if (!row || typeof row !== "object" || String(row.id ?? "") !== requestId) return false;
   const fields = ["workspace_id", "condominium_id", "fiscal_year_id", "entry_date", "direction",
-    "category", "description", "amount", "payment_status", "due_date", "supplier_id", "unit_id",
+    "category", "description", "payment_status", "due_date", "supplier_id", "unit_id",
     "member_id", "document_id", "fund_id", "expense_type", "notes"];
   for (const field of fields) if ((row[field] ?? null) !== (payload[field] ?? null)) return false;
   if (!Number.isFinite(Number(row.amount)) || Number(row.amount) !== Number(payload.amount)) return false;
