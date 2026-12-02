@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import { createPreviewRequestSequence, isMemberTransferPreviewCurrent } from "./lib/memberTransferPreview.mjs";
+import { createScopedSnapshotRequestSequence, getVisibleMemberTransferSnapshot, runScopedMemberTransferSnapshotLoad } from "./lib/memberTransferSnapshotGuard.mjs";
 
 type UnitOption = { id: string; condominium_id: string; unit_code: string; building_code?: string | null; data: any };
 type MemberOption = { id: string; condominium_id: string; unit_id: string | null; active: boolean; name?: string; email?: string | null; data: any };
@@ -79,7 +80,13 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
   const [notes, setNotes] = useState("");
   const [preview, setPreview] = useState<any>(null);
   const previewRequestSequence = useRef(createPreviewRequestSequence());
-  const [snapshot, setSnapshot] = useState<Record<string, any>>({});
+  const snapshotScopeKey = JSON.stringify([workspaceId, condominiumId ?? null]);
+  const snapshotScopeRef = useRef(snapshotScopeKey);
+  snapshotScopeRef.current = snapshotScopeKey;
+  const snapshotRequestSequence = useRef(createScopedSnapshotRequestSequence());
+  const [snapshotState, setSnapshotState] = useState({ scopeKey: "", data: {} as Record<string, any> });
+  const snapshot = getVisibleMemberTransferSnapshot(snapshotState, snapshotScopeKey);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -132,8 +139,15 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
     setRows((data || []) as TransferRow[]);
   }, [workspaceId, condominiumId]);
 
+  function clearSnapshot() {
+    snapshotRequestSequence.current.invalidate();
+    setSnapshotState({ scopeKey: "", data: {} });
+    setSnapshotLoading(false);
+  }
+
   useEffect(() => {
     previewRequestSequence.current.invalidate();
+    clearSnapshot();
     setPreview(null);
     let active = true;
     if (!supabase || !condominiumId) { setRows([]); return; }
@@ -162,7 +176,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
       return;
     }
     setPreview(null);
-    setBusy(true); setError(""); setMessage(""); setSnapshot({});
+    setBusy(true); setError(""); setMessage(""); clearSnapshot();
     try {
       // Derive owners from the requested unit, not from the previous
       // React render. This avoids a stale-owner preview immediately after
@@ -258,7 +272,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
       previewRequestSequence.current.invalidate();
       setTransferDate(nextDate);
       setPreview(null);
-      setSnapshot({});
+      clearSnapshot();
     }
     return nextDate;
   }
@@ -367,13 +381,25 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
   }
   async function loadSnapshot(id: string) {
     if (!supabase) return;
-    setBusy(true); setError("");
-    try {
-      const { data, error: e } = await supabase.rpc("get_member_transfer_accounting_snapshot", { p_transfer_id: id });
-      if (e) throw e;
-      setSnapshot(data || {});
-    } catch (e: any) { setError(e?.message || "Impossibile recuperare il prospetto del trasferimento."); }
-    finally { setBusy(false); }
+    const scopeKey = snapshotScopeKey;
+    await runScopedMemberTransferSnapshotLoad({
+      guard: snapshotRequestSequence.current,
+      scopeKey,
+      getCurrentScope: () => snapshotScopeRef.current,
+      load: async () => {
+        const { data, error: e } = await supabase.rpc("get_member_transfer_accounting_snapshot", { p_transfer_id: id });
+        if (e) throw e;
+        return data || {};
+      },
+      onStart: () => {
+        setSnapshotState({ scopeKey: "", data: {} });
+        setSnapshotLoading(true);
+        setError("");
+      },
+      onSuccess: (data) => setSnapshotState({ scopeKey, data }),
+      onError: (e: any) => setError(e?.message || "Impossibile recuperare il prospetto del trasferimento."),
+      onFinish: () => setSnapshotLoading(false),
+    });
   }
   async function closeTransfer(id: string) {
     if (!supabase) return;
@@ -407,7 +433,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
       <div className="section-heading"><div><h2>Nuovo subentro</h2><p>Consulta la situazione contabile alla data del rogito prima di registrare il trasferimento.</p></div></div>
       {selectedCondominiumId !== "all" && selectedCondominium && <div className="permission-box"><b>Contesto del subentro</b><span>Condominio: {selectedCondominium.name}</span><span>Indirizzo: {[selectedCondominium.address, selectedCondominium.cap && selectedCondominium.city ? `${selectedCondominium.cap} ${selectedCondominium.city}` : selectedCondominium.city, selectedCondominium.province ? `(${selectedCondominium.province})` : ""].filter(Boolean).join(", ")}</span><small>Le unità sono mostrate con civico, palazzina e scala quando questi dati sono presenti nell'anagrafica.</small></div>}
       <div className="form-grid">
-        <label>Condominio<select value={String(selectedCondominiumId)} onChange={e=>{const value=e.target.value === "all" ? "all" : Number(e.target.value); previewRequestSequence.current.invalidate(); onCondominiumChange?.(value); setUnitId(""); setOutgoingId(""); setPreview(null); setSnapshot({});}} disabled={!onCondominiumChange}><option value="all">Tutti i condomini</option>{condominiums.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label>Condominio<select value={String(selectedCondominiumId)} onChange={e=>{const value=e.target.value === "all" ? "all" : Number(e.target.value); previewRequestSequence.current.invalidate(); onCondominiumChange?.(value); setUnitId(""); setOutgoingId(""); setPreview(null); clearSnapshot();}} disabled={!onCondominiumChange}><option value="all">Tutti i condomini</option>{condominiums.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <label>Unità immobiliare<select value={unitId} onChange={e=>{
           const nextUnitId = e.target.value;
           const currentDate = refreshTransferDateIfUntouched();
@@ -422,7 +448,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
           previewRequestSequence.current.invalidate();
           setOutgoingId(nextOutgoingId);
           setPreview(null);
-          setSnapshot({});
+          clearSnapshot();
           if (nextOutgoingId) void makePreviewFor(nextUnitId, nextOutgoingId, currentDate);
         }} disabled={!condominiumId}><option value="">Seleziona unità</option>{scopedUnits.map(u=><option key={u.id} value={u.id}>{unitLabel(u.id)}</option>)}</select></label>
         <label>Proprietario/i uscente/i{transferScope === "whole_property" ? <div className="permission-box" style={{ marginTop: 6, marginBottom: 0 }}><b>{currentUnitOwners.length ? currentUnitOwners.map(m => memberName(m)).join(" · ") : "Nessun proprietario attivo"}</b><small>Con il trasferimento dell'intera proprietà vengono trasferiti tutti i proprietari attivi dell'unità.</small></div> : <select value={outgoingId} onChange={e=>{
@@ -431,7 +457,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
           previewRequestSequence.current.invalidate();
           setOutgoingId(nextOutgoingId);
           setPreview(null);
-          setSnapshot({});
+          clearSnapshot();
           if (nextOutgoingId && unitId && currentDate) void makePreviewFor(unitId, nextOutgoingId, currentDate);
         }} disabled={!unitId}><option value="">Seleziona cedente</option>{unitMembers.map(m=><option key={m.id} value={m.id}>{memberName(m)}</option>)}</select>}</label>
         <label>Data rogito / trasferimento<input type="date" value={transferDate} onFocus={handleTransferDateFocus} onChange={e=>{
@@ -446,7 +472,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
           const currentDate = refreshTransferDateIfUntouched();
           const next = e.target.value as "whole_property" | "ownership_share";
           previewRequestSequence.current.invalidate();
-          setTransferScope(next); setPreview(null); setSnapshot({}); setError("");
+          setTransferScope(next); setPreview(null); clearSnapshot(); setError("");
           if (next === "whole_property" && currentUnitOwners.length) setOutgoingId(currentUnitOwners[0].id);
           if (next === "ownership_share" && currentUnitOwners.length) {
             const nextOutgoingId = currentUnitOwners.some(m => m.id === outgoingId) ? outgoingId : currentUnitOwners[0]?.id || "";
@@ -526,7 +552,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
           <button type="button" className={transferScope === "whole_property" ? "primary-button" : "secondary-button"} onClick={() => {
             const currentDate = refreshTransferDateIfUntouched();
             previewRequestSequence.current.invalidate();
-            setTransferScope("whole_property"); setPreview(null); setSnapshot({}); setError("");
+            setTransferScope("whole_property"); setPreview(null); clearSnapshot(); setError("");
             setOutgoingId(currentUnitOwners[0]?.id || "");
             if (currentUnitOwners[0]?.id && unitId && currentDate) void makePreviewFor(unitId, currentUnitOwners[0].id, currentDate, "whole_property", "");
           }}>
@@ -534,7 +560,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
           </button>
           <button type="button" className={transferScope === "ownership_share" ? "primary-button" : "secondary-button"} onClick={() => {
             previewRequestSequence.current.invalidate();
-            setTransferScope("ownership_share"); setPreview(null); setSnapshot({}); setError("");
+            setTransferScope("ownership_share"); setPreview(null); clearSnapshot(); setError("");
             setOutgoingId(outgoingId && currentUnitOwners.some(m => m.id === outgoingId) ? outgoingId : (currentUnitOwners[0]?.id || ""));
           }}>
             Trasferire una quota
@@ -549,7 +575,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
     </section>
     <section className="card">
       <div className="section-heading"><div><h2>Trasferimenti registrati</h2><p>Storico dei subentri del condominio selezionato.</p></div></div>
-      {rows.length===0 ? <p>Nessun trasferimento registrato.</p> : rows.map(r=><article className="row-card" key={r.id}><div><b>{unitLabel(r.unit_id)} · {r.transfer_type}</b><small>{r.transfer_date} · {r.data?.outgoing_name || memberLabel(r.outgoing_member_id)} → {r.data?.incoming_name || (r.incoming_member_id ? memberLabel(r.incoming_member_id) : "Nuovo proprietario in attesa di associazione")}</small><span>Stato: {r.status}</span>{r.notes && <small>{r.notes}</small>}</div><div className="row-actions"><button className="secondary-button small" onClick={()=>void loadSnapshot(r.id)} disabled={busy}>Prospetto</button>{r.status==="Confermato" && r.data?.transfer_scope !== "ownership_share" && <button className="secondary-button small" onClick={()=>void closeTransfer(r.id)} disabled={busy}>Chiudi posizione</button>}</div></article>)}
+      {rows.length===0 ? <p>Nessun trasferimento registrato.</p> : rows.map(r=><article className="row-card" key={r.id}><div><b>{unitLabel(r.unit_id)} · {r.transfer_type}</b><small>{r.transfer_date} · {r.data?.outgoing_name || memberLabel(r.outgoing_member_id)} → {r.data?.incoming_name || (r.incoming_member_id ? memberLabel(r.incoming_member_id) : "Nuovo proprietario in attesa di associazione")}</small><span>Stato: {r.status}</span>{r.notes && <small>{r.notes}</small>}</div><div className="row-actions"><button className="secondary-button small" onClick={()=>void loadSnapshot(r.id)} disabled={busy || snapshotLoading}>{snapshotLoading ? "Caricamento…" : "Prospetto"}</button>{r.status==="Confermato" && r.data?.transfer_scope !== "ownership_share" && <button className="secondary-button small" onClick={()=>void closeTransfer(r.id)} disabled={busy}>Chiudi posizione</button>}</div></article>)}
       {Object.keys(snapshot).length>0 && <div className="permission-box"><b>Prospetto contabile acquisito</b><div><b>Trasferimento</b><span>Data: {snapshot.transfer?.transfer_date || "—"} · Stato: {snapshot.transfer?.status || "—"}</span><span>Rate scadute al rogito: {euro(snapshot.captured_accounting_snapshot?.installments_due_before)}</span><span>Pagato al rogito: {euro(snapshot.captured_accounting_snapshot?.installments_paid_before)}</span><span>Residuo rate scadute: {euro(snapshot.captured_accounting_snapshot?.installments_residual)}</span><span>Residuo complessivo: {euro(snapshot.captured_accounting_snapshot?.outstanding_total)}</span><span>Residuo con scadenza successiva: {euro(snapshot.captured_accounting_snapshot?.outstanding_due_after)}</span><span>Riporti fiscali dell’unità non attribuiti: {(snapshot.captured_accounting_snapshot?.unit_unassigned_carryovers || []).length} · esposizione {euro((snapshot.captured_accounting_snapshot?.unit_unassigned_carryovers || []).reduce((sum:number,c:any)=>sum+Math.abs(Number(c.balance||0)),0))}</span>{(snapshot.captured_accounting_snapshot?.unit_unassigned_carryovers || []).length>0 && <ul>{snapshot.captured_accounting_snapshot.unit_unassigned_carryovers.map((c:any)=><li key={c.id}>Riporto {c.kind || "fiscale"} · {c.status || "—"} · saldo {euro(c.balance)}</li>)}</ul>}</div>{(snapshot.captured_accounting_snapshot?.installments_after || []).length>0 && <><b>Rate future registrate al momento del trasferimento</b><ul>{snapshot.captured_accounting_snapshot.installments_after.map((i:any)=><li key={i.id}>{i.assignment_scope === "unit_unassigned" ? "[Rata associata all’unità, non attribuita] " : ""}{i.title} · scadenza {i.due_date || "non indicata"} · residuo {euro(i.residual)}</li>)}</ul></>}{(snapshot.captured_accounting_snapshot?.extraordinary_deliberated_before_due_after || []).length>0 && <><b>Spese straordinarie deliberate prima del rogito</b><ul>{snapshot.captured_accounting_snapshot.extraordinary_deliberated_before_due_after.map((a:any)=><li key={a.allocation_id || a.id}>{a.description || "Spesa straordinaria"} · deliberata {a.deliberation_date || "—"} · scadenza {a.due_date || "non indicata"} · residuo {euro(a.residual ?? (Number(a.amount||0)-Number(a.paid_amount||0)))}</li>)}</ul></>}<details><summary>Dettagli tecnici avanzati</summary><div style={{marginTop:10,fontSize:12,color:"#64748b"}}>Informazioni tecniche dello snapshot storico, utili per assistenza e verifiche amministrative.</div><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:12,maxHeight:360,overflow:"auto",marginTop:10}}>{JSON.stringify(snapshot,null,2)}</pre></details></div>}
     </section>
     {error && <div className="alert error">{error}</div>}{message && <div className="alert success">{message}</div>}
