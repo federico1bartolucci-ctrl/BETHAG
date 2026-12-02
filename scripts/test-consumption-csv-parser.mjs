@@ -151,6 +151,6 @@ assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.end
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || (i > 0"), "allocation due-date validation must use a real digit matcher");
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
-assert.equal((packageJson.scripts.test.match(/node scripts\\/test-consumption-csv-parser\\.mjs/g) || []).length, 1, "runtime regression must be registered exactly once in npm test");
+assert.equal(packageJson.scripts.test.split("node scripts/test-consumption-csv-parser.mjs").length - 1, 1, "runtime regression must be registered exactly once in npm test");
 
 console.log("PASS consumption CSV delimiter, quoted-field, numeric, date, scope and all-or-nothing runtime regression.");
