@@ -137,6 +137,16 @@ psql("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_
   sal3 + "','" + workspace + "','" + condominium + "','" + work + "',3,'2026-03-10',70);"
 );
 
+expectedSqlFailure(
+  "UPDATE public.condominium_work_progress SET progress_no=4 WHERE id='" + sal3 + "';",
+  /Non è consentito modificare il numero di un SAL esistente/i,
+);
+assert.equal(
+  psql("SELECT string_agg(progress_no::text, ',' ORDER BY progress_no) FROM public.condominium_work_progress WHERE work_id='" + work + "';"),
+  "1,2,3",
+  "a rejected direct renumber must leave the PostgreSQL SAL sequence contiguous",
+);
+
 const firstOnlyWork = "77777777-7777-4777-8777-777777777771";
 psql("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ('" +
   firstOnlyWork + "','" + workspace + "','" + condominium + "','2026-01-01','2026-12-31');");
