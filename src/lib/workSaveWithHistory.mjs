@@ -57,8 +57,11 @@ export function getOrCreateWorkSaveRequest({
   if (typeof key !== "string" || !key.trim()) {
     throw requestError("WORK_SAVE_REQUEST_ARGUMENTS_INVALID", "Contesto del salvataggio intervento incompleto.");
   }
+  if (typeof eventDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
+    throw requestError("WORK_SAVE_EVENT_DATE_INVALID", "Data dello storico intervento non valida.");
+  }
 
-  if (typeof eventDate !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(eventDate)) {\n    throw requestError("WORK_SAVE_EVENT_DATE_INVALID", "Data dello storico intervento non valida.");\n  }\n  const fingerprint = workSaveFingerprint(payload);
+  const fingerprint = workSaveFingerprint(payload);
   const existing = pending[key];
   if (existing) {
     if (
@@ -67,7 +70,9 @@ export function getOrCreateWorkSaveRequest({
       !existing.workId.trim() ||
       typeof existing.eventId !== "string" ||
       !UUID_PATTERN.test(existing.eventId) ||
-      typeof existing.fingerprint !== "string" ||\n      typeof existing.eventDate !== "string" ||\n      !/^\\d{4}-\\d{2}-\\d{2}$/.test(existing.eventDate)
+      typeof existing.fingerprint !== "string" ||
+      typeof existing.eventDate !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(existing.eventDate)
     ) {
       throw requestError("WORK_SAVE_PENDING_UNREADABLE", "Esiste un salvataggio precedente non verificabile. Verificare l'intervento prima di riprovare.");
     }
@@ -85,6 +90,7 @@ export function getOrCreateWorkSaveRequest({
     workId: workId || createUuid(createId),
     eventId: createUuid(createId),
     fingerprint,
+    eventDate,
   };
   pending[key] = request;
   return request;
