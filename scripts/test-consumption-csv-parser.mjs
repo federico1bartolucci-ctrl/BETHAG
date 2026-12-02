@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";\nimport { PGlite } from "@electric-sql/pglite";
 import { parseConsumptionCsv, prepareConsumptionCsvImport } from "../src/lib/consumptionCsv.mjs";
 import { parseBethagAmount } from "../src/lib/parseBethagAmount.mjs";
 
@@ -158,6 +158,32 @@ assert.equal(supportedCurrencyCsv.errors.length, 0, "supported currency decorati
 assert.equal(supportedCurrencyCsv.rows[0].previous_reading, 1234.5);
 assert.equal(supportedCurrencyCsv.rows[0].charge_amount, 2500.75);
 
+
+// Physical CSV record numbers must survive skipped blank lines and quoted multiline fields.
+const physicalLineCsv = [
+  header,
+  "",
+  'A1;2026;1;2;1;;;"prima riga',
+  'seconda riga"',
+  "",
+  'UNKNOWN;2026;1;2;1;;;',
+].join("\n");
+const physicalLineParsed = parseConsumptionCsv(physicalLineCsv);
+assert.deepEqual(physicalLineParsed.recordNumbers, [3, 6], "data records must retain their physical starting line numbers");
+const physicalLinePrepared = prepareConsumptionCsvImport(physicalLineCsv, {
+  workspaceId: "workspace-1",
+  condominiumId: "condo-1",
+  units,
+  fiscalYears,
+});
+assert.equal(physicalLinePrepared.rows.length, 0);
+assert.match(physicalLinePrepared.errors[0], /^riga 6:/, "validation errors must report the actual physical CSV line after blank and multiline records");
+assert.throws(
+  () => parseConsumptionCsv("Unita;Esercizio\n\nA1;2026;extra"),
+  /Riga CSV 3:/,
+  "column-count errors must report the physical CSV line rather than the compacted record index"
+);
+
 const commaCsv = [
   "Unita,Esercizio,Lettura precedente,Lettura attuale,Consumo,Note",
   "A1,2026,100,\"110,5\",\"10,5\",\"lettura, principale\"",
@@ -214,6 +240,131 @@ const allOrNothing = prepareConsumptionCsvImport(mixedValidInvalid, {
 assert.ok(allOrNothing.errors.length > 0);
 assert.equal(allOrNothing.rows.length, 0, "a mixed valid/invalid file must never yield a partial import");
 
+const keyedHeader = "Unita;Esercizio;Servizio;Matricola;Lettura precedente;Lettura attuale;Consumo;Periodo inizio;Periodo fine;Note";
+function prepareKeyedRows(dataRows) {
+  return prepareConsumptionCsvImport([keyedHeader, ...dataRows].join("\n"), {
+    workspaceId: "workspace-1",
+    condominiumId: "condo-1",
+    units,
+    fiscalYears,
+  });
+}
+
+const duplicateNonNull = prepareKeyedRows([
+  "A1;2026;Acqua;M-1;100;110;10;2026-01-01;2026-01-31;prima",
+  "A1;2026;Acqua;M-1;110;120;10;2026-01-01;2026-01-31;seconda",
+  "A1;2026;Gas;M-2;10;20;10;2026-01-01;2026-01-31;distinta",
+]);
+assert.equal(duplicateNonNull.errors.length, 1, "duplicate non-NULL conflict keys must be rejected before PostgREST");
+assert.match(duplicateNonNull.errors[0], /riga 3.*riga 2/, "the duplicate error must identify both CSV record numbers");
+assert.equal(duplicateNonNull.rows.length, 0, "a duplicate key must cancel the whole CSV batch");
+
+const duplicateNullPeriods = prepareKeyedRows([
+  "A1;2026;Acqua;M-1;100;110;10;;;prima",
+  "A1;2026;Acqua;M-1;110;120;10;;;seconda",
+]);
+assert.equal(duplicateNullPeriods.errors.length, 1, "duplicate NULL-period keys must be rejected consistently with NULLS NOT DISTINCT");
+assert.equal(duplicateNullPeriods.rows.length, 0);
+
+const distinctKeys = prepareKeyedRows([
+  "A1;2026;Acqua;M-1;100;110;10;2026-01-01;2026-01-31;prima",
+  "A1;2026;acqua;M-1;100;110;10;2026-01-01;2026-01-31;case-sensitive service",
+  "A1;2026;Acqua;M-2;100;110;10;2026-01-01;2026-01-31;different meter",
+  "A1;2026;Acqua;M-1;110;120;10;2026-02-01;2026-02-28;different period",
+]);
+assert.equal(distinctKeys.errors.length, 0, "different service, meter or period keys must remain importable");
+assert.equal(distinctKeys.rows.length, 4);
+
+const duplicateDb = new PGlite();
+try {
+  await duplicateDb.exec(`
+    CREATE TABLE public.consumption_reading_upsert_fixture (
+      id text PRIMARY KEY,
+      workspace_id text NOT NULL,
+      condominium_id text NOT NULL,
+      fiscal_year_id text NOT NULL,
+      unit_id text NOT NULL,
+      service_type text NOT NULL,
+      meter_code text NOT NULL,
+      period_start date,
+      period_end date,
+      previous_reading numeric,
+      current_reading numeric,
+      consumption numeric,
+      notes text
+    );
+    CREATE UNIQUE INDEX consumption_reading_upsert_fixture_unique_idx
+      ON public.consumption_reading_upsert_fixture (
+        workspace_id, condominium_id, fiscal_year_id, unit_id,
+        service_type, meter_code, period_start, period_end
+      );
+  `);
+
+  const upsertSql = `
+    INSERT INTO public.consumption_reading_upsert_fixture (
+      id, workspace_id, condominium_id, fiscal_year_id, unit_id,
+      service_type, meter_code, period_start, period_end,
+      previous_reading, current_reading, consumption, notes
+    )
+    VALUES (
+      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+    ), (
+      $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+    )
+    ON CONFLICT (
+      workspace_id, condominium_id, fiscal_year_id, unit_id,
+      service_type, meter_code, period_start, period_end
+    )
+    DO UPDATE SET
+      previous_reading = EXCLUDED.previous_reading,
+      current_reading = EXCLUDED.current_reading,
+      consumption = EXCLUDED.consumption,
+      notes = EXCLUDED.notes
+  `;
+  const fixtureRow = (id, periodStart, periodEnd, previous, current, notes) => [
+    id, "workspace-1", "condo-1", "fy-2026", "unit-1",
+    "Acqua", "M-1", periodStart, periodEnd, previous, current, current - previous, notes,
+  ];
+
+  await assert.rejects(
+    duplicateDb.query(upsertSql, [
+      ...fixtureRow("nonnull-1", "2026-01-01", "2026-01-31", 100, 110, "prima"),
+      ...fixtureRow("nonnull-2", "2026-01-01", "2026-01-31", 110, 120, "seconda"),
+    ]),
+    (error) => error?.code === "21000" && /cannot affect row a second time/i.test(error.message),
+    "the baseline unique key must reproduce PostgreSQL's duplicate ON CONFLICT cardinality failure"
+  );
+
+  await duplicateDb.query(upsertSql, [
+    ...fixtureRow("null-1", null, null, 100, 110, "prima"),
+    ...fixtureRow("null-2", null, null, 110, 120, "seconda"),
+  ]);
+  const baselineNullRows = await duplicateDb.query(
+    "SELECT count(*)::int AS count FROM public.consumption_reading_upsert_fixture WHERE period_start IS NULL AND period_end IS NULL"
+  );
+  assert.equal(baselineNullRows.rows[0].count, 2, "the baseline NULLS DISTINCT index silently permits duplicate NULL-period rows");
+
+  await duplicateDb.exec(`
+    TRUNCATE public.consumption_reading_upsert_fixture;
+    DROP INDEX public.consumption_reading_upsert_fixture_unique_idx;
+    CREATE UNIQUE INDEX consumption_reading_upsert_fixture_unique_idx
+      ON public.consumption_reading_upsert_fixture (
+        workspace_id, condominium_id, fiscal_year_id, unit_id,
+        service_type, meter_code, period_start, period_end
+      ) NULLS NOT DISTINCT;
+  `);
+  await assert.rejects(
+    duplicateDb.query(upsertSql, [
+      ...fixtureRow("strict-null-1", null, null, 100, 110, "prima"),
+      ...fixtureRow("strict-null-2", null, null, 110, 120, "seconda"),
+    ]),
+    (error) => error?.code === "21000" && /cannot affect row a second time/i.test(error.message),
+    "the proposed NULLS NOT DISTINCT key must also reject duplicate NULL-period rows in one upsert batch"
+  );
+} finally {
+  await duplicateDb.close();
+}
+
 const accountingSource = await readFile("src/AccountingPage.tsx", "utf8");
 const importerStart = accountingSource.indexOf("async function importConsumptionCsv");
 const importerEnd = accountingSource.indexOf("async function generateConsumptionAllocation", importerStart);
@@ -231,5 +382,6 @@ assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || (i > 0
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.equal((packageJson.scripts.test.match(/node scripts\/test-consumption-csv-parser\.mjs/g) || []).length, 1, "runtime regression must be registered exactly once in npm test");
+assert.equal((packageJson.scripts.test.match(/node scripts\\/test-consumption-reading-null-unique-key\\.mjs/g) || []).length, 1, "nullable unique-key regression must be registered exactly once in npm test");
 
-console.log("PASS consumption CSV delimiter, quoted-field, numeric, date, scope and all-or-nothing runtime regression.");
+console.log("PASS consumption CSV delimiter, quoted-field, numeric, date, scope, physical-line diagnostics, duplicate conflict-key and all-or-nothing runtime regression.");
