@@ -162,7 +162,7 @@ assert.equal(supportedCurrencyCsv.rows[0].charge_amount, 2500.75);
 
 // Leading blank lines must not prevent delimiter detection; the legacy first-line-only scan rejected this valid file.
 function legacyFirstRecordDelimiter(source) {
-  const counts = new Map([[";", 0], [",", 0], ["\\t", 0]]);
+  const counts = new Map([[";", 0], [",", 0], ["\t", 0]]);
   let quoted = false;
   for (let index = 0; index < source.length; index += 1) {
     const character = source[index];
@@ -171,12 +171,12 @@ function legacyFirstRecordDelimiter(source) {
       else quoted = !quoted;
       continue;
     }
-    if (!quoted && (character === "\\n" || character === "\\r")) break;
+    if (!quoted && (character === "\n" || character === "\r")) break;
     if (!quoted && counts.has(character)) counts.set(character, counts.get(character) + 1);
   }
   if (Math.max(...counts.values()) === 0) throw new Error("Separatore CSV non riconosciuto.");
 }
-const leadingBlankLineCsv = ["", "   ", header, "A1;2026;1;2;1;;;nota"].join("\\n");
+const leadingBlankLineCsv = ["", "   ", header, "A1;2026;1;2;1;;;nota"].join("\n");
 assert.throws(
   () => legacyFirstRecordDelimiter(leadingBlankLineCsv),
   /Separatore CSV non riconosciuto/,
