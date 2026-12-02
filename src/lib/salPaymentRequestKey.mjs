@@ -8,16 +8,17 @@ function requestError(code, message, cause) {
 function requestStorageKey(workspaceId, actorId, progressId) {
   return REQUEST_KEY_PREFIX + workspaceId + ":" + actorId + ":" + progressId;
 }
-function buildFingerprint({ workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount }) {
+function buildFingerprint({ workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes = "" }) {
   for (const value of [workspaceId, actorId, condominiumId, workId, progressId, entryDate]) {
     if (typeof value !== "string" || !value.trim()) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Contesto del pagamento SAL incompleto.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
+  if (typeof notes !== "string") throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Note del pagamento SAL non valide.");
   const numericAmount = Number(amount), amountCents = Math.round(numericAmount * 100);
   if (!Number.isFinite(numericAmount) || amountCents <= 0 || !Number.isSafeInteger(amountCents) || Math.abs(numericAmount - amountCents / 100) > 0.000001) {
     throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Importo del pagamento SAL non valido.");
   }
-  return JSON.stringify([workspaceId, actorId, condominiumId, workId, progressId, entryDate, amountCents]);
+  return JSON.stringify([workspaceId, actorId, condominiumId, workId, progressId, entryDate, amountCents, notes]);
 }
 function createRequestId(createId) {
   const factory = createId || (() => {
@@ -31,11 +32,11 @@ function createRequestId(createId) {
 export function getSalPaymentRequestStorage() {
   try { return typeof window !== "undefined" ? window.localStorage : null; } catch { return null; }
 }
-export function getOrCreateSalPaymentRequestId({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, createId }) {
+export function getOrCreateSalPaymentRequestId({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes = "", createId }) {
   if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") {
     throw requestError("SAL_PAYMENT_REQUEST_STORAGE_UNAVAILABLE", "Memoria locale non disponibile: pagamento SAL interrotto per sicurezza.");
   }
-  const fingerprint = buildFingerprint({ workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount });
+  const fingerprint = buildFingerprint({ workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes });
   const key = requestStorageKey(workspaceId, actorId, progressId);
   let raw;
   try { raw = storage.getItem(key); } catch (error) {
@@ -80,9 +81,9 @@ export function isDefinitiveSalPaymentRpcRejection(error) {
 function ambiguousOutcome(error) {
   return requestError("SAL_PAYMENT_OUTCOME_UNCONFIRMED", "Esito del pagamento non confermato. Non ripetere il pagamento con un nuovo identificativo: riprovare con gli stessi dati; il database riconoscerà l'operazione già registrata.", error);
 }
-export async function invokeSalPaymentRpcWithIdempotency({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, invoke, createId }) {
+export async function invokeSalPaymentRpcWithIdempotency({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes = "", invoke, createId }) {
   if (typeof invoke !== "function") throw new TypeError("SAL payment RPC invoker is required.");
-  const requestId = getOrCreateSalPaymentRequestId({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, createId });
+  const requestId = getOrCreateSalPaymentRequestId({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes, createId });
   let response;
   try { response = await invoke(requestId); } catch (error) {
     if (isDefinitiveSalPaymentRpcRejection(error)) {

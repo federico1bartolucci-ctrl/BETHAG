@@ -96,7 +96,7 @@ BEGIN
   where id=p_progress_id and workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id
   for update;
   if not found then raise exception 'SAL non trovato per l''intervento indicato'; end if;
-  select id,condominium_id,entry_date,amount,data into v_existing
+  select id,condominium_id,entry_date,amount,notes,data into v_existing
   from public.condominium_ledger_entries
   where workspace_id=p_workspace_id and data->>'sal_payment_request_id'=p_request_id::text
   for update;
@@ -104,6 +104,7 @@ BEGIN
     if v_existing.condominium_id is distinct from p_condominium_id
       or v_existing.entry_date is distinct from p_entry_date
       or v_existing.amount is distinct from v_amount
+      or v_existing.notes is distinct from coalesce(p_notes,'')
       or v_existing.data->>'work_id' is distinct from p_work_id::text
       or v_existing.data->>'progress_id' is distinct from p_progress_id::text
       or v_existing.data->>'source' is distinct from 'SAL pagamento' then
@@ -179,7 +180,7 @@ BEGIN
   for update;
   if not found then raise exception 'SAL non trovato per l''intervento indicato'; end if;
   v_amount:=pg_catalog.round(coalesce(v_progress.paid_amount,0),2);
-  select id,condominium_id,entry_date,amount,data into v_existing
+  select id,condominium_id,entry_date,amount,notes,data into v_existing
   from public.condominium_ledger_entries
   where workspace_id=p_workspace_id and data->>'sal_payment_request_id'=p_request_id::text
   for update;
@@ -187,6 +188,7 @@ BEGIN
     if v_existing.condominium_id is distinct from p_condominium_id
       or v_existing.entry_date is distinct from p_entry_date
       or v_existing.amount is distinct from v_amount
+      or v_existing.notes is distinct from ('Pagamento collegato al SAL '||v_progress.progress_no||case when coalesce(p_notes,'')<>'' then ': '||p_notes else '' end)
       or v_existing.data->>'work_id' is distinct from p_work_id::text
       or v_existing.data->>'work_progress_id' is distinct from p_progress_id::text
       or v_existing.data->>'source' is distinct from 'SAL' then

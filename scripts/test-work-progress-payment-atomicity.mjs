@@ -74,6 +74,8 @@ try{
  const afterFirst=await ledgerCount();
  const firstRetry=(await partialRpc(60,progressA,today,"runtime regression",partialRequest1)).rows[0].payment_entry_id;
  assert.equal(firstRetry,first,"retry after a committed response loss must return the original payment ID");
+await assert.rejects(()=>partialRpc(60,progressA,today,"different notes",partialRequest1),/SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED/i);
+assert.equal(await ledgerCount(),afterFirst,"reusing a payment request ID with changed notes must not create or accept another movement");
  assert.equal(await ledgerCount(),afterFirst,"same idempotency key must not create another ledger movement");
  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workA,progressA])).rows[0].n,1,"retry must not duplicate the work event");
  const beforeMismatch=await ledgerCount();
@@ -95,6 +97,8 @@ try{
  const fullCountAfterFirst=await ledgerCount();
  const fullRetry=(await fullRpc(progressC,"full payment regression",fullRequest1)).rows[0].payment_entry_id;
  assert.equal(fullRetry,full,"full-payment retry must return the original payment ID");
+await assert.rejects(()=>fullRpc(progressC,"different full-payment notes",fullRequest1),/SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED/i);
+assert.equal(await ledgerCount(),fullCountAfterFirst,"reusing a full-payment request ID with changed notes must be rejected");
  assert.equal(await ledgerCount(),fullCountAfterFirst,"full-payment retry must not duplicate the ledger movement");
  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workB,progressC])).rows[0].n,1,"full-payment retry must not duplicate its event");
  const beforeForcedFull=await ledgerCount();await assert.rejects(()=>fullRpc(progressD,"full payment regression",fullRequest2),/forced full-payment update failure/i);assert.equal(await ledgerCount(),beforeForcedFull);assert.equal((await progressRow(progressD)).ledger_entry_id,null);assert.equal((await db.query("SELECT count(*)::int AS n FROM public.condominium_work_events WHERE work_id=$1 AND data->>'progressId'=$2",[workB,progressD])).rows[0].n,0,"failed full payment must roll back its event");
@@ -112,7 +116,7 @@ class MemoryStorage {
   removeItem(key) { this.values.delete(key); }
 }
 const clientStorage = new MemoryStorage();
-const clientScope = { storage: clientStorage, workspaceId: workspace, actorId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34 };
+const clientScope = { storage: clientStorage, workspaceId: workspace, actorId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34, notes: "runtime regression" };
 const clientRequest1 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
 const clientRequest2 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
 let simulatedCommittedRequestId = null, simulatedPaymentId = null;
@@ -127,6 +131,12 @@ await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
   invoke: async () => { changedPayloadInvoked = true; return { data: "unused", error: null }; },
 }), error => error?.code === "SAL_PAYMENT_REQUEST_PENDING_DIFFERENT_PAYLOAD");
 assert.equal(changedPayloadInvoked, false, "changed payment must not bypass an unresolved request key");
+let changedNotesInvoked = false;
+await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
+  ...clientScope, notes: "different notes", createId: () => clientRequest2,
+  invoke: async () => { changedNotesInvoked = true; return { data: "unused", error: null }; },
+}), error => error?.code === "SAL_PAYMENT_REQUEST_PENDING_DIFFERENT_PAYLOAD");
+assert.equal(changedNotesInvoked, false, "changed payment notes must not bypass an unresolved request key");
 const clientRetry = await invokeSalPaymentRpcWithIdempotency({
   ...clientScope, createId: () => clientRequest2,
   invoke: async requestId => { assert.equal(requestId, simulatedCommittedRequestId); return { data: simulatedPaymentId, error: null }; },
@@ -153,4 +163,4 @@ await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
   invoke: async () => ({ data: null, error: Object.assign(new Error("row-level security violation"), { code: "42501" }) }),
 }), /row-level security violation/);
 assert.equal(rejectedStorage.values.size, 0, "definitive SQL rejection must release the request key");
-console.log("PASS runtime: SAL payment client reuses request IDs after ambiguous outcomes, blocks changed-payload retries, scopes browser keys by authenticated user, and releases keys only after confirmed success or definitive SQL rejection.");
+console.log("PASS runtime: SAL payment client reuses request IDs after ambiguous outcomes, blocks changed amount and note retries, scopes browser keys by authenticated user, and releases keys only after confirmed success or definitive SQL rejection.");

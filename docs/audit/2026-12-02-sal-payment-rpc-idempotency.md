@@ -68,3 +68,23 @@ The atomic `create_condominium_work_progress_atomic` RPC still silently clamped 
 - Implemented on the existing isolated Draft PR #344 branch; no new PR created.
 - Proposed-forward migration only; canonical migration history unchanged.
 - CI must pass on the final updated head before closure.
+
+
+## Idempotency payload completeness — 2 December 2026
+
+### Additional defect reproduced
+
+The request fingerprint and both PostgreSQL retry lookups previously bound the idempotency key to workspace, actor, condominium, work, SAL, date and amount, but omitted the user-supplied payment notes. A retry with the same UUID and changed notes therefore returned the original ledger entry as success without reporting that the requested notes differed.
+
+### Correction
+
+- Include the exact `p_notes` text in the browser request fingerprint for partial and full payments.
+- Pass the same notes value to the client idempotency helper and RPC call.
+- Select the persisted ledger `notes` column in both RPCs and reject a reused request ID when the expected notes differ.
+- Preserve same-key/same-payload retries and the existing transactional ledger/SAL/event behavior.
+
+### Runtime regression
+
+The existing PGlite payment test now checks changed-note reuse for both partial and full payment RPCs. The client runtime test verifies that changed notes are rejected before another RPC call. The test remains registered exactly once in `npm test`.
+
+The new behavior requires exact-head npm test and PostgreSQL bootstrap certification before closure.
