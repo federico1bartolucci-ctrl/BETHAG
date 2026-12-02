@@ -38,3 +38,17 @@ The dedicated PostgreSQL 17 test now forces both lock orderings using independen
 The test checks the committed parent/child state after each interleaving. The existing `npm test` PGlite contract additionally checks that both trigger functions remain `VOLATILE` (required for fresh READ COMMITTED snapshots in their post-lock SPI queries) and that both PostgreSQL inter-session cases remain wired into the dedicated PostgreSQL test.
 
 No QA or Production database is used. The proposed SQL remains outside the canonical migration chain.
+
+## Persisted SAL number immutability — 2026-12-02
+
+A direct database update could change an existing row's `progress_no` while the trigger checked only the new row's date and cumulative-percentage neighbours. Reproduction: with rows 1/2/3, update row 3 from number 3 to 4. The old trigger accepted the write, leaving the persisted sequence 1/2/4.
+
+Correction: the proposed child trigger now rejects any UPDATE that changes `progress_no` for an existing SAL. The application edits an existing SAL through the same `(work_id, progress_no)` upsert key, so ordinary edits retain the number; adding a new SAL still uses the consecutive INSERT rule. Renumbering requires an explicit reviewed data migration rather than a single-row update.
+
+Regression coverage:
+- The PGlite contract executes the actual proposed migration, attempts the 3→4 direct update, requires SQLSTATE 23514 with the immutability message, and verifies the stored sequence remains 1/2/3. It runs in the existing `npm test` chain.
+- The dedicated PostgreSQL 17 test repeats the direct UPDATE against the isolated disposable database and verifies the same unchanged sequence.
+
+The first test fixture initially targeted row 2; that was rejected by the pre-existing chronological-date guard and did not prove the numbering defect. The fixture was corrected to target row 3, for which date and percentage checks pass, exposing the missing numbering guard. The test-only exact-head CI then failed with `Missing expected rejection`, confirming the defect before the SQL correction.
+
+The proposed migration remains outside `supabase/migrations`. No QA/Production database, live Supabase project, canonical migration, merge, deploy or reset was used.
