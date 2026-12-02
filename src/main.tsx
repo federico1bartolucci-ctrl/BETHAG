@@ -5,6 +5,7 @@ import InsurancePoliciesSection from "./InsurancePoliciesSection";
 import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
+import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
 import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
 import { getInsurancePolicyRequestFailureMessage, handleInsurancePolicyCreateFailure, runInsurancePolicyMutation, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
@@ -4695,22 +4696,48 @@ function App() {
           .eq("workspace_id", workspaceId)
           .eq("condominium_id", condominium.id);
 
+        const parseAiAllocationAmount = (value: any) => {
+          const result = parseInvoiceAmountStrict(value);
+          return result.ok && result.value >= 0
+            ? { ok: true, value: result.value }
+            : { ok: false, value: 0 };
+        };
+        const rawExpenseAmount = [extracted.expenseAmount, extracted.amount, extracted.totalAmount].find(
+          value => value !== null && value !== undefined && String(value).trim() !== ""
+        );
+        const parsedExpenseAmount = parseAiAllocationAmount(rawExpenseAmount);
+        const expenseAmount = parsedExpenseAmount.ok && parsedExpenseAmount.value > 0
+          ? parsedExpenseAmount.value
+          : null;
+        const numericValidationErrors: string[] = [];
+        if (expenseAmount === null) {
+          numericValidationErrors.push("Importo totale del riparto non valido o non riconosciuto.");
+        }
+
         const rows = rawRows.map((row: any) => {
           const unitCode = String(row.unitCode ?? "").trim();
           const matched = (dbUnits ?? []).find((unit: any) => String(unit.unit_code ?? "").trim().toLowerCase() === unitCode.toLowerCase());
-          const amount = Number(String(row.amount ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
+          const rawAmount = [row.amount, row.importo].find(
+            value => value !== null && value !== undefined && String(value).trim() !== ""
+          );
+          const parsedAmount = parseAiAllocationAmount(rawAmount);
+          if (!parsedAmount.ok) {
+            numericValidationErrors.push("Importo non valido o non riconosciuto per l'unità " + (unitCode || "senza codice") + ".");
+          }
           const millesimi = Number(String(row.millesimi ?? "").replace(",", "."));
-          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: Number.isFinite(amount) ? amount : 0, millesimi: Number.isFinite(millesimi) ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
+          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: parsedAmount.ok ? parsedAmount.value : 0, millesimi: Number.isFinite(millesimi) ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
         });
 
-        const validationErrors = rows.filter((row: any) => !row.unit_id).map((row: any) => "Unità non trovata in BETHAG: " + (row.unit_code || "senza codice"));
-        const expenseAmount = Number(String(extracted.expenseAmount ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
+        const validationErrors = [
+          ...rows.filter((row: any) => !row.unit_id).map((row: any) => "Unità non trovata in BETHAG: " + (row.unit_code || "senza codice")),
+          ...numericValidationErrors,
+        ];
 
         const { error } = await supabase.from("condominium_allocation_intakes").insert({
           workspace_id: workspaceId, condominium_id: condominium.id, source: "AI", status: "Da verificare",
           document_id: dbDocument?.id ?? null, title: document.name,
           description: extracted.summary ?? "Riparto spese estratto automaticamente.",
-          expense_amount: Number.isFinite(expenseAmount) ? expenseAmount : null,
+          expense_amount: expenseAmount,
           extracted_data: extracted, rows, validation_errors: validationErrors,
           notes: "Proposta generata dall'AI e confermata dall'amministratore. Le imputazioni contabili definitive richiedono l'applicazione esplicita dalla sezione Contabilità.",
         });
