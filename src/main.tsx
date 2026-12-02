@@ -6,6 +6,7 @@ import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
+import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
 import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
 import { getInsurancePolicyRequestFailureMessage, handleInsurancePolicyCreateFailure, runInsurancePolicyMutation, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
@@ -4727,8 +4728,14 @@ function App() {
           if (!parsedAmount.ok) {
             numericValidationErrors.push("Importo non valido o non riconosciuto per l'unità " + (unitCode || "senza codice") + ".");
           }
-          const millesimi = Number(String(row.millesimi ?? "").replace(",", "."));
-          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: parsedAmount.ok ? parsedAmount.value : 0, millesimi: Number.isFinite(millesimi) ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
+          const rawMillesimi = [row.millesimi, row.millesimal].find(
+            value => value !== null && value !== undefined && String(value).trim() !== ""
+          );
+          const millesimi = rawMillesimi === undefined ? 0 : parseBethagAmount(rawMillesimi, Number.NaN);
+          if (rawMillesimi !== undefined && (!Number.isFinite(millesimi) || millesimi < 0)) {
+            numericValidationErrors.push("Millesimi non validi o non riconosciuti per l'unità " + (unitCode || "senza codice") + ".");
+          }
+          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: parsedAmount.ok ? parsedAmount.value : 0, millesimi: Number.isFinite(millesimi) && millesimi >= 0 ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
         });
 
         const validationErrors = [
