@@ -72,9 +72,9 @@ test("AI allocation intake and Accounting builder use shared locale parsing with
   assert.match(main, /import \{ parseInvoiceAmountStrict \} from "\.\/lib\/invoiceAmount\.mjs"/);
   assert.match(main, /import \{ parseBethagAmount \} from "\.\/lib\/parseBethagAmount\.mjs"/);
   const confirmStart = main.indexOf("const confirmDocumentAI = async");
-  const invoiceBranch = main.indexOf('if (document.aiDocumentType === "Fattura" && extracted)', confirmStart);
-  assert.ok(confirmStart >= 0 && invoiceBranch > confirmStart, "AI document confirmation boundaries");
-  const allocationBranch = main.slice(confirmStart, invoiceBranch);
+  const invoiceBranchStart = main.indexOf('if (document.aiDocumentType === "Fattura" && extracted)', confirmStart);
+  assert.ok(confirmStart >= 0 && invoiceBranchStart > confirmStart, "AI document confirmation boundaries");
+  const allocationBranch = main.slice(confirmStart, invoiceBranchStart);
   assert.match(allocationBranch, /parseInvoiceAmountStrict/, "AI allocation money must use strict currency parsing");
   assert.match(allocationBranch, /parseBethagAmount\(rawMillesimi, Number\.NaN\)/, "AI allocation millesimi must use locale-aware number parsing");
   assert.match(allocationBranch, /numericValidationErrors/, "malformed non-empty row amounts/millesimi and invalid totals must be visible for review");
