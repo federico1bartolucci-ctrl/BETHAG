@@ -43,8 +43,8 @@ assert.doesNotMatch(
 assert.doesNotMatch(ledgerScopeFunction, /SECURITY DEFINER/);
 assert.match(migration, /SECURITY DEFINER/);
 assert.match(migration, /SET search_path TO ''/);
-assert.match(migration, /FROM public\.condominiums/);
-assert.match(migration, /v_ws IS DISTINCT FROM new\.workspace_id/);
+assert.match(migration, /from public\.condominiums/i);
+assert.match(migration, /v_ws is distinct from new\.workspace_id/i);
 assert.match(migration, /REVOKE ALL ON FUNCTION public\.validate_condominium_ledger_scope\(\) FROM PUBLIC, anon, authenticated/);
 assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.validate_condominium_ledger_scope\(\) TO service_role/);
 
