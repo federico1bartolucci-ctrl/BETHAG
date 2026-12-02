@@ -150,6 +150,7 @@ assert.throws(() => getOrCreateWorkSaveRequest({
   }),
   key,
   payload,
+  eventDate: "2026-12-02",
   createId,
 }), error => error?.code === "WORK_SAVE_PENDING_DIFFERENT_PAYLOAD");
 
