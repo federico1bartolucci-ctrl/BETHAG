@@ -6,6 +6,7 @@ import {
   insertAccountingLedgerEntryWithOutcome,
   readPendingAccountingLedgerRequest,
 } from "../src/lib/accountingLedgerEntrySave.mjs";
+import { insertWorkExpenseWithOutcome } from "../src/lib/workExpenseSave.mjs";
 
 function createStorage({ failGet = false, failSet = false, failRemove = false } = {}) {
   const values = new Map();
@@ -181,6 +182,42 @@ assert.equal(clearAccountingLedgerRequest({
   storage: failedRemoveStorage,
 }), false);
 assert.equal(failedRemovePending[key].id, pendingForCleanup.id, "failed cleanup must preserve the unresolved token");
+
+// The shared matcher must not compare optional database-default columns omitted by work-expense payloads.
+{
+  const workExpenseId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const workExpensePayload = {
+    id: workExpenseId,
+    workspace_id: "workspace-1",
+    condominium_id: "condominium-1",
+    fiscal_year_id: "fiscal-year-1",
+    entry_date: "2026-12-02",
+    direction: "Uscita",
+    category: "Manutenzione",
+    description: "Spesa intervento",
+    amount: 80,
+    payment_status: "Da pagare",
+    due_date: "2026-12-15",
+    supplier_id: null,
+    notes: "",
+    data: { work_expense_request_id: workExpenseId, work_id: "work-1" },
+  };
+  const dbRow = {
+    ...workExpensePayload,
+    unit_id: null,
+    member_id: null,
+    document_id: null,
+    fund_id: null,
+    expense_type: "Ordinaria",
+  };
+  const outcome = await insertWorkExpenseWithOutcome({
+    requestId: workExpenseId,
+    payload: workExpensePayload,
+    write: async () => ({ data: null, error: { code: "23505" } }),
+    read: async () => ({ data: dbRow, error: null }),
+  });
+  assert.equal(outcome.status, "persisted", "database-default optional columns absent from the request must not break work-expense reconciliation");
+}
 
 const accountingSource = await readFile(new URL("../src/AccountingPage.tsx", import.meta.url), "utf8");
 const saveStart = accountingSource.indexOf("async function saveLedger");
