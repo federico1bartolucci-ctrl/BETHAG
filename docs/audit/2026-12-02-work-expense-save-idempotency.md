@@ -27,6 +27,19 @@ Copre riuso dell'identità e della data locale, rifiuto di un payload modificato
 
 ## Limiti e sicurezza
 
-La chiave pending vive nella ref del Register montato: copre il retry nella stessa sessione montata, non garantisce idempotenza dopo reload o da una seconda scheda. Per quella garanzia servirebbe un token durevole lato database/RPC.
+La chiave pending vive nella ref del Register e viene persistita anche in `sessionStorage`, con una chiave separata per workspace, condominio e lavoro. Il token è scritto e riletto prima dell'INSERT; dopo un reload della stessa scheda il client recupera UUID, fingerprint e data originale. Se `sessionStorage` è indisponibile, non leggibile o non scrivibile, il flusso fallisce prima di inviare una nuova registrazione. Il token viene rimosso soltanto dopo una scrittura confermata o un rifiuto DB definitivo; se la rimozione non riesce, il form resta in stato di verifica e conserva lo stesso ID. `sessionStorage` è isolato per scheda e termina con la sessione della scheda: non garantisce deduplicazione tra schede, dopo la chiusura del contesto o se l'utente cancella i dati del sito. Una chiave durevole lato database/RPC resta il passo necessario per una garanzia cross-tab e indipendente dal browser.
 
 Nessun accesso o write a QA/Production, Supabase live, Storage o R2. Nessuna modifica alle migrazioni canoniche, ai secrets, a main o ai dati. Nessun merge, deploy, reset o dispatch manuale di workflow.
+
+
+## Follow-up — recovery del token dopo reload della stessa scheda
+
+Il follow-up isolato aggiunge persistenza client-side in `sessionStorage`:
+- la chiave è derivata dal workspace, dal condominio e dal lavoro;
+- UUID, fingerprint canonico e data locale originale sono persistiti prima della richiesta contabile;
+- dopo un reload, una nuova istanza del Register riusa il token e rifiuta payload modificati;
+- storage non disponibile/corrotto o non scrivibile blocca l'INSERT prima di qualsiasi chiamata al database;
+- il token viene rimosso soltanto dopo un esito confermato o un rifiuto DB definitivo;
+- un errore di rimozione mantiene aperta la verifica e conserva l'identità pendente.
+
+La copertura non è cross-tab né server-side: `sessionStorage` appartiene alla singola scheda e può essere cancellato. Non è una prova di idempotenza dopo chiusura della scheda o cancellazione dei dati del sito. Per queste garanzie resta necessario un token persistente lato database/RPC.
