@@ -148,7 +148,7 @@ console.log("PASS: stale concurrent SAL edits reproduce a cumulative inversion; 
     await assert.rejects(
       db.query(
         "UPDATE public.condominium_work_progress SET progress_no=4 WHERE id=$1",
-        ["44444444-4444-4444-8444-444444444442"],
+        ["44444444-4444-4444-8444-444444444443"],
       ),
       /Non è consentito modificare il numero di un SAL esistente/i,
     );
