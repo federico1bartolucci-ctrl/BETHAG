@@ -42,6 +42,22 @@ assert.notEqual(
   "condominium changes must invalidate the loaded scope",
 );
 
+// The old unguarded pattern applied both results in completion order, so the
+// older workspace won when it completed last.
+{
+  const older = deferred();
+  const newer = deferred();
+  const applied = [];
+  const olderRun = older.promise.then((snapshot) => applied.push(snapshot.workspace));
+  const newerRun = newer.promise.then((snapshot) => applied.push(snapshot.workspace));
+  newer.resolve({ workspace: "workspace-b" });
+  await newerRun;
+  older.resolve({ workspace: "workspace-a" });
+  await olderRun;
+  assert.deepEqual(applied, ["workspace-b", "workspace-a"]);
+  assert.equal(applied.at(-1), "workspace-a", "baseline must reproduce stale workspace overwrite");
+}
+
 // Reproduce two workspace loads completing out of order. The older response
 // must not overwrite the newer workspace or clear its loading state.
 {
@@ -74,11 +90,13 @@ assert.notEqual(
     setLoadedScope: state.setLoadedScope.bind(state),
   });
 
-  newer.resolve({ workspace: "workspace-b" });
-  assert.deepEqual(await newerRun, { status: "applied", applied: true });
   older.resolve({ workspace: "workspace-a" });
   assert.deepEqual(await olderRun, { status: "stale", applied: false });
+  assert.deepEqual(state.applied, [], "the stale workspace must not be applied");
+  assert.equal(state.loading, true, "the stale finally block must not clear the newer request's loading state");
 
+  newer.resolve({ workspace: "workspace-b" });
+  assert.deepEqual(await newerRun, { status: "applied", applied: true });
   assert.deepEqual(state.applied, ["workspace-b"]);
   assert.equal(state.loadedScope, "workspace-b");
   assert.equal(state.error, "");
@@ -179,6 +197,13 @@ for (const invalidate of [false, true]) {
   assert.equal(settings.id, "settings-a");
   assert.equal(form.ordinary_installment_count, 6);
   assert.equal(form.ordinary_due_dates, "2025-02-28, 2025-04-30");
+
+  // Baseline conditional assignment skipped the setter when no row existed,
+  // leaving the previous condominium's settings in memory.
+  const legacyRows = [];
+  const legacyRow = legacyRows.find((row) => row.condominium_id === "condo-b");
+  if (legacyRow) settings = legacyRow;
+  assert.equal(settings.id, "settings-a", "baseline must reproduce stale settings retention");
 
   const missing = applyAccountingSettingsSnapshot({
     rows: [],
