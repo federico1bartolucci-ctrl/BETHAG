@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";\nimport { PGlite } from "@electric-sql/pglite";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
 import { parseConsumptionCsv, prepareConsumptionCsvImport } from "../src/lib/consumptionCsv.mjs";
 import { parseBethagAmount } from "../src/lib/parseBethagAmount.mjs";
 
@@ -183,6 +184,9 @@ assert.throws(
   /Riga CSV 3:/,
   "column-count errors must report the physical CSV line rather than the compacted record index"
 );
+
+const trailingQuoteWhitespaceCsv = 'Unita;Esercizio;Note\nA1;2026;"nota"   \n';
+assert.equal(parseConsumptionCsv(trailingQuoteWhitespaceCsv).rows[0][2], "nota", "whitespace after a closing quote must remain accepted");
 
 const commaCsv = [
   "Unita,Esercizio,Lettura precedente,Lettura attuale,Consumo,Note",
