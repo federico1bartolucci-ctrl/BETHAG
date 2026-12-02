@@ -155,7 +155,7 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
       if (!active) return;
       if (e) setError(e.message); else setRows((data || []) as TransferRow[]);
     });
-    return () => { active = false; };
+    return () => { active = false; snapshotRequestSequence.current.invalidate(); };
   }, [workspaceId, condominiumId]);
 
   async function makePreviewFor(
