@@ -74,6 +74,7 @@ const staleStart = await runScopedMemberTransferSnapshotLoad({
 });
 assert.equal(staleStart.status, "stale");
 assert.equal(staleLoadCalls, 0, "a stale confirmation must not fetch a snapshot for the old scope");
+assert.equal(starts, 2, "a stale confirmation must not start loading or change current state");
 
 // The current condominium B request must still complete normally.
 const current = await runScopedMemberTransferSnapshotLoad({
@@ -88,6 +89,30 @@ assert.deepEqual(getVisibleMemberTransferSnapshot(snapshotState, currentScope), 
 // A snapshot tagged for B must remain invisible if the user later returns to A
 // before a fresh A snapshot has been loaded.
 assert.deepEqual(getVisibleMemberTransferSnapshot(snapshotState, JSON.stringify(["workspace-a", "condominium-a"])), {});
+
+// Unmount invalidation must suppress a response even when the scope key itself
+// has not changed.
+const pendingUnmount = deferred();
+const beforeUnmountApplied = applied.length;
+const beforeUnmountFinishes = finishes;
+const unmountRun = runScopedMemberTransferSnapshotLoad({
+  ...callbacks(currentScope),
+  load: () => pendingUnmount.promise,
+});
+guard.invalidate();
+loading = false;
+pendingUnmount.resolve({ transfer: { id: "after-unmount" } });
+const unmountedResult = await unmountRun;
+assert.equal(unmountedResult.status, "stale");
+assert.equal(applied.length, beforeUnmountApplied, "an unmounted component must not accept a late snapshot");
+assert.equal(finishes, beforeUnmountFinishes, "an unmounted request must not run its finish callback");
+
+const effectStart = source.indexOf("useEffect(() => {", source.indexOf("const loadRows"));
+const effectEnd = source.indexOf("async function makePreviewFor", effectStart);
+assert.ok(effectStart >= 0 && effectEnd > effectStart, "scope effect exists");
+const scopeEffect = source.slice(effectStart, effectEnd);
+assert.match(scopeEffect, /return \(\) => \{ active = false; snapshotRequestSequence\.current\.invalidate\(\); \}/);
+
 
 const source = await readFile(new URL("../src/MemberTransferPanel.tsx", import.meta.url), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
