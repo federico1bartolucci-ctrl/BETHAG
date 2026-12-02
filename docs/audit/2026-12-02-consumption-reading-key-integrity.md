@@ -22,6 +22,10 @@ The parser skipped blank records and compacted multiline quoted records, while v
 
 The parser now tracks each non-empty record's physical starting line, including quoted multiline fields, and uses that number for column-count and semantic validation errors.
 
+## Finding 4 — delimiter detection after leading blank lines
+
+`parseRecords` already skips blank records, but delimiter detection previously stopped at the first physical line. A file beginning with one or more blank/whitespace-only lines therefore failed with “separator not recognized” before the parser could reach its valid header. Delimiter detection now starts at the first non-whitespace character, while record parsing retains the original source so physical row numbers remain unchanged. The CSV runtime regression reproduces the previous rejection and verifies successful parsing/import with leading blank lines.
+
 ## Runtime regressions
 
 - `scripts/test-consumption-reading-null-unique-key.mjs`: baseline duplicate reproduction, exact proposed migration, NULLS NOT DISTINCT upsert, catalog assertion, and safe rollback when pre-existing duplicates block the index.
