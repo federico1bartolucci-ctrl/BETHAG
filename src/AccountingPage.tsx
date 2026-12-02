@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import { ledgerEditMatchesCondominium, requireUpdatedLedgerEntry } from "./lib/ledgerUpdateResult.mjs";
+import { readPendingAccountingLedgerRequest, getOrCreateAccountingLedgerRequest, clearAccountingLedgerRequest, insertAccountingLedgerEntryWithOutcome } from "./lib/accountingLedgerEntrySave.mjs";
 import { isValidISOCalendarDate } from "./lib/isoCalendarDate.mjs";
 import { prepareConsumptionCsvImport } from "./lib/consumptionCsv.mjs";
 import { requireAccountingUpdatedRow } from "./lib/accountingUpdateResult.mjs";
@@ -243,6 +244,7 @@ function AccountingPage({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const pendingLedgerRequests = useRef<Record<string,{version:1;id:string;fingerprint:string;entryDate:string}>>({});
   const [message, setMessage] = useState("");
   const [showRendicontoPrint, setShowRendicontoPrint] = useState(false);
   const [editingLedger, setEditingLedger] = useState<LedgerEntry | null>(null);
@@ -879,10 +881,68 @@ function AccountingPage({
           .maybeSingle();
         requireUpdatedLedgerEntry(result);
       } else {
-        const { error: saveError } = await supabase
-          .from("condominium_ledger_entries")
-          .insert(payload);
-        if (saveError) throw saveError;
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        const userId = sessionData.session?.user?.id;
+        if (!userId) throw new Error("Sessione autenticata non disponibile: movimento non registrato.");
+        const requestKey = workspaceId + ":" + userId + ":" + dbCondominiumId + ":accounting-ledger-create";
+        const pendingRequest = readPendingAccountingLedgerRequest({
+          pending: pendingLedgerRequests.current,
+          key: requestKey,
+        });
+        if (pendingRequest && ledgerForm.entry_date !== pendingRequest.entryDate) {
+          setLedgerForm(current => ({ ...current, entry_date: pendingRequest.entryDate }));
+          throw new Error("Esiste un movimento con esito non confermato. La data originale è stata ripristinata: verifica e ripeti con gli stessi dati.");
+        }
+        const requestPayload = {
+          ...payload,
+          entry_date: pendingRequest?.entryDate || payload.entry_date,
+        };
+        const request = await getOrCreateAccountingLedgerRequest({
+          pending: pendingLedgerRequests.current,
+          key: requestKey,
+          payload: requestPayload,
+        });
+        const ledgerPayload = {
+          ...requestPayload,
+          id: request.id,
+          data: { accounting_ledger_request_id: request.id },
+        };
+        const outcome = await insertAccountingLedgerEntryWithOutcome({
+          requestId: request.id,
+          payload: ledgerPayload,
+          write: () => supabase.from("condominium_ledger_entries").insert(ledgerPayload).select("*").single(),
+          read: () => supabase.from("condominium_ledger_entries").select("*")
+            .eq("id", request.id)
+            .eq("workspace_id", workspaceId)
+            .eq("condominium_id", dbCondominiumId)
+            .maybeSingle(),
+        });
+        if (outcome.status === "unknown") {
+          throw new Error("Esito del movimento contabile non confermato. Non modificare i dati; ripeti con gli stessi valori per riconciliare la registrazione.");
+        }
+        if (outcome.status === "conflict") {
+          throw new Error("L'identificativo del movimento è già associato a dati diversi. Verifica la Contabilità prima di riprovare.");
+        }
+        if (outcome.status === "rejected") {
+          const cleared = clearAccountingLedgerRequest({
+            pending: pendingLedgerRequests.current,
+            key: requestKey,
+            id: request.id,
+          });
+          if (!cleared) {
+            throw new Error("Il database ha rifiutato il movimento, ma il token di sessione non è stato rimosso. Verificare la Contabilità prima di modificare i dati.");
+          }
+          throw outcome.error || new Error("Il database ha rifiutato la registrazione del movimento.");
+        }
+        const cleared = clearAccountingLedgerRequest({
+          pending: pendingLedgerRequests.current,
+          key: requestKey,
+          id: request.id,
+        });
+        if (!cleared) {
+          throw new Error("Movimento contabile registrato, ma il token di sessione non è stato rimosso. Ripeti la verifica con gli stessi dati prima di avviare un nuovo movimento.");
+        }
       }
       setEditingLedger(null);
       setShowLedgerForm(false);
