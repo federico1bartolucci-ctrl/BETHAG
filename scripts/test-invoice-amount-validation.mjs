@@ -78,6 +78,7 @@ test("AI allocation intake and Accounting builder use shared locale parsing with
   assert.match(allocationBranch, /parseInvoiceAmountStrict/, "AI allocation money must use strict currency parsing");
   assert.match(allocationBranch, /parseBethagAmount\(rawMillesimi, Number\.NaN\)/, "AI allocation millesimi must use locale-aware number parsing");
   assert.match(allocationBranch, /numericValidationErrors/, "malformed non-empty row amounts/millesimi and invalid totals must be visible for review");
+  assert.match(allocationBranch, /alcune righe contengono dati non riconosciuti/, "the intake status message must not misreport numeric errors as unit matching errors");
   assert.match(allocationBranch, /expense_amount: expenseAmount/, "normalized total must be stored rather than silently converted to null/zero");
 
   const accounting = await readFile(new URL("../src/AccountingPage.tsx", import.meta.url), "utf8");
