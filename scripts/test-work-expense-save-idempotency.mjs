@@ -16,7 +16,7 @@ const handler = source.slice(start, end);
 
 assert.ok(source.includes('import { getOrCreateWorkExpenseRequest, clearWorkExpenseRequest, insertWorkExpenseWithOutcome } from "./lib/workExpenseSave.mjs";'));
 assert.ok(source.includes("pendingWorkExpenseRequests=useRef"));
-assert.ok(handler.includes("pendingWorkExpenseRequests.current[requestKey]?.entryDate"));
+assert.ok(handler.includes("const pendingRequest=pendingWorkExpenseRequests.current[requestKey]") && handler.includes("expenseForm.entry_date||pendingRequest?.entryDate||localISODate()"), "retry must preserve the first local date across midnight");
 assert.ok(handler.includes("getOrCreateWorkExpenseRequest"));
 assert.ok(handler.includes("insertWorkExpenseWithOutcome"));
 assert.ok(handler.includes('.eq("id",request.id)'));
