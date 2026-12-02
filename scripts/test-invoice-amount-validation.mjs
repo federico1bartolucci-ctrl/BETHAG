@@ -80,6 +80,15 @@ test("AI allocation intake and Accounting builder use shared locale parsing with
   assert.match(allocationBranch, /numericValidationErrors/, "malformed non-empty row amounts/millesimi and invalid totals must be visible for review");
   assert.match(allocationBranch, /alcune righe contengono dati non riconosciuti/, "the intake status message must not misreport numeric errors as unit matching errors");
   assert.match(allocationBranch, /expense_amount: expenseAmount/, "normalized total must be stored rather than silently converted to null/zero");
+  const invoiceStart = main.indexOf('if (document.aiDocumentType === "Fattura" && extracted)');
+  const invoiceEnd = main.indexOf('setDocuments((current) => current.map((doc) => doc.id === id ? { ...doc, aiStatus: "Confermato" } : doc));', invoiceStart);
+  assert.ok(invoiceStart >= 0 && invoiceEnd > invoiceStart, "AI invoice confirmation boundaries");
+  const invoiceBranch = main.slice(invoiceStart, invoiceEnd);
+  assert.match(invoiceBranch, /const parseAmount = \(value: any\) => \{\s*const parsed = parseInvoiceAmountStrict\(value\);\s*return parsed\.ok \? parsed\.value : Number\.NaN;\s*\}/,
+    "AI invoice confirmation must use the shared strict locale-aware currency parser");
+  assert.doesNotMatch(invoiceBranch, /replace\(\/\[\^0-9,.-\]\/g/,
+    "AI invoice confirmation must not use the old single-separator replacement");
+
 
   const accounting = await readFile(new URL("../src/AccountingPage.tsx", import.meta.url), "utf8");
   assert.match(accounting, /import \{ parseInvoiceAmountStrict \} from "\.\/lib\/invoiceAmount\.mjs"/);
