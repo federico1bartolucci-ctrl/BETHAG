@@ -30,6 +30,10 @@ INSERT INTO auth.users(id,email,email_confirmed_at) VALUES
  ('10000000-0000-4000-8000-000000000001','portal-list-a@example.invalid',now()),
  ('10000000-0000-4000-8000-000000000002','portal-list-b@example.invalid',now());
 
+INSERT INTO public.profiles(id,full_name,email,role,active) VALUES
+ ('10000000-0000-4000-8000-000000000001','Portal List Admin A','portal-list-a@example.invalid','admin',true),
+ ('10000000-0000-4000-8000-000000000002','Portal List Admin B','portal-list-b@example.invalid','admin',true);
+
 INSERT INTO public.workspaces(id,name,plan) VALUES
  ('20000000-0000-4000-8000-000000000001','Portal list workspace A','portal'),
  ('20000000-0000-4000-8000-000000000002','Portal list workspace B','portal');
