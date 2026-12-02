@@ -48,6 +48,7 @@ export function getOrCreateWorkSaveRequest({
   key,
   workId = null,
   payload,
+  eventDate,
   createId,
 }) {
   if (!pending || typeof pending !== "object" || Array.isArray(pending)) {
@@ -57,7 +58,7 @@ export function getOrCreateWorkSaveRequest({
     throw requestError("WORK_SAVE_REQUEST_ARGUMENTS_INVALID", "Contesto del salvataggio intervento incompleto.");
   }
 
-  const fingerprint = workSaveFingerprint(payload);
+  if (typeof eventDate !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(eventDate)) {\n    throw requestError("WORK_SAVE_EVENT_DATE_INVALID", "Data dello storico intervento non valida.");\n  }\n  const fingerprint = workSaveFingerprint(payload);
   const existing = pending[key];
   if (existing) {
     if (
@@ -66,7 +67,7 @@ export function getOrCreateWorkSaveRequest({
       !existing.workId.trim() ||
       typeof existing.eventId !== "string" ||
       !UUID_PATTERN.test(existing.eventId) ||
-      typeof existing.fingerprint !== "string"
+      typeof existing.fingerprint !== "string" ||\n      typeof existing.eventDate !== "string" ||\n      !/^\\d{4}-\\d{2}-\\d{2}$/.test(existing.eventDate)
     ) {
       throw requestError("WORK_SAVE_PENDING_UNREADABLE", "Esiste un salvataggio precedente non verificabile. Verificare l'intervento prima di riprovare.");
     }
@@ -131,7 +132,7 @@ async function writeAndReconcile({
   }
 
   const returned = singleRow(response?.data);
-  if (!writeError && returned && String(returned.id ?? "") === String(expectedId)) {
+  if (!writeError && returned && String(returned.id ?? "") === String(expectedId) && matches(returned)) {
     return { row: returned, reconciled: false };
   }
 
