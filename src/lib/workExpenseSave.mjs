@@ -180,7 +180,8 @@ function singleRow(data) {
 function matchesWorkExpense(row, payload, requestId) {
   if (!row || typeof row !== "object" || String(row.id ?? "") !== requestId) return false;
   const fields = ["workspace_id", "condominium_id", "fiscal_year_id", "entry_date", "direction",
-    "category", "description", "payment_status", "due_date", "supplier_id", "notes"];
+    "category", "description", "amount", "payment_status", "due_date", "supplier_id", "unit_id",
+    "member_id", "document_id", "fund_id", "expense_type", "notes"];
   for (const field of fields) if ((row[field] ?? null) !== (payload[field] ?? null)) return false;
   if (!Number.isFinite(Number(row.amount)) || Number(row.amount) !== Number(payload.amount)) return false;
   return canonicalJson(row.data ?? {}) === canonicalJson(payload.data ?? {});
@@ -195,12 +196,12 @@ function isDefinitiveWorkExpenseRejection(error) {
   return Number.isInteger(status) && status >= 400 && status < 500 && ![408, 409, 425, 429, 499].includes(status);
 }
 
-export async function insertWorkExpenseWithOutcome({ requestId, payload, write, read }) {
+export async function insertWorkExpenseWithOutcome({ requestId, payload, write, read, markerField = "work_expense_request_id" }) {
   if (typeof requestId !== "string" || !UUID_PATTERN.test(requestId) ||
       !payload || typeof payload !== "object" || Array.isArray(payload) || payload.id !== requestId ||
       typeof write !== "function" || typeof read !== "function" ||
       !Number.isFinite(Number(payload.amount)) || Number(payload.amount) <= 0 ||
-      !payload.data || payload.data.work_expense_request_id !== requestId) {
+      !payload.data || typeof markerField !== "string" || !markerField.trim() || payload.data[markerField] !== requestId) {
     throw requestError("WORK_EXPENSE_WRITE_ARGUMENTS_INVALID", "Dati insufficienti o non validi per registrare la spesa.");
   }
 
