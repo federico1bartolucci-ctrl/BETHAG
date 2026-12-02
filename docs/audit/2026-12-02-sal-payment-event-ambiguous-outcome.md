@@ -16,6 +16,7 @@ Il precedente `catch` trattava ogni errore dell'insert evento come prova che l'e
 - Se la scrittura è ambigua e la lettura di riconciliazione non può dimostrare l'esito, il pagamento e il movimento contabile vengono conservati; la UI chiude il form e mostra un messaggio esplicito di verifica, chiedendo di non ripetere il pagamento.
 - La compensazione resta consentita solo quando il database restituisce un rifiuto definitivo e non esiste un evento corrispondente.
 - I conflitti univoci e gli errori di connessione restano ambigui se la lettura non conferma l'evento.
+- Anche PostgREST `PGRST116` (nessuna riga restituita da `.single()`) resta ambiguo: un `RETURNING` non visibile non dimostra che l'INSERT non sia stato committato.
 
 ## Regressione runtime
 

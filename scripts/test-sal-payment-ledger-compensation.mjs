@@ -254,7 +254,20 @@ const salEventArgs = {
   assert.equal(result.status, "unknown");
 }
 
-// 5g. RegisterPage preserves the committed payment for unknown outcomes and compensates only definitive rejection.
+// 5g. PostgREST single-row response failure can be ambiguous if the insert committed but RETURNING was hidden.
+{
+  const { client } = mockWorkEventClient({
+    insert: async () => ({
+      data: null,
+      error: Object.assign(new Error("JSON object requested, multiple (or no) rows returned"), { code: "PGRST116", status: 406 }),
+    }),
+    lookup: async () => ({ data: null, error: null }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "unknown");
+}
+
+// 5h. RegisterPage preserves the committed payment for unknown outcomes and compensates only definitive rejection.
 {
   const registerSource = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
   const paymentSource = registerSource.slice(

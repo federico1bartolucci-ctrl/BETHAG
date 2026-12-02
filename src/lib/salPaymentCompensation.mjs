@@ -74,7 +74,7 @@ function isDefinitiveSalWorkEventRejection(error) {
   if (!error || typeof error !== "object") return false;
   const code = typeof error.code === "string" ? error.code : "";
   // A unique conflict may mean the event already committed; reconcile it first.
-  if (code === "23505" || code.startsWith("08")) return false;
+  if (code === "23505" || code === "PGRST116" || code.startsWith("08")) return false;
   if (["22", "23", "28", "40", "42"].includes(code.slice(0, 2))) return true;
   const status = Number(error.status);
   return Number.isInteger(status) && status >= 400 && status < 500 && status !== 409 && status !== 429;
