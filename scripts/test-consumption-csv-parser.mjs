@@ -160,6 +160,40 @@ assert.equal(supportedCurrencyCsv.rows[0].previous_reading, 1234.5);
 assert.equal(supportedCurrencyCsv.rows[0].charge_amount, 2500.75);
 
 
+// Leading blank lines must not prevent delimiter detection; the legacy first-line-only scan rejected this valid file.
+function legacyFirstRecordDelimiter(source) {
+  const counts = new Map([[";", 0], [",", 0], ["\\t", 0]]);
+  let quoted = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (character === '"') {
+      if (quoted && source[index + 1] === '"') index += 1;
+      else quoted = !quoted;
+      continue;
+    }
+    if (!quoted && (character === "\\n" || character === "\\r")) break;
+    if (!quoted && counts.has(character)) counts.set(character, counts.get(character) + 1);
+  }
+  if (Math.max(...counts.values()) === 0) throw new Error("Separatore CSV non riconosciuto.");
+}
+const leadingBlankLineCsv = ["", "   ", header, "A1;2026;1;2;1;;;nota"].join("\\n");
+assert.throws(
+  () => legacyFirstRecordDelimiter(leadingBlankLineCsv),
+  /Separatore CSV non riconosciuto/,
+  "the previous first-physical-line scan must reproduce the leading-blank-line failure",
+);
+const leadingBlankLineParsed = parseConsumptionCsv(leadingBlankLineCsv);
+assert.equal(leadingBlankLineParsed.delimiter, ";");
+assert.deepEqual(leadingBlankLineParsed.recordNumbers, [4], "data row numbers must remain physical after leading blank lines");
+const leadingBlankLinePrepared = prepareConsumptionCsvImport(leadingBlankLineCsv, {
+  workspaceId: "workspace-1",
+  condominiumId: "condo-1",
+  units,
+  fiscalYears,
+});
+assert.equal(leadingBlankLinePrepared.errors.length, 0);
+assert.equal(leadingBlankLinePrepared.rows.length, 1, "a valid CSV with leading blank lines must remain importable");
+
 // Physical CSV record numbers must survive skipped blank lines and quoted multiline fields.
 const physicalLineCsv = [
   header,
