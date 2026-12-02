@@ -14,8 +14,8 @@ declare
   v_ref_ws uuid;
   v_ref_cond uuid;
 begin
-  select workspace_id, condominium_id
-    into v_ws, v_cond
+  select workspace_id
+    into v_ws
   from public.condominiums
   where id = new.condominium_id;
 
