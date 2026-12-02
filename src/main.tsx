@@ -4580,22 +4580,36 @@ function App() {
           .eq("workspace_id", workspaceId)
           .eq("condominium_id", condominium.id);
 
+        const numericValidationErrors: string[] = [];
         const rows = rawRows.map((row: any) => {
           const unitCode = String(row.unitCode ?? "").trim();
           const matched = (dbUnits ?? []).find((unit: any) => String(unit.unit_code ?? "").trim().toLowerCase() === unitCode.toLowerCase());
-          const amount = parseBethagAmount(row.amount);
+          const rawAmount = [row.amount, row.importo].find(value => value !== null && value !== undefined && String(value).trim() !== "");
+          const amount = rawAmount === undefined ? 0 : parseBethagAmount(rawAmount, Number.NaN);
+          if (rawAmount !== undefined && (!Number.isFinite(amount) || amount < 0)) {
+            numericValidationErrors.push("Importo non valido o non riconosciuto per l'unità " + (unitCode || "senza codice") + ".");
+          }
           const millesimi = parseBethagAmount(row.millesimi, 0);
-          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: Number.isFinite(amount) ? amount : 0, millesimi: Number.isFinite(millesimi) ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
+          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: Number.isFinite(amount) && amount >= 0 ? amount : 0, millesimi: Number.isFinite(millesimi) ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
         });
 
-        const validationErrors = rows.filter((row: any) => !row.unit_id).map((row: any) => "Unità non trovata in BETHAG: " + (row.unit_code || "senza codice"));
-        const expenseAmount = parseBethagAmount(extracted.expenseAmount);
+        const rawExpenseAmount = [extracted.expenseAmount, extracted.amount, extracted.totalAmount].find(
+          value => value !== null && value !== undefined && String(value).trim() !== ""
+        );
+        const expenseAmount = rawExpenseAmount === undefined ? Number.NaN : parseBethagAmount(rawExpenseAmount, Number.NaN);
+        if (!Number.isFinite(expenseAmount) || expenseAmount <= 0) {
+          numericValidationErrors.push("Importo totale del riparto non valido o non riconosciuto.");
+        }
+        const validationErrors = [
+          ...rows.filter((row: any) => !row.unit_id).map((row: any) => "Unità non trovata in BETHAG: " + (row.unit_code || "senza codice")),
+          ...numericValidationErrors,
+        ];
 
         const { error } = await supabase.from("condominium_allocation_intakes").insert({
           workspace_id: workspaceId, condominium_id: condominium.id, source: "AI", status: "Da verificare",
           document_id: dbDocument?.id ?? null, title: document.name,
           description: extracted.summary ?? "Riparto spese estratto automaticamente.",
-          expense_amount: Number.isFinite(expenseAmount) ? expenseAmount : null,
+          expense_amount: Number.isFinite(expenseAmount) && expenseAmount > 0 ? expenseAmount : null,
           extracted_data: extracted, rows, validation_errors: validationErrors,
           notes: "Proposta generata dall'AI e confermata dall'amministratore. Le imputazioni contabili definitive richiedono l'applicazione esplicita dalla sezione Contabilità.",
         });
