@@ -20,7 +20,7 @@ La regressione deterministica simula il commit della prima riga, la perdita dell
 - Isola il token per utente autenticato, workspace, condominio e creazione manuale del movimento.
 - Persiste soltanto UUID, data locale e fingerprint; non salva descrizione, note o importo in Web Storage.
 - Usa l'UUID del tentativo come PK e `accounting_ledger_request_id` come marker nel JSON `data`.
-- Dopo un esito ambiguo, legge il movimento per ID, workspace e condominio e confronta tutti i campi contabili, inclusi unità, condomino, documento, fondo e tipo di spesa.
+- Dopo un esito ambiguo, legge il movimento per ID, workspace e condominio e confronta tutti i campi contabili presenti nel payload, inclusi unità, condomino, documento, fondo e tipo di spesa; i campi assenti dal payload non vengono confrontati, così i default DB delle altre operazioni restano compatibili.
 - Rifiuta un payload modificato finché il tentativo precedente non è riconciliato.
 - Ripristina la data originale dopo un reload della stessa scheda.
 - Rimuove il token solo dopo una scrittura confermata o un rifiuto DB definitivo; se la pulizia fallisce, mantiene il form in stato di verifica.
@@ -59,3 +59,6 @@ Nessuna migrazione SQL: la PK UUID esistente è sufficiente per la riconciliazio
 Branch Draft isolato, impilato su #771. Nessun accesso o write a QA/Production, nessuna chiamata a Supabase live, Storage o R2, nessuna modifica a secrets/main. Nessun merge, deploy, reset o dispatch manuale di workflow.
 
 La chiusura audit richiede Build/npm test e PostgreSQL bootstrap PASS sullo SHA esatto finale della PR.
+
+
+La regressione include anche una riga di work expense con colonne opzionali valorizzate dai default DB ma assenti dal payload: la riconciliazione deve continuare a riconoscere la riga originaria.
