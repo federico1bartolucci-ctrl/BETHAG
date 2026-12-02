@@ -93,7 +93,7 @@ class MemoryStorage {
   removeItem(key) { this.values.delete(key); }
 }
 const clientStorage = new MemoryStorage();
-const clientScope = { storage: clientStorage, workspaceId: workspace, condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34 };
+const clientScope = { storage: clientStorage, workspaceId: workspace, actorId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34 };
 const clientRequest1 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
 const clientRequest2 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
 let simulatedCommittedRequestId = null, simulatedPaymentId = null;
@@ -120,6 +120,13 @@ const nextPayment = await invokeSalPaymentRpcWithIdempotency({
   invoke: async () => ({ data: "99999999-9999-4999-8999-999999999994", error: null }),
 });
 assert.equal(nextPayment.requestId, clientRequest2, "confirmed prior payment allows a new independent request");
+const otherActorPayment = await invokeSalPaymentRpcWithIdempotency({
+  ...clientScope,
+  actorId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  createId: () => "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3",
+  invoke: async () => ({ data: "99999999-9999-4999-8999-999999999995", error: null }),
+});
+assert.equal(otherActorPayment.requestId, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3", "a different authenticated user must not inherit another user's pending browser key");
 const rejectedStorage = new MemoryStorage();
 await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
   ...clientScope, storage: rejectedStorage, progressId: progressB,
@@ -127,4 +134,4 @@ await assert.rejects(() => invokeSalPaymentRpcWithIdempotency({
   invoke: async () => ({ data: null, error: Object.assign(new Error("row-level security violation"), { code: "42501" }) }),
 }), /row-level security violation/);
 assert.equal(rejectedStorage.values.size, 0, "definitive SQL rejection must release the request key");
-console.log("PASS runtime: SAL payment client reuses request IDs after ambiguous outcomes, blocks changed-payload retries, and releases keys only after confirmed success or definitive SQL rejection.");
+console.log("PASS runtime: SAL payment client reuses request IDs after ambiguous outcomes, blocks changed-payload retries, scopes browser keys by authenticated user, and releases keys only after confirmed success or definitive SQL rejection.");

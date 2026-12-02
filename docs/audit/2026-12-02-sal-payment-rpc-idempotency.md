@@ -37,3 +37,8 @@ Coverage includes:
 - No QA/Production access or writes.
 - No live Supabase, Storage or R2 calls.
 - No secrets, merge, deploy, reset or manual workflow dispatch.
+
+
+## Browser-profile scope
+
+The persistent key is scoped by authenticated user, workspace and SAL, so another account in the same browser does not inherit the first user's pending request. It is shared across tabs in the same browser profile. It is not shared across different devices or browser profiles; those are separate user-initiated requests and require a server-issued durable operation token if cross-device deduplication is required.
