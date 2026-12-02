@@ -144,6 +144,21 @@ console.log("PASS: stale concurrent SAL edits reproduce a cumulative inversion; 
       [workspace, condominium, work],
     );
 
+    // Direct row renumbering must not create gaps in an already-persisted SAL sequence.
+    await assert.rejects(
+      db.query(
+        "UPDATE public.condominium_work_progress SET progress_no=4 WHERE id=$1",
+        ["44444444-4444-4444-8444-444444444442"],
+      ),
+      /Non è consentito modificare il numero di un SAL esistente/i,
+    );
+    const persistedNumbers = await db.query(
+      "SELECT string_agg(progress_no::text, ',' ORDER BY progress_no) AS numbers FROM public.condominium_work_progress WHERE work_id=$1",
+      [work],
+    );
+    assert.equal(persistedNumbers.rows[0].numbers, "1,2,3",
+      "a rejected direct renumber must leave the existing SAL sequence contiguous");
+
     const firstOnlyWork = "77777777-7777-4777-8777-777777777771";
     await db.query(
       "INSERT INTO public.condominium_works(id,workspace_id,condominium_id,start_date,expected_end_date) VALUES ($1,$2,$3,'2026-01-01','2026-12-31')",
