@@ -17,7 +17,7 @@ function isValidPendingRequest(value) {
   return !!value && value.version === 1 &&
     typeof value.id === "string" && UUID_PATTERN.test(value.id) &&
     typeof value.fingerprint === "string" &&
-    typeof value.entryDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(value.entryDate);
+    typeof value.entryDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.entryDate);
 }
 
 function samePendingRequest(left, right) {
@@ -101,7 +101,7 @@ function createUuid(createId) {
 export function getOrCreateWorkExpenseRequest({ pending, key, payload, createId, storage }) {
   if (!pending || typeof pending !== "object" || Array.isArray(pending)) throw new TypeError("Pending work-expense request map is required.");
   if (typeof key !== "string" || !key.trim()) throw requestError("WORK_EXPENSE_REQUEST_ARGUMENTS_INVALID", "Contesto della spesa incompleto.");
-  if (!payload || typeof payload.entry_date !== "string" || !/^\\d{4}-\\d{2}-\\d{2}$/.test(payload.entry_date)) {
+  if (!payload || typeof payload.entry_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(payload.entry_date)) {
     throw requestError("WORK_EXPENSE_DATE_INVALID", "Data della spesa non valida.");
   }
 
