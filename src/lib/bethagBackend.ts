@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { normalizeOptionalOwnershipShare } from "./memberTransferOwnershipShare.mjs";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { normalizeInvoiceMatchText } from "./invoiceMatchNormalization.mjs";
 import { resolveInvoiceSupplierMatch } from "./invoiceSupplierMatching.mjs";
@@ -224,7 +225,7 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
       transferIncomingIdentityByMemberId.set(String(memberId), {
         name: String(incoming.name ?? "").trim(),
         email: String(incoming.email ?? "").trim().toLowerCase(),
-        ownershipShare: Number.isFinite(Number(incoming.ownership_share)) ? Number(incoming.ownership_share) : null,
+        ownershipShare: normalizeOptionalOwnershipShare(incoming.ownership_share),
       });
     });
     // Compatibilità con i subentri precedenti che avevano un solo incoming_member_id.
@@ -234,7 +235,7 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
         transferIncomingIdentityByMemberId.set(String(transfer.incoming_member_id), {
           name: legacyName,
           email: String(transferData.incoming_email ?? "").trim().toLowerCase(),
-          ownershipShare: Number.isFinite(Number(transferData.incoming_share)) ? Number(transferData.incoming_share) : null,
+          ownershipShare: normalizeOptionalOwnershipShare(transferData.incoming_share),
         });
       }
     }
