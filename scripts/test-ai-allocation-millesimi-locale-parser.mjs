@@ -27,5 +27,7 @@ assert.ok(buildStart >= 0 && buildEnd > buildStart,"AI proposal builder boundari
 const builder = accounting.slice(buildStart,buildEnd);
 assert.match(accounting,/import \{ parseBethagAmount \} from "\.\/lib\/parseBethagAmount\.mjs"/,"Accounting must use the shared locale parser");
 assert.match(builder,/parseBethagAmount\(rawExpenseAmount === undefined \? expense\.amount : rawExpenseAmount, Number\.NaN\)/,"Accounting must parse extracted totals strictly");
+assert.match(builder,/sourceRows\.some\(\(row:any\) => !Number\.isFinite\(row\.millesimi\)/,"malformed row amounts/millesimi must be rejected before proportional calculation");
+assert.match(builder,/rawExtractedTotalMillesimi === undefined[\s\S]*parseBethagAmount\(rawExtractedTotalMillesimi, Number\.NaN\)/,"grouped extracted total millesimi must use the shared locale parser");
 assert.match(builder,/rawAmount === undefined \? 0 : parseBethagAmount\(rawAmount, Number\.NaN\)/,"missing row amounts retain proportional fallback while malformed non-empty values are rejected");
 console.log("PASS: AI allocation millesimi locale parsing.");
