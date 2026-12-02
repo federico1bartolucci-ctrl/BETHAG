@@ -42,7 +42,9 @@ const createId = () => {
   idCounter += 1;
   return `aaaaaaaa-aaaa-4aaa-8aaa-${String(idCounter).padStart(12, "0")}`;
 };
-const request = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-02", createId });\nconst afterMidnightRetry = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-03", createId });\nassert.equal(afterMidnightRetry.eventDate, request.eventDate, "a retry must preserve the original event date across midnight");
+const request = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-02", createId });
+const afterMidnightRetry = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-03", createId });
+assert.equal(afterMidnightRetry.eventDate, request.eventDate, "a retry must preserve the original event date across midnight");
 assert.equal(request.workId, "aaaaaaaa-aaaa-4aaa-8aaa-000000000001");
 assert.equal(request.eventId, "aaaaaaaa-aaaa-4aaa-8aaa-000000000002");
 
@@ -88,7 +90,7 @@ assert.equal(Object.keys(pending).length, 0);
 const pendingRetry = Object.create(null);
 const retryKey = "workspace:actor:condominium:new";
 const retryRequest = getOrCreateWorkSaveRequest({
-  pending: pendingRetry, key: retryKey, payload, createId,
+  pending: pendingRetry, key: retryKey, payload, eventDate: "2026-12-02", createId,
 });
 const retryWorkRows = new Map();
 const retryEventRows = new Map();
@@ -117,7 +119,7 @@ await assert.rejects(() => saveWorkWithHistory({
 assert.equal(retryWorkRows.size, 1);
 assert.equal(retryEventRows.size, 0);
 const retryAgain = getOrCreateWorkSaveRequest({
-  pending: pendingRetry, key: retryKey, payload, createId,
+  pending: pendingRetry, key: retryKey, payload, eventDate: "2026-12-03", createId,
 });
 assert.equal(retryAgain.workId, retryRequest.workId);
 assert.equal(retryAgain.eventId, retryRequest.eventId);
