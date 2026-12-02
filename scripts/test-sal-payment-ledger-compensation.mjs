@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { compensateSalPaymentAfterEventFailure } from "../src/lib/salPaymentCompensation.mjs";
+import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOutcome } from "../src/lib/salPaymentCompensation.mjs";
 
 const source = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 const registerPayment = source.slice(source.indexOf("async function registerProgressPayment"), source.indexOf("async function auditWork"));
@@ -129,3 +129,146 @@ function mockSupabase({ progress, ledger, deleteError = null, updateError = null
 }
 
 console.log("PASS: SAL payment compensation runtime—normal rollback, concurrent-payment preservation, delete-failure recovery and fail-closed wiring.");
+
+
+// 5. A transport error after the event commit is reconciled as persisted, not compensated.
+function mockWorkEventClient({ insert, lookup }) {
+  const state = { insertCalls: 0, lookupCalls: 0, payload: null, lookupFilters: [] };
+  const client = {
+    from(table) {
+      assert.equal(table, "condominium_work_events");
+      let operation = "";
+      const filters = [];
+      const query = {
+        insert(payload) { operation = "insert"; state.payload = payload; return query; },
+        select() { return query; },
+        eq(column, value) { filters.push(["eq", column, value]); return query; },
+        contains(column, value) { filters.push(["contains", column, value]); return query; },
+        single() {
+          assert.equal(operation, "insert");
+          state.insertCalls += 1;
+          return Promise.resolve().then(() => insert({ payload: state.payload, state }));
+        },
+        maybeSingle() {
+          assert.equal(operation, "");
+          state.lookupCalls += 1;
+          state.lookupFilters = filters;
+          return Promise.resolve().then(() => lookup({ payload: state.payload, state, filters }));
+        },
+      };
+      return query;
+    },
+  };
+  return { client, state };
+}
+
+const salEventArgs = {
+  workspaceId: "ws-1",
+  condominiumId: "condo-1",
+  workId: "work-1",
+  ledgerEntryId: "ledger-sal-payment-1",
+  title: "Pagamento SAL 2",
+  description: "Pagamento registrato e collegato alla Contabilità.",
+  amount: 30,
+};
+
+// 5a. A normal acknowledged insert needs no reconciliation read.
+{
+  const { client, state } = mockWorkEventClient({
+    insert: async () => ({ data: { id: "event-1" }, error: null }),
+    lookup: async () => ({ data: null, error: null }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "persisted");
+  assert.equal(result.eventId, "event-1");
+  assert.equal(state.insertCalls, 1);
+  assert.equal(state.lookupCalls, 0);
+  assert.deepEqual(state.payload.data, {
+    source: "BETHAG",
+    salPaymentLedgerEntryId: salEventArgs.ledgerEntryId,
+  });
+}
+
+// 5b. The database commits the event, but the HTTP response is lost.
+{
+  const { client, state } = mockWorkEventClient({
+    insert: async ({ payload, state }) => {
+      state.committedEvent = { id: "event-committed-after-network-loss", payload };
+      throw new TypeError("fetch failed after server commit");
+    },
+    lookup: async ({ state }) => ({ data: { id: state.committedEvent.id }, error: null }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "persisted");
+  assert.equal(result.reconciled, true);
+  assert.equal(result.eventId, "event-committed-after-network-loss");
+  assert.equal(state.lookupCalls, 1);
+}
+
+// 5c. An ambiguous transport failure with no visible row remains unknown and must not authorize compensation.
+{
+  const { client, state } = mockWorkEventClient({
+    insert: async () => { throw new TypeError("network disconnected"); },
+    lookup: async () => ({ data: null, error: null }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "unknown");
+  assert.equal(state.lookupCalls, 1);
+}
+
+// 5d. A failed reconciliation read is also unknown, never a destructive rollback signal.
+{
+  const { client } = mockWorkEventClient({
+    insert: async () => { throw new TypeError("network disconnected"); },
+    lookup: async () => ({ data: null, error: new Error("event lookup unavailable") }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "unknown");
+  assert.ok(result.reconciliationError);
+}
+
+// 5e. A definitive database rejection with no matching event can be compensated.
+{
+  const { client } = mockWorkEventClient({
+    insert: async () => ({
+      data: null,
+      error: Object.assign(new Error("row-level security violation"), { code: "42501", status: 403 }),
+    }),
+    lookup: async () => ({ data: null, error: null }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "rejected");
+  assert.equal(result.error.code, "42501");
+}
+
+// 5f. A unique conflict without a readable matching row is ambiguous, not proof of non-commit.
+{
+  const { client } = mockWorkEventClient({
+    insert: async () => ({
+      data: null,
+      error: Object.assign(new Error("duplicate key"), { code: "23505", status: 409 }),
+    }),
+    lookup: async () => ({ data: null, error: null }),
+  });
+  const result = await insertSalPaymentWorkEventWithOutcome({ supabase: client, ...salEventArgs });
+  assert.equal(result.status, "unknown");
+}
+
+// 5g. RegisterPage preserves the committed payment for unknown outcomes and compensates only definitive rejection.
+{
+  const registerSource = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
+  const paymentSource = registerSource.slice(
+    registerSource.indexOf("async function registerProgressPayment"),
+    registerSource.indexOf("async function auditWork"),
+  );
+  assert.ok(registerSource.includes('import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOutcome } from "./lib/salPaymentCompensation.mjs";'));
+  assert.ok(paymentSource.includes("insertSalPaymentWorkEventWithOutcome"));
+  const unknownAt = paymentSource.indexOf('eventOutcome.status === "unknown"');
+  const rejectedAt = paymentSource.indexOf('eventOutcome.status === "rejected"');
+  const compensationAt = paymentSource.indexOf("compensateSalPaymentAfterEventFailure");
+  assert.ok(unknownAt >= 0 && rejectedAt > unknownAt && compensationAt > rejectedAt);
+  assert.ok(!paymentSource.slice(unknownAt, rejectedAt).includes("compensateSalPaymentAfterEventFailure"));
+  assert.ok(paymentSource.includes("Non ripetere il pagamento"));
+}
+
+console.log("PASS runtime: SAL payment event writes reconcile commit-after-transport-loss; ambiguous outcomes preserve the ledger/SAL, while only definitive rejection authorizes compensation.");

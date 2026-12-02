@@ -66,3 +66,96 @@ export async function compensateSalPaymentAfterEventFailure({
   }
   return { status: "ledger-delete-failed", error: deleteFailure };
 }
+
+
+const SAL_PAYMENT_WORK_EVENT_TYPE = "Pagamento SAL";
+
+function isDefinitiveSalWorkEventRejection(error) {
+  if (!error || typeof error !== "object") return false;
+  const code = typeof error.code === "string" ? error.code : "";
+  // A unique conflict may mean the event already committed; reconcile it first.
+  if (code === "23505" || code.startsWith("08")) return false;
+  if (["22", "23", "28", "40", "42"].includes(code.slice(0, 2))) return true;
+  const status = Number(error.status);
+  return Number.isInteger(status) && status >= 400 && status < 500 && status !== 409 && status !== 429;
+}
+
+/**
+ * Insert a SAL payment work event and reconcile transport-ambiguous outcomes.
+ * A lost HTTP response must not trigger destructive compensation when PostgreSQL
+ * may already have committed the event. The ledger entry ID is the stable
+ * reconciliation marker for this payment attempt.
+ */
+export async function insertSalPaymentWorkEventWithOutcome({
+  supabase,
+  workspaceId,
+  condominiumId,
+  workId,
+  ledgerEntryId,
+  title,
+  description,
+  amount,
+}) {
+  if (
+    !supabase || typeof supabase.from !== "function" ||
+    ![workspaceId, condominiumId, workId, ledgerEntryId].every((value) => typeof value === "string" && value.trim()) ||
+    typeof title !== "string" || !title.trim() ||
+    typeof description !== "string" || !description.trim() ||
+    !Number.isFinite(amount) || amount <= 0
+  ) {
+    throw new TypeError("Parametri evento pagamento SAL non validi.");
+  }
+
+  const marker = { source: "BETHAG", salPaymentLedgerEntryId: ledgerEntryId };
+  let insertError = null;
+  try {
+    const { data, error } = await supabase
+      .from("condominium_work_events")
+      .insert({
+        workspace_id: workspaceId,
+        condominium_id: condominiumId,
+        work_id: workId,
+        event_type: SAL_PAYMENT_WORK_EVENT_TYPE,
+        title,
+        description,
+        amount,
+        data: marker,
+      })
+      .select("id")
+      .single();
+
+    if (!error && data?.id) return { status: "persisted", eventId: data.id };
+    insertError = error || new Error("Inserimento evento SAL senza conferma della riga.");
+  } catch (error) {
+    insertError = error;
+  }
+
+  let reconciliation;
+  try {
+    reconciliation = await supabase
+      .from("condominium_work_events")
+      .select("id")
+      .eq("workspace_id", workspaceId)
+      .eq("condominium_id", condominiumId)
+      .eq("work_id", workId)
+      .eq("event_type", SAL_PAYMENT_WORK_EVENT_TYPE)
+      .contains("data", { salPaymentLedgerEntryId: ledgerEntryId })
+      .maybeSingle();
+  } catch (error) {
+    return { status: "unknown", error: insertError, reconciliationError: error };
+  }
+
+  if (reconciliation?.error) {
+    return { status: "unknown", error: insertError, reconciliationError: reconciliation.error };
+  }
+  if (reconciliation?.data?.id) {
+    return { status: "persisted", eventId: reconciliation.data.id, reconciled: true };
+  }
+  if (isDefinitiveSalWorkEventRejection(insertError)) {
+    return { status: "rejected", error: insertError };
+  }
+
+  // No visible row after a transport failure is not proof that the original
+  // request did not commit. Preserve the payment and require manual verification.
+  return { status: "unknown", error: insertError };
+}
