@@ -11,7 +11,7 @@ const start = register.indexOf("async function saveWorkExpense(");
 const end = register.indexOf("async function openWorkHistory(", start);
 assert.ok(start >= 0 && end > start, "saveWorkExpense function boundaries");
 const handler = register.slice(start, end);
-assert.ok(handler.includes("expenseForm.entry_date||localISODate()"), "blank expense date must default to the local calendar date");
+assert.ok(handler.includes("expenseForm.entry_date||pendingRequest?.entryDate||localISODate()"), "blank expense date must default to the local calendar date while retries preserve the original date");
 assert.ok(!handler.includes("toISOString()"), "expense default must not derive the calendar day from UTC");
 
 const executable = helper.replaceAll("export function", "function").replace("days: number", "days") + `
