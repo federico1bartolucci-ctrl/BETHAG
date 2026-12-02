@@ -43,6 +43,24 @@ const createId = () => {
   idCounter += 1;
   return `aaaaaaaa-aaaa-4aaa-8aaa-${String(idCounter).padStart(12, "0")}`;
 };
+const legacyWorkRows = [];
+let legacyId = 0;
+let failLegacyHistoryOnce = true;
+async function legacySaveWorkAttempt() {
+  legacyId += 1;
+  const workId = `bbbbbbbb-bbbb-4bbb-8bbb-${String(legacyId).padStart(12, "0")}`;
+  legacyWorkRows.push({ id: workId, ...payload });
+  if (failLegacyHistoryOnce) {
+    failLegacyHistoryOnce = false;
+    throw new Error("history insert failed after work insert");
+  }
+  return workId;
+}
+await assert.rejects(legacySaveWorkAttempt, /history insert failed/);
+await legacySaveWorkAttempt();
+assert.equal(legacyWorkRows.length, 2, "the previous create-then-history flow reproduces a duplicate work row on blind retry");
+assert.notEqual(legacyWorkRows[0].id, legacyWorkRows[1].id);
+
 const request = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-02", createId });
 const afterMidnightRetry = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-03", createId });
 assert.equal(afterMidnightRetry.eventDate, request.eventDate, "a retry must preserve the original event date across midnight");
