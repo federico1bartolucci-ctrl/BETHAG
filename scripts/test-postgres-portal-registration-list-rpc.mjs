@@ -49,14 +49,31 @@ INSERT INTO public.condominiums(id,workspace_id,name,archived_at) VALUES
  ('30000000-0000-4000-8000-000000000004','20000000-0000-4000-8000-000000000002','Shared',NULL),
  ('30000000-0000-4000-8000-000000000005','20000000-0000-4000-8000-000000000001','Archived',NULL);
 
-INSERT INTO public.portal_registration_requests(id,workspace_id,requested_user_id,email,full_name,condominium_name,status) VALUES
- ('50000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001',NULL,'a@example.invalid','Assigned A','Condominio A','pending'),
- ('50000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000002',NULL,'b@example.invalid','Assigned B','Condominio B','pending'),
- ('50000000-0000-4000-8000-000000000003',NULL,NULL,'ua@example.invalid','Unassigned A','Condominio A','pending'),
- ('50000000-0000-4000-8000-000000000004',NULL,NULL,'ub@example.invalid','Unassigned B','Condominio B','pending'),
- ('50000000-0000-4000-8000-000000000005',NULL,NULL,'shared@example.invalid','Shared request','Shared','email_mismatch'),
- ('50000000-0000-4000-8000-000000000006',NULL,NULL,'archived@example.invalid','Archived request','Archived','pending'),
- ('50000000-0000-4000-8000-000000000007','20000000-0000-4000-8000-000000000001',NULL,'approved@example.invalid','Approved request','Condominio A','approved');
+INSERT INTO public.condominium_members(id,condominium_id,user_id,name,email,role,active,legacy_id,data)
+VALUES (
+ '40000000-0000-4000-8000-000000000001',
+ '30000000-0000-4000-8000-000000000001',
+ '10000000-0000-4000-8000-000000000001',
+ 'Portal List Admin A',
+ 'portal-list-a@example.invalid',
+ 'resident',
+ true,
+ 61001,
+ '{}'::jsonb
+);
+
+INSERT INTO public.portal_registration_requests(
+ id,workspace_id,requested_user_id,matched_member_id,email,full_name,condominium_name,status
+) VALUES
+ ('50000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001',NULL,NULL,'a@example.invalid','Assigned A','Condominio A','pending'),
+ ('50000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000002',NULL,NULL,'b@example.invalid','Assigned B','Condominio B','pending'),
+ ('50000000-0000-4000-8000-000000000003',NULL,NULL,NULL,'ua@example.invalid','Unassigned A','Condominio A','pending'),
+ ('50000000-0000-4000-8000-000000000004',NULL,NULL,NULL,'ub@example.invalid','Unassigned B','Condominio B','pending'),
+ ('50000000-0000-4000-8000-000000000005',NULL,NULL,NULL,'shared@example.invalid','Shared request','Shared','email_mismatch'),
+ ('50000000-0000-4000-8000-000000000006',NULL,NULL,NULL,'archived@example.invalid','Archived request','Archived','pending'),
+ ('50000000-0000-4000-8000-000000000007','20000000-0000-4000-8000-000000000001',
+  '10000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000001',
+  'portal-list-a@example.invalid','Approved request','Condominio A','approved');
 
 -- The registration guard requires an active matching Portal condominium at insert time.
 -- Archive it only after the request exists, then verify the list RPC excludes it.
