@@ -114,6 +114,7 @@ export function prepareConsumptionCsvImport(text, { workspaceId, condominiumId, 
   const parsed = parseConsumptionCsv(text);
   const errors = [];
   const rows = [];
+  const seenReadingKeys = new Map();
   const find = (row, names) => {
     const index = parsed.headers.findIndex((header) => names.includes(header));
     return index >= 0 ? row[index] ?? "" : "";
@@ -167,13 +168,35 @@ export function prepareConsumptionCsvImport(text, { workspaceId, condominiumId, 
       return;
     }
 
+    const serviceType = find(row, ["servizio", "service_type"]).trim() || "Riscaldamento";
+    const meterCode = find(row, ["matricola", "meter_code"]).trim();
+    const readingKey = JSON.stringify([
+      workspaceId,
+      condominiumId,
+      fiscalYear.id,
+      unit.id,
+      serviceType,
+      meterCode,
+      periodStart || null,
+      periodEnd || null,
+    ]);
+    const firstRecordNumber = seenReadingKeys.get(readingKey);
+    if (firstRecordNumber !== undefined) {
+      errors.push(
+        "riga " + recordNumber + ": lettura duplicata rispetto alla riga " + firstRecordNumber +
+        " (stessa unità, esercizio, servizio, matricola e periodo)"
+      );
+      return;
+    }
+    seenReadingKeys.set(readingKey, recordNumber);
+
     rows.push({
       workspace_id: workspaceId,
       condominium_id: condominiumId,
       fiscal_year_id: fiscalYear.id,
       unit_id: unit.id,
-      service_type: find(row, ["servizio", "service_type"]).trim() || "Riscaldamento",
-      meter_code: find(row, ["matricola", "meter_code"]).trim(),
+      service_type: serviceType,
+      meter_code: meterCode,
       period_start: periodStart || null,
       period_end: periodEnd || null,
       previous_reading: previous,
