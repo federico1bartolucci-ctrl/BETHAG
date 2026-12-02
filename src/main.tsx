@@ -5,6 +5,8 @@ import InsurancePoliciesSection from "./InsurancePoliciesSection";
 import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
+import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
+import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
 import { isInsurancePolicyContextCurrent, selectVisibleInsurancePoliciesForContext } from "./lib/insurancePolicyContext.mjs";
 import { getInsurancePolicyRequestFailureMessage, handleInsurancePolicyCreateFailure, runInsurancePolicyMutation, runInsurancePolicyRequest } from "./lib/insurancePolicyMutationRequest.mjs";
@@ -4695,33 +4697,71 @@ function App() {
           .eq("workspace_id", workspaceId)
           .eq("condominium_id", condominium.id);
 
+        const parseAiAllocationAmount = (value: any, allowBlank = false) => {
+          if (value === null || value === undefined || String(value).trim() === "") {
+            return allowBlank ? { ok: true, value: 0 } : { ok: false, value: 0 };
+          }
+          const result = parseInvoiceAmountStrict(value);
+          return result.ok && result.value >= 0
+            ? { ok: true, value: result.value }
+            : { ok: false, value: 0 };
+        };
+        const rawExpenseAmount = [extracted.expenseAmount, extracted.amount, extracted.totalAmount].find(
+          value => value !== null && value !== undefined && String(value).trim() !== ""
+        );
+        const parsedExpenseAmount = parseAiAllocationAmount(rawExpenseAmount);
+        const expenseAmount = parsedExpenseAmount.ok && parsedExpenseAmount.value > 0
+          ? parsedExpenseAmount.value
+          : null;
+        const numericValidationErrors: string[] = [];
+        if (expenseAmount === null) {
+          numericValidationErrors.push("Importo totale del riparto non valido o non riconosciuto.");
+        }
+
         const rows = rawRows.map((row: any) => {
           const unitCode = String(row.unitCode ?? "").trim();
           const matched = (dbUnits ?? []).find((unit: any) => String(unit.unit_code ?? "").trim().toLowerCase() === unitCode.toLowerCase());
-          const amount = Number(String(row.amount ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
-          const millesimi = Number(String(row.millesimi ?? "").replace(",", "."));
-          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: Number.isFinite(amount) ? amount : 0, millesimi: Number.isFinite(millesimi) ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
+          const rawAmount = [row.amount, row.importo].find(
+            value => value !== null && value !== undefined && String(value).trim() !== ""
+          );
+          const parsedAmount = parseAiAllocationAmount(rawAmount, true);
+          if (!parsedAmount.ok) {
+            numericValidationErrors.push("Importo non valido o non riconosciuto per l'unità " + (unitCode || "senza codice") + ".");
+          }
+          const rawMillesimi = [row.millesimi, row.millesimal].find(
+            value => value !== null && value !== undefined && String(value).trim() !== ""
+          );
+          const millesimi = rawMillesimi === undefined ? 0 : parseBethagAmount(rawMillesimi, Number.NaN);
+          if (rawMillesimi !== undefined && (!Number.isFinite(millesimi) || millesimi < 0)) {
+            numericValidationErrors.push("Millesimi non validi o non riconosciuti per l'unità " + (unitCode || "senza codice") + ".");
+          }
+          return { unit_id: matched?.id ?? "", unit_code: unitCode, description: row.description ?? "", amount: parsedAmount.ok ? parsedAmount.value : 0, millesimi: Number.isFinite(millesimi) && millesimi >= 0 ? millesimi : 0, owner: row.owner ?? "", matched: Boolean(matched) };
         });
 
-        const validationErrors = rows.filter((row: any) => !row.unit_id).map((row: any) => "Unità non trovata in BETHAG: " + (row.unit_code || "senza codice"));
-        const expenseAmount = Number(String(extracted.expenseAmount ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
+        const validationErrors = [
+          ...rows.filter((row: any) => !row.unit_id).map((row: any) => "Unità non trovata in BETHAG: " + (row.unit_code || "senza codice")),
+          ...numericValidationErrors,
+        ];
 
         const { error } = await supabase.from("condominium_allocation_intakes").insert({
           workspace_id: workspaceId, condominium_id: condominium.id, source: "AI", status: "Da verificare",
           document_id: dbDocument?.id ?? null, title: document.name,
           description: extracted.summary ?? "Riparto spese estratto automaticamente.",
-          expense_amount: Number.isFinite(expenseAmount) ? expenseAmount : null,
+          expense_amount: expenseAmount,
           extracted_data: extracted, rows, validation_errors: validationErrors,
           notes: "Proposta generata dall'AI e confermata dall'amministratore. Le imputazioni contabili definitive richiedono l'applicazione esplicita dalla sezione Contabilità.",
         });
         if (error) throw error;
         operationalMessage = validationErrors.length
-          ? "Dati AI confermati. Il riparto è stato trasferito in Contabilità come proposta da verificare; alcune unità non sono state associate automaticamente."
+          ? "Dati AI confermati. Il riparto è stato trasferito in Contabilità come proposta da verificare; alcune righe contengono dati non riconosciuti o unità non associate automaticamente."
           : "Dati AI confermati. Il riparto è stato trasferito in Contabilità come proposta da verificare.";
       }
 
       if (document.aiDocumentType === "Fattura" && extracted) {
-        const parseAmount = (value: any) => Number(String(value ?? "").replace(/[^0-9,.-]/g, "").replace(",", "."));
+        const parseAmount = (value: any) => {
+          const parsed = parseInvoiceAmountStrict(value);
+          return parsed.ok ? parsed.value : Number.NaN;
+        };
         const normalize = (value: any) => String(value ?? "").toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
         const supplierName = String(extracted.supplier ?? "").trim();
         const amount = parseAmount(extracted.expenseAmount ?? extracted.amount ?? extracted.totalAmount);

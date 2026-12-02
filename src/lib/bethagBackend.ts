@@ -5,7 +5,7 @@ import { resolveInvoiceSupplierMatch } from "./invoiceSupplierMatching.mjs";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
 import { loadCondominiumWorkReconciliationRows } from "./workReconciliationPagination.mjs";
-import { parseInvoiceAmount } from "./invoiceAmount.mjs";
+import { parseBethagAmount as parseSharedBethagAmount } from "./parseBethagAmount.mjs";
 import { loadCondominiumWorkDeletionRows } from "./workDeletionGuardPagination.mjs";
 import { loadLinkedWorkLedgerRows } from "./workLedgerLinkLookup.mjs";
 import { createCommittedMemberTransferOutcome } from "./memberTransferPostCommitOutcome.mjs";
@@ -1519,7 +1519,7 @@ export function syncBackendState(
 }
 
 function parseBethagAmount(value: unknown): number {
-  return parseInvoiceAmount(value);
+  return parseSharedBethagAmount(value, 0);
 }
 
 function parseBethagDate(value: unknown): string {
