@@ -42,7 +42,7 @@ const createId = () => {
   idCounter += 1;
   return `aaaaaaaa-aaaa-4aaa-8aaa-${String(idCounter).padStart(12, "0")}`;
 };
-const request = getOrCreateWorkSaveRequest({ pending, key, payload, createId });
+const request = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-02", createId });\nconst afterMidnightRetry = getOrCreateWorkSaveRequest({ pending, key, payload, eventDate: "2026-12-03", createId });\nassert.equal(afterMidnightRetry.eventDate, request.eventDate, "a retry must preserve the original event date across midnight");
 assert.equal(request.workId, "aaaaaaaa-aaaa-4aaa-8aaa-000000000001");
 assert.equal(request.eventId, "aaaaaaaa-aaaa-4aaa-8aaa-000000000002");
 
