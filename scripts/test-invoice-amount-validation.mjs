@@ -59,6 +59,7 @@ test("strict parsing preserves Italian/US AI allocation amounts and distinguishe
   const allocationBranch = main.slice(confirmStart, invoiceBranch);
   assert.match(allocationBranch, /parseInvoiceAmountStrict/, "AI document allocation intake must use strict locale-aware amount parsing");
   assert.match(allocationBranch, /numericValidationErrors/, "malformed or missing extracted amounts must be visible as intake validation errors");
+  assert.match(allocationBranch, /parseAiAllocationAmount\(rawAmount, true\)/, "truly absent per-unit amounts remain eligible for proportional calculation while malformed non-empty values fail closed");
   assert.match(allocationBranch, /expense_amount: expenseAmount/, "normalized total must be stored rather than silently converted to null/zero");
 
   const accounting = await readFile(new URL("../src/AccountingPage.tsx", import.meta.url), "utf8");
