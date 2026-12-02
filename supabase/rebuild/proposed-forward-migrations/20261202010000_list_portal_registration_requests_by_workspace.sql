@@ -11,7 +11,7 @@ CREATE OR REPLACE FUNCTION public.list_portal_registration_requests(
 RETURNS SETOF public.portal_registration_requests
 LANGUAGE plpgsql
 STABLE
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path TO ''
 AS $function$
 BEGIN
@@ -68,8 +68,8 @@ DECLARE
   v_function oid := 'public.list_portal_registration_requests(uuid,uuid,integer)'::regprocedure;
   v_definition text;
 BEGIN
-  IF NOT (SELECT p.prosecdef FROM pg_catalog.pg_proc AS p WHERE p.oid = v_function) THEN
-    RAISE EXCEPTION 'PORTAL_REQUEST_LIST_MUST_BE_SECURITY_DEFINER';
+  IF (SELECT p.prosecdef FROM pg_catalog.pg_proc AS p WHERE p.oid = v_function) THEN
+    RAISE EXCEPTION 'PORTAL_REQUEST_LIST_MUST_BE_SECURITY_INVOKER';
   END IF;
 
   IF NOT has_function_privilege('authenticated', v_function, 'EXECUTE')

@@ -12,7 +12,8 @@ assert.ok(!/supabase\.co|tctcgptrsmvgajqjgnev|jhuyhlzzydcgghrzeexn/i.test(url),
 
 const migrationPath = "supabase/rebuild/proposed-forward-migrations/20261202010000_list_portal_registration_requests_by_workspace.sql";
 const migration = await readFile(migrationPath, "utf8");
-assert.match(migration, /SECURITY DEFINER[\s\S]*SET search_path TO ''/);
+assert.match(migration, /SECURITY INVOKER[\s\S]*SET search_path TO ''/);
+assert.doesNotMatch(migration, /SECURITY DEFINER/);
 assert.match(migration, /private\.can_manage_workspace_module\(p_workspace_id, 'portale'\)/);
 assert.match(migration, /ORDER BY r\.id ASC[\s\S]*LIMIT p_page_size/);
 assert.doesNotMatch(migration, /supabase\.co|DATABASE_URL/i);
@@ -194,8 +195,12 @@ DO $acl$
 DECLARE
   v_function oid := 'public.list_portal_registration_requests(uuid,uuid,integer)'::regprocedure;
 BEGIN
-  IF NOT (SELECT p.prosecdef FROM pg_catalog.pg_proc AS p WHERE p.oid = v_function) THEN
-    RAISE EXCEPTION 'Portal list RPC must be SECURITY DEFINER';
+  IF (SELECT p.prosecdef FROM pg_catalog.pg_proc AS p WHERE p.oid = v_function) THEN
+    RAISE EXCEPTION 'Portal list RPC must remain SECURITY INVOKER and preserve caller RLS';
+  END IF;
+  IF NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class AS c WHERE c.oid = 'public.portal_registration_requests'::regclass)
+     OR NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class AS c WHERE c.oid = 'public.condominiums'::regclass) THEN
+    RAISE EXCEPTION 'Portal list RPC requires RLS on both source tables';
   END IF;
   IF NOT has_function_privilege('authenticated', v_function, 'EXECUTE')
      OR has_function_privilege('anon', v_function, 'EXECUTE')
@@ -237,7 +242,7 @@ console.log(JSON.stringify({
     "assigned and matching unassigned requests share one SQL statement snapshot per page",
     "same-name unassigned requests remain visible only to each authorized matching workspace",
     "requests from another workspace, archived condominiums and non-actionable statuses are excluded",
-    "workspace permission is checked inside the SECURITY DEFINER RPC",
+    "workspace permission is checked inside the SECURITY INVOKER RPC",
     "UUID keyset pagination returns 1,000 plus the remaining four rows without offset drift",
     "authenticated-only EXECUTE grant; anon and service_role denied",
     "unauthenticated and unauthorized callers rejected",

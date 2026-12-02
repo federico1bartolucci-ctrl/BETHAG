@@ -10,7 +10,7 @@ The older stacked PR chain (#151, #677, #398, #759) contains useful pagination a
 
 A proposed forward migration adds `public.list_portal_registration_requests(workspace_id, after_id, page_size)`.
 
-- The function is SECURITY DEFINER with an empty search_path.
+- The function is SECURITY INVOKER with an empty search_path.
 - It requires an authenticated user and checks `private.can_manage_workspace_module(workspace_id, 'portale')` inside the function.
 - It selects assigned requests and matching unassigned requests in one SQL statement per page.
 - It preserves manual resolution for identical condominium names across workspaces.
