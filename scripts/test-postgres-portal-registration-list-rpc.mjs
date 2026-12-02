@@ -170,7 +170,8 @@ DECLARE
   v_last_id uuid;
   v_second_count integer;
 BEGIN
-  SELECT count(*), max(id) INTO v_first_count, v_last_id
+  SELECT count(*), (array_agg(id ORDER BY id DESC))[1]
+  INTO v_first_count, v_last_id
   FROM public.list_portal_registration_requests(
     '20000000-0000-4000-8000-000000000001', NULL, 1000
   );
