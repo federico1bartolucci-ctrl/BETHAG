@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import { ledgerEditMatchesCondominium, requireUpdatedLedgerEntry } from "./lib/ledgerUpdateResult.mjs";
 import { readPendingAccountingLedgerRequest, getOrCreateAccountingLedgerRequest, clearAccountingLedgerRequest, insertAccountingLedgerEntryWithOutcome } from "./lib/accountingLedgerEntrySave.mjs";
+import { insertAccountingAuxiliaryRecord } from "./lib/accountingAuxiliarySave.mjs";
 import { isValidISOCalendarDate } from "./lib/isoCalendarDate.mjs";
 import { prepareConsumptionCsvImport } from "./lib/consumptionCsv.mjs";
 import { requireAccountingUpdatedRow } from "./lib/accountingUpdateResult.mjs";
@@ -245,6 +246,7 @@ function AccountingPage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const pendingLedgerRequests = useRef<Record<string,{version:1;id:string;fingerprint:string;entryDate:string}>>({});
+  const pendingAuxiliaryRequests = useRef<Record<string,{version:1;id:string;fingerprint:string}>>({});
   const [message, setMessage] = useState("");
   const [showRendicontoPrint, setShowRendicontoPrint] = useState(false);
   const [editingLedger, setEditingLedger] = useState<LedgerEntry | null>(null);
@@ -987,8 +989,7 @@ function AccountingPage({
       if (editingFund) {
         await requireAccountingUpdatedRow(supabase.from("condominium_funds").update(payload).eq("id", editingFund.id).eq("workspace_id", workspaceId).eq("condominium_id", dbCondominiumId), "Il fondo");
       } else {
-        const { error: saveError } = await supabase.from("condominium_funds").insert(payload);
-        if (saveError) throw saveError;
+        await insertAccountingAuxiliaryRecord({ client: supabase, table: "condominium_funds", workspaceId, condominiumId: dbCondominiumId, payload, pending: pendingAuxiliaryRequests.current });
       }
       setEditingFund(null);
       setShowFundForm(false);
@@ -1025,8 +1026,7 @@ function AccountingPage({
       if (editingTax) {
         await requireAccountingUpdatedRow(supabase.from("condominium_tax_obligations").update(payload).eq("id", editingTax.id).eq("workspace_id", workspaceId).eq("condominium_id", dbCondominiumId), "L'adempimento fiscale");
       } else {
-        const { error: saveError } = await supabase.from("condominium_tax_obligations").insert(payload);
-        if (saveError) throw saveError;
+        await insertAccountingAuxiliaryRecord({ client: supabase, table: "condominium_tax_obligations", workspaceId, condominiumId: dbCondominiumId, payload, pending: pendingAuxiliaryRequests.current });
       }
       setEditingTax(null);
       setShowTaxForm(false);
@@ -1062,8 +1062,7 @@ function AccountingPage({
       if (editingCase) {
         await requireAccountingUpdatedRow(supabase.from("condominium_legal_cases").update(payload).eq("id", editingCase.id).eq("workspace_id", workspaceId).eq("condominium_id", dbCondominiumId), "La pratica legale");
       } else {
-        const { error: saveError } = await supabase.from("condominium_legal_cases").insert(payload);
-        if (saveError) throw saveError;
+        await insertAccountingAuxiliaryRecord({ client: supabase, table: "condominium_legal_cases", workspaceId, condominiumId: dbCondominiumId, payload, pending: pendingAuxiliaryRequests.current });
       }
       setEditingCase(null);
       setCaseForm(createEmptyCaseForm());
