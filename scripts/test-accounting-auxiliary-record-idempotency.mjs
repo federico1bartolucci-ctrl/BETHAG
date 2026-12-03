@@ -35,11 +35,15 @@ for (const [table, fields] of tables) {
         async maybeSingle() {
           if (insertRow) {
             writeCount++;
-            rows.set(insertRow.id, { ...insertRow });
-            if (loseFirstResponse) { loseFirstResponse = false; return { data: null, error: Object.assign(new Error("response lost after commit"), { status: 408 }) }; }
-            return { data: { ...insertRow }, error: null };
+            if (loseFirstResponse) {
+              loseFirstResponse = false;
+              rows.set(insertRow.id, { ...insertRow });
+              return { data: null, error: Object.assign(new Error("response lost after commit"), { status: 408 }) };
+            }
+            return { data: null, error: { code: "23505" } };
           }
           const row = rows.get(readId);
+          if (writeCount === 1) return { data: null, error: null }; // first reconciliation read is temporarily stale
           return { data: row && row.workspace_id === workspace && row.condominium_id === condominium ? { ...row } : null, error: null };
         },
       };
