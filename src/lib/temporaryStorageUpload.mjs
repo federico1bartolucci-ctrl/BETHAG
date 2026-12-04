@@ -5,18 +5,24 @@ export async function uploadTemporaryStorageFiles(files, { createRecord, uploadF
   }
 
   const stored = [];
+  let attemptedRecord = null;
   try {
     for (const file of files) {
       const record = createRecord(file);
       if (!record || typeof record.path !== "string" || !record.path.trim()) {
         throw new TypeError("Percorso Storage temporaneo non valido.");
       }
+      attemptedRecord = record;
       await uploadFile(file, record);
       stored.push(record);
+      attemptedRecord = null;
     }
     return stored;
   } catch (uploadError) {
-    const cleanup = await cleanupTemporaryStorageFiles(stored.map(item => item.path), removeFile);
+    // The upload may have committed even if its response was lost. Include the
+    // currently attempted unique path in rollback, not only confirmed uploads.
+    const rollbackRecords = attemptedRecord ? [...stored, attemptedRecord] : stored;
+    const cleanup = await cleanupTemporaryStorageFiles(rollbackRecords.map(item => item.path), removeFile);
     if (cleanup.failures.length) {
       const warnings = cleanup.failures.map(item => ({ path: item.path, error: item.error, attempts: item.attempts }));
       const error = new Error(
