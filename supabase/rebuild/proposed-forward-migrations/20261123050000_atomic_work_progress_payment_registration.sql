@@ -255,7 +255,8 @@ SECURITY INVOKER
 SET search_path TO ''
 AS $function$
 DECLARE
-  v_work record; v_total_amount numeric; v_total_percentage numeric;
+  v_work record; v_total_amount numeric;
+  v_previous_percentage numeric; v_next_percentage numeric; v_latest_percentage numeric;
   v_progress_id uuid; v_updated integer;
   v_amount numeric; v_paid numeric; v_percentage numeric; v_invalid_percentage_count integer;
 BEGIN
@@ -293,9 +294,8 @@ BEGIN
     raise exception 'Esiste già un SAL con questo numero per l''intervento';
   end if;
   select pg_catalog.round(coalesce(sum(amount),0)::numeric,2),
-         coalesce(sum(percentage),0)::numeric,
          count(*) filter (where percentage is null or percentage<0 or percentage>100)
-    into v_total_amount,v_total_percentage,v_invalid_percentage_count
+    into v_total_amount,v_invalid_percentage_count
   from public.condominium_work_progress
   where workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id;
   if v_invalid_percentage_count>0 then
@@ -305,10 +305,24 @@ BEGIN
   if v_work.approved_amount>0 and v_total_amount>v_work.approved_amount+0.005 then
     raise exception 'Il totale dei SAL supera l''importo approvato del lavoro';
   end if;
-  if v_total_percentage+v_percentage>100 then
-    raise exception 'Le percentuali dei SAL cumulative superano il 100 percento' using errcode='23514';
+  -- SAL percentages are cumulative snapshots, not additive increments.
+  -- Enforce monotonicity against the nearest chronological neighbours.
+  select percentage into v_previous_percentage
+  from public.condominium_work_progress
+  where workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id
+    and (progress_date<p_progress_date or (progress_date=p_progress_date and progress_no<p_progress_no))
+  order by progress_date desc,progress_no desc,created_at desc limit 1;
+  select percentage into v_next_percentage
+  from public.condominium_work_progress
+  where workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id
+    and (progress_date>p_progress_date or (progress_date=p_progress_date and progress_no>p_progress_no))
+  order by progress_date asc,progress_no asc,created_at asc limit 1;
+  if v_previous_percentage is not null and v_percentage<v_previous_percentage then
+    raise exception 'La percentuale del SAL non può diminuire rispetto al SAL precedente' using errcode='23514';
   end if;
-  v_total_percentage:=v_total_percentage+v_percentage;
+  if v_next_percentage is not null and v_percentage>v_next_percentage then
+    raise exception 'La percentuale del SAL non può superare il SAL successivo' using errcode='23514';
+  end if;
   insert into public.condominium_work_progress(
     workspace_id,condominium_id,work_id,progress_no,progress_date,title,status,
     percentage,amount,paid_amount,notes
@@ -317,8 +331,12 @@ BEGIN
     coalesce(nullif(pg_catalog.btrim(p_title),''),'SAL '||p_progress_no),
     p_status,v_percentage,v_amount,v_paid,coalesce(p_notes,'')
   ) returning id into v_progress_id;
+  select percentage into v_latest_percentage
+  from public.condominium_work_progress
+  where workspace_id=p_workspace_id and condominium_id=p_condominium_id and work_id=p_work_id
+  order by progress_date desc,progress_no desc,created_at desc limit 1;
   update public.condominium_works
-  set progress_percent=v_total_percentage
+  set progress_percent=coalesce(v_latest_percentage,0)
   where id=p_work_id and workspace_id=p_workspace_id and condominium_id=p_condominium_id;
   get diagnostics v_updated=row_count;
   if v_updated<>1 then raise exception 'Intervento non aggiornato; creazione SAL annullata'; end if;

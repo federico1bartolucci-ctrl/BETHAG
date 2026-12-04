@@ -48,22 +48,35 @@ try{
  await db.query("UPDATE public.condominium_work_progress SET paid_amount=0,payment_entry_id=null,status='Presentato' WHERE id=$1",[progressA]);
  await db.query("DELETE FROM public.condominium_ledger_entries WHERE id=$1 OR id=$2",[oldPayment1,oldPayment2]);
  await db.exec(migrationSource);
- const createSal=(progressNo,percentage)=>db.query(
+ const createSal=(workId,progressNo,percentage)=>db.query(
   "SELECT public.create_condominium_work_progress_atomic($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS progress_id",
-  [workspace,condominium,workC,progressNo,today,"SAL "+progressNo,"Presentato",percentage,0,0,"percentage regression"],
+  [workspace,condominium,workId,progressNo,today,"SAL "+progressNo,"Presentato",percentage,0,0,"percentage regression"],
  );
- const boundary100=(await createSal(1,100)).rows[0].progress_id;
- assert.ok(boundary100,"100 percent must remain a valid SAL boundary");
- const boundary0=(await createSal(2,0)).rows[0].progress_id;
- assert.ok(boundary0,"0 percent must remain a valid SAL boundary");
- const beforeInvalidPercentage=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workC]);
- for(const invalidPercentage of [-0.01,100.01,null]) await assert.rejects(()=>createSal(3,invalidPercentage),/percentuale del SAL deve essere compresa tra 0 e 100/i);
- const afterInvalidPercentage=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workC]);
+ // Cumulative snapshots 30 -> 50 -> 70 must be accepted; they must not be summed to 150.
+ await db.query("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,title,approved_amount) VALUES($1,$2,$3,'Intervento percentuali',100)",["aaaaaaaa-1111-4111-8111-111111111111",workspace,condominium]);
+ const workPercent="aaaaaaaa-1111-4111-8111-111111111111";
+ assert.ok((await createSal(workPercent,1,30)).rows[0].progress_id);
+ assert.ok((await createSal(workPercent,2,50)).rows[0].progress_id);
+ assert.ok((await createSal(workPercent,3,70)).rows[0].progress_id);
+ assert.equal(Number((await db.query("SELECT progress_percent FROM public.condominium_works WHERE id=$1",[workPercent])).rows[0].progress_percent),70,"parent progress must equal latest cumulative SAL, not the sum");
+ const beforeRegression=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workPercent]);
+ await assert.rejects(()=>createSal(workPercent,4,60),/non può diminuire/i,"a later cumulative SAL must not regress");
+ const afterRegression=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workPercent]);
+ assert.equal(afterRegression.rows[0].n,beforeRegression.rows[0].n,"regressive SAL must not be inserted");
+ const workBoundary="aaaaaaaa-2222-4222-8222-222222222222";
+ await db.query("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,title,approved_amount) VALUES($1,$2,$3,'Intervento limiti',100)",[workBoundary,workspace,condominium]);
+ assert.ok((await createSal(workBoundary,1,0)).rows[0].progress_id,"0 percent must remain a valid boundary");
+ assert.ok((await createSal(workBoundary,2,100)).rows[0].progress_id,"100 percent must remain a valid boundary");
+ const beforeInvalidPercentage=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workBoundary]);
+ for(const invalidPercentage of [-0.01,100.01,null]) await assert.rejects(()=>createSal(workBoundary,3,invalidPercentage),/percentuale del SAL deve essere compresa tra 0 e 100/i);
+ const afterInvalidPercentage=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workBoundary]);
  assert.equal(afterInvalidPercentage.rows[0].n,beforeInvalidPercentage.rows[0].n,"invalid percentage inputs must not create SAL rows");
- await assert.rejects(()=>createSal(3,0.01),/percentuali dei SAL cumulative superano il 100 percento/i);
- const afterCumulativeReject=await db.query("SELECT count(*)::int AS n FROM public.condominium_work_progress WHERE work_id=$1",[workC]);
- assert.equal(afterCumulativeReject.rows[0].n,beforeInvalidPercentage.rows[0].n,"cumulative percentage above 100 must not create a SAL row");
- assert.equal(Number((await db.query("SELECT progress_percent FROM public.condominium_works WHERE id=$1",[workC])).rows[0].progress_percent),100);
+ const workRegression="aaaaaaaa-3333-4333-8333-333333333333";
+ await db.query("INSERT INTO public.condominium_works(id,workspace_id,condominium_id,title,approved_amount) VALUES($1,$2,$3,'Intervento ordine',100)",[workRegression,workspace,condominium]);
+ await createSal(workRegression,1,50);
+ await createSal(workRegression,3,80);
+ await assert.rejects(()=>createSal(workRegression,2,90),/non può superare il SAL successivo/i,"an inserted SAL must not exceed the next chronological cumulative snapshot");
+ console.log("PASS SAL cumulative percentage runtime regression: 30/50/70 accepted, parent remains 70, regressions against previous/next SAL rejected, 0/100 boundaries preserved.");
  console.log("PASS SAL creation percentage regression: 0/100 boundaries accepted; negative, over-100, null and cumulative-over-100 percentages rejected on PostgreSQL.");
  const partialRpc=(amount,progressId=progressA,date=today,notes="runtime regression",requestId)=>db.query("SELECT public.register_condominium_work_progress_payment($1,$2,$3,$4,$5,$6,$7,$8) AS payment_entry_id",[workspace,condominium,workA,progressId,requestId,date,amount,notes]);
  const partialRequest1="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
