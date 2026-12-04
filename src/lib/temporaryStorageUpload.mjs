@@ -1,3 +1,5 @@
+import { cleanupTemporaryStorageFiles } from "./temporaryStorageCleanup.mjs";
+
 export async function uploadTemporaryStorageFiles(files, { createRecord, uploadFile, removeFile }) {
   if (!Array.isArray(files) || typeof createRecord !== "function" ||
       typeof uploadFile !== "function" || typeof removeFile !== "function") {
