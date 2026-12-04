@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { invokeSalPaymentRpcWithIdempotency } from "../src/lib/salPaymentRequestKey.mjs";
+import { getOrCreateSalPaymentRequestId, invokeSalPaymentRpcWithIdempotency } from "../src/lib/salPaymentRequestKey.mjs";
 const baselineFunctionsPath="supabase/migrations/20261017000003_bethag_baseline_functions.sql";
 const migrationPath="supabase/rebuild/proposed-forward-migrations/20261123050000_atomic_work_progress_payment_registration.sql";
 const baselineSource=await readFile(baselineFunctionsPath,"utf8");
@@ -115,8 +115,80 @@ class MemoryStorage {
   setItem(key, value) { this.values.set(key, String(value)); }
   removeItem(key) { this.values.delete(key); }
 }
+// Reproduce the pre-fix cross-tab race: two independent tabs can both read
+// an empty localStorage slot before either writes its freshly generated UUID.
+const raceScope = { workspaceId: workspace, actorId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34, notes: "cross-tab race" };
+const raceIdA = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeea1";
+const raceIdB = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeea2";
+class ReentrantRaceStorage extends MemoryStorage {
+  constructor() { super(); this.reentered = false; this.nestedId = null; }
+  getItem(key) {
+    if (!this.reentered && !this.values.has(key)) {
+      this.reentered = true;
+      this.nestedId = getOrCreateSalPaymentRequestId({
+        storage: this, ...raceScope, createId: () => raceIdB,
+      });
+      return null; // the outer tab already observed the empty slot
+    }
+    return super.getItem(key);
+  }
+}
+const raceStorage = new ReentrantRaceStorage();
+const outerRaceId = getOrCreateSalPaymentRequestId({
+  storage: raceStorage, ...raceScope, createId: () => raceIdA,
+});
+assert.notEqual(outerRaceId, raceStorage.nestedId,
+  "baseline reproduction: simultaneous tabs can mint distinct request IDs from the same empty localStorage slot");
+console.log("PASS baseline defect reproduced: concurrent tabs can mint distinct SAL payment request IDs before either localStorage write is observed.");
+
+class MemoryLockManager {
+  constructor() { this.tails = new Map(); }
+  request(name, _options, callback) {
+    const previous = this.tails.get(name) || Promise.resolve();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const tail = previous.then(() => gate);
+    this.tails.set(name, tail);
+    return previous.then(() => callback({ name })).finally(() => {
+      release();
+      if (this.tails.get(name) === tail) this.tails.delete(name);
+    });
+  }
+}
+const clientLockManager = new MemoryLockManager();
+const lockedStorage = new MemoryStorage();
+const lockedScope = { storage: lockedStorage, lockManager: clientLockManager, ...raceScope };
+let committedByRequest = new Map();
+let rpcCallCount = 0;
+const concurrentOutcomes = await Promise.all([
+  invokeSalPaymentRpcWithIdempotency({
+    ...lockedScope, createId: () => raceIdA,
+    invoke: async requestId => {
+      rpcCallCount += 1;
+      committedByRequest.set(requestId, "99999999-9999-4999-8999-999999999993");
+      await new Promise(resolve => setTimeout(resolve, 5));
+      throw new TypeError("response lost after commit");
+    },
+  }).catch(error => error),
+  invokeSalPaymentRpcWithIdempotency({
+    ...lockedScope, createId: () => raceIdB,
+    invoke: async requestId => {
+      rpcCallCount += 1;
+      const paymentId = committedByRequest.get(requestId);
+      assert.ok(paymentId, "second tab must retry the first tab's committed idempotency key");
+      return { data: paymentId, error: null };
+    },
+  }),
+]);
+assert.equal(concurrentOutcomes[0]?.code, "SAL_PAYMENT_OUTCOME_UNCONFIRMED");
+assert.equal(concurrentOutcomes[1].requestId, raceIdA);
+assert.equal(rpcCallCount, 2, "one ambiguous attempt and one same-key reconciliation attempt are expected");
+assert.equal(committedByRequest.size, 1, "concurrent tabs must not mint a second logical payment request");
+assert.equal(lockedStorage.values.size, 0, "confirmed cross-tab retry must clear the shared request key");
+console.log("PASS runtime: Web Locks serialize same-SAL payment retries across tabs and reuse the committed request ID after a lost response.");
+
 const clientStorage = new MemoryStorage();
-const clientScope = { storage: clientStorage, workspaceId: workspace, actorId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34, notes: "runtime regression" };
+const clientScope = { storage: clientStorage, lockManager: clientLockManager, workspaceId: workspace, actorId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", condominiumId: condominium, workId: workA, progressId: progressA, entryDate: today, amount: 12.34, notes: "runtime regression" };
 const clientRequest1 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
 const clientRequest2 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
 let simulatedCommittedRequestId = null, simulatedPaymentId = null;
