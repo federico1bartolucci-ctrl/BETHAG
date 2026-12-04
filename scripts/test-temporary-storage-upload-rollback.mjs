@@ -5,19 +5,24 @@ import { uploadTemporaryStorageFiles } from "../src/lib/temporaryStorageUpload.m
 const files = [{ name: "first.pdf" }, { name: "second.pdf" }];
 const uploaded = [];
 const removed = [];
+const committedBeforeResponseLoss = new Set();
 await assert.rejects(
   uploadTemporaryStorageFiles(files, {
     createRecord: file => ({ name: file.name, path: "workspace/" + file.name }),
-    uploadFile: async file => {
-      if (file.name === "second.pdf") throw new Error("simulated second upload failure");
+    uploadFile: async (file, record) => {
+      if (file.name === "second.pdf") {
+        committedBeforeResponseLoss.add(record.path);
+        throw new Error("simulated second upload response loss after commit");
+      }
       uploaded.push(file.name);
     },
-    removeFile: async path => { removed.push(path); },
+    removeFile: async path => { removed.push(path); committedBeforeResponseLoss.delete(path); },
   }),
-  error => error.message === "simulated second upload failure" && error.cleanupWarnings === undefined,
+  error => error.message === "simulated second upload response loss after commit" && error.cleanupWarnings === undefined,
 );
 assert.deepEqual(uploaded, ["first.pdf"]);
-assert.deepEqual(removed, ["workspace/first.pdf"], "every successful earlier upload must be rolled back");
+assert.deepEqual(removed, ["workspace/first.pdf", "workspace/second.pdf"], "rollback must include earlier uploads and the currently attempted path whose response may have been lost");
+assert.equal(committedBeforeResponseLoss.size, 0, "an upload committed before its response was lost must also be removed");
 
 const rollbackFailure = await uploadTemporaryStorageFiles(files, {
   createRecord: file => ({ name: file.name, path: "workspace/" + file.name }),
