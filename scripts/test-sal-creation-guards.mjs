@@ -35,7 +35,7 @@ assert.doesNotMatch(handler, /Math\.min\(100,\s*Math\.max\(0,/, "Register must n
 assert.match(src, /percentage:e\.target\.value/, "Register must preserve blank percentage input for validation");
 assert.doesNotMatch(src, /percentage:Number\(e\.target\.value\)/, "Register must not coerce a blank percentage to zero");
 assert.match(fn, /if p_percentage is null or p_percentage<0 or p_percentage>100 then[\s\S]*percentuale del SAL deve essere compresa tra 0 e 100/i, "database must reject null, negative and over-100 percentages");
-assert.match(fn, /select percentage into v_previous_percentage[\\s\\S]*order by progress_date desc,progress_no desc[\\s\\S]*select percentage into v_next_percentage[\\s\\S]*order by progress_date asc,progress_no asc/i, "database must compare a new cumulative SAL snapshot with its chronological neighbours");
+assert.match(fn, /select percentage into v_previous_percentage[\\s\\S]*order by progress_date desc,progress_no desc,created_at desc[\\s\\S]*select percentage into v_next_percentage[\\s\\S]*order by progress_date asc,progress_no asc,created_at asc/i, "database must compare a new cumulative SAL snapshot with its chronological neighbours");
 assert.match(fn, /v_previous_percentage is not null[\\s\\S]*v_percentage<v_previous_percentage[\\s\\S]*v_next_percentage is not null[\\s\\S]*v_percentage>v_next_percentage/i, "database must reject decreases and snapshots exceeding the next chronological SAL");
 assert.doesNotMatch(fn, /v_total_percentage\\s*\\+\\s*v_percentage\\s*>\\s*100/i, "database must not add cumulative SAL snapshots");
 assert.doesNotMatch(fn, /least\(100,\s*greatest\(0,\s*coalesce\(p_percentage/i, "database must not clamp invalid SAL percentages");
