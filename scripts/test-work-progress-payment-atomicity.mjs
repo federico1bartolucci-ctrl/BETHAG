@@ -77,7 +77,6 @@ try{
  await createSal(workRegression,3,80);
  await assert.rejects(()=>createSal(workRegression,2,90),/non può superare il SAL successivo/i,"an inserted SAL must not exceed the next chronological cumulative snapshot");
  console.log("PASS SAL cumulative percentage runtime regression: 30/50/70 accepted, parent remains 70, regressions against previous/next SAL rejected, 0/100 boundaries preserved.");
- console.log("PASS SAL creation percentage regression: 0/100 boundaries accepted; negative, over-100, null and cumulative-over-100 percentages rejected on PostgreSQL.");
  const partialRpc=(amount,progressId=progressA,date=today,notes="runtime regression",requestId)=>db.query("SELECT public.register_condominium_work_progress_payment($1,$2,$3,$4,$5,$6,$7,$8) AS payment_entry_id",[workspace,condominium,workA,progressId,requestId,date,amount,notes]);
  const partialRequest1="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
  const partialRequest2="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
