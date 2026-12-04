@@ -81,24 +81,58 @@ export function isDefinitiveSalPaymentRpcRejection(error) {
 function ambiguousOutcome(error) {
   return requestError("SAL_PAYMENT_OUTCOME_UNCONFIRMED", "Esito del pagamento non confermato. Non ripetere il pagamento con un nuovo identificativo: riprovare con gli stessi dati; il database riconoscerà l'operazione già registrata.", error);
 }
-export async function invokeSalPaymentRpcWithIdempotency({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes = "", invoke, createId }) {
+export function getSalPaymentRequestLockManager() {
+  try {
+    const locks = globalThis.navigator?.locks;
+    return locks && typeof locks.request === "function" ? locks : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeSalPaymentRpcWithIdempotency({
+  storage, lockManager = getSalPaymentRequestLockManager(),
+  workspaceId, actorId, condominiumId, workId, progressId,
+  entryDate, amount, notes = "", invoke, createId,
+}) {
   if (typeof invoke !== "function") throw new TypeError("SAL payment RPC invoker is required.");
-  const requestId = getOrCreateSalPaymentRequestId({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes, createId });
-  let response;
-  try { response = await invoke(requestId); } catch (error) {
-    if (isDefinitiveSalPaymentRpcRejection(error)) {
-      clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId }); throw error;
-    }
-    throw ambiguousOutcome(error);
+  if (!lockManager || typeof lockManager.request !== "function") {
+    throw requestError(
+      "SAL_PAYMENT_LOCK_UNAVAILABLE",
+      "Blocco multi-scheda non disponibile: pagamento SAL interrotto per evitare duplicati.",
+    );
   }
-  if (response?.error) {
-    if (isDefinitiveSalPaymentRpcRejection(response.error)) {
-      clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId }); throw response.error;
+
+  // localStorage get/set is not an atomic compare-and-set. Hold an origin-wide
+  // exclusive Web Lock from token lookup through definitive RPC outcome so two
+  // tabs cannot mint different request IDs for the same SAL concurrently.
+  const lockName = requestStorageKey(workspaceId, actorId, progressId);
+  return lockManager.request(lockName, { mode: "exclusive" }, async () => {
+    const requestId = getOrCreateSalPaymentRequestId({
+      storage, workspaceId, actorId, condominiumId, workId, progressId,
+      entryDate, amount, notes, createId,
+    });
+    let response;
+    try {
+      response = await invoke(requestId);
+    } catch (error) {
+      if (isDefinitiveSalPaymentRpcRejection(error)) {
+        clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
+        throw error;
+      }
+      throw ambiguousOutcome(error);
     }
-    throw ambiguousOutcome(response.error);
-  }
-  const paymentEntryId = typeof response?.data === "string" && response.data.trim() ? response.data : null;
-  if (!paymentEntryId) throw ambiguousOutcome(new Error("RPC response did not confirm a payment entry ID."));
-  const requestKeyCleared = clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
-  return { paymentEntryId, requestId, requestKeyCleared };
+    if (response?.error) {
+      if (isDefinitiveSalPaymentRpcRejection(response.error)) {
+        clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
+        throw response.error;
+      }
+      throw ambiguousOutcome(response.error);
+    }
+    const paymentEntryId = typeof response?.data === "string" && response.data.trim()
+      ? response.data : null;
+    if (!paymentEntryId) throw ambiguousOutcome(new Error("RPC response did not confirm a payment entry ID."));
+    const requestKeyCleared = clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
+    return { paymentEntryId, requestId, requestKeyCleared };
+  });
 }
