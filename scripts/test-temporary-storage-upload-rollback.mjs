@@ -33,8 +33,8 @@ const rollbackFailure = await uploadTemporaryStorageFiles(files, {
 }).then(() => null, error => error);
 assert.ok(rollbackFailure);
 assert.equal(rollbackFailure.cause.message, "second upload failed");
-assert.equal(rollbackFailure.cleanupWarnings.length, 1);
-assert.equal(rollbackFailure.cleanupWarnings[0].path, "workspace/first.pdf");
+assert.equal(rollbackFailure.cleanupWarnings.length, 2);
+assert.deepEqual(rollbackFailure.cleanupWarnings.map(item => item.path), ["workspace/first.pdf", "workspace/second.pdf"]);
 
 const backend = await readFile(new URL("../src/lib/bethagBackend.ts", import.meta.url), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
