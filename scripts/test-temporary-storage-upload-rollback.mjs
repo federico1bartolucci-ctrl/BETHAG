@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { uploadTemporaryStorageFiles } from "../src/lib/temporaryStorageUpload.mjs";
+import { uploadTemporaryStorageFiles, assertTemporaryStorageRemoval } from "../src/lib/temporaryStorageUpload.mjs";
 
 const files = [{ name: "first.pdf" }, { name: "second.pdf" }];
 const uploaded = [];
@@ -42,6 +42,7 @@ const backend = await readFile(new URL("../src/lib/bethagBackend.ts", import.met
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.equal((backend.match(/uploadTemporaryStorageFiles\(/g) || []).length, 2, "both temporary upload entry points must use rollback helper");
 assert.ok(backend.includes("removeFile: deleteWorkspaceStoredFile"));
+assert.ok(backend.includes("assertTemporaryStorageRemoval(response, path)"), "production cleanup must validate the Storage removal response");
 assert.ok(packageJson.scripts.test.includes("test-temporary-storage-upload-rollback.mjs"));
 console.log("Temporary AI Storage partial-upload rollback regression: PASS");
 
@@ -56,3 +57,16 @@ await assert.rejects(
 );
 assert.deepEqual(nullSuccessRemoved, ["workspace/unconfirmed.pdf"], "null data with null error must trigger rollback");
 console.log("Temporary AI Storage unconfirmed-success response regression: PASS");
+
+assert.equal(assertTemporaryStorageRemoval({ data: [{ name: "workspace/confirmed.pdf" }], error: null }, "workspace/confirmed.pdf"), true);
+assert.throws(
+  () => assertTemporaryStorageRemoval({ data: null, error: null }, "workspace/orphan.pdf"),
+  /non ha restituito una conferma valida/,
+  "null data with null error must not be treated as successful deletion",
+);
+assert.throws(
+  () => assertTemporaryStorageRemoval({ data: [{ name: "workspace/other.pdf" }], error: null }, "workspace/orphan.pdf"),
+  /non ha confermato la rimozione/,
+  "a partial removal response must identify the requested path as unconfirmed",
+);
+console.log("Temporary AI Storage removal-confirmation regression: PASS");
