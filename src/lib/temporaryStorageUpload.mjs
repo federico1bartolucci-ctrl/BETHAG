@@ -15,7 +15,12 @@ export async function uploadTemporaryStorageFiles(files, { createRecord, uploadF
         throw new TypeError("Percorso Storage temporaneo non valido.");
       }
       attemptedRecord = record;
-      await uploadFile(file, record);
+      const response = await uploadFile(file, record);
+      const confirmedPath = response?.data?.path;
+      if (response?.error || typeof confirmedPath !== "string" || confirmedPath !== record.path) {
+        const uploadError = response?.error ?? new Error("Storage non ha confermato il percorso caricato.");
+        throw uploadError;
+      }
       stored.push(record);
       attemptedRecord = null;
     }
