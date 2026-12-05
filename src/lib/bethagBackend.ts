@@ -2188,12 +2188,18 @@ export async function storeWorkspaceDocuments(
       return { name: file.name, path, type: file.type || "application/octet-stream", size: file.size, lastModified: file.lastModified };
     },
     uploadFile: async (file: File, record: any) => {
-      const { error } = await supabase.storage.from("bethag-documents").upload(record.path, file, {
+      return supabase.storage.from("bethag-documents").upload(record.path, file, {
         upsert: false,
         contentType: file.type || "application/octet-stream",
         cacheControl: "3600",
+      }).then(response => {
+        if (response?.error) {
+          const error = new Error(`Impossibile memorizzare "${file.name}": ${response.error.message}`);
+          Object.assign(error, response.error);
+          throw error;
+        }
+        return response;
       });
-      if (error) throw new Error(`Impossibile memorizzare "${file.name}": ${error.message}`);
     },
     removeFile: deleteWorkspaceStoredFile,
   });
@@ -2231,12 +2237,18 @@ export async function storeCondominiumDocuments(
       return { name: file.name, path, type: file.type || "application/octet-stream", size: file.size, lastModified: file.lastModified };
     },
     uploadFile: async (file: File, record: any) => {
-      const { error } = await supabase.storage.from("bethag-documents").upload(record.path, file, {
+      return supabase.storage.from("bethag-documents").upload(record.path, file, {
         upsert: false,
         contentType: file.type || "application/octet-stream",
         cacheControl: "3600",
+      }).then(response => {
+        if (response?.error) {
+          const error = new Error(`Impossibile memorizzare "${file.name}": ${response.error.message}`);
+          Object.assign(error, response.error);
+          throw error;
+        }
+        return response;
       });
-      if (error) throw new Error(`Impossibile memorizzare "${file.name}": ${error.message}`);
     },
     removeFile: deleteWorkspaceStoredFile,
   });

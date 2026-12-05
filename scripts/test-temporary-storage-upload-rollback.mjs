@@ -15,6 +15,7 @@ await assert.rejects(
         throw new Error("simulated second upload response loss after commit");
       }
       uploaded.push(file.name);
+      return { data: { path: record.path }, error: null };
     },
     removeFile: async path => { removed.push(path); committedBeforeResponseLoss.delete(path); },
   }),
@@ -28,6 +29,7 @@ const rollbackFailure = await uploadTemporaryStorageFiles(files, {
   createRecord: file => ({ name: file.name, path: "workspace/" + file.name }),
   uploadFile: async file => {
     if (file.name === "second.pdf") throw new Error("second upload failed");
+    return { data: { path: "workspace/" + file.name }, error: null };
   },
   removeFile: async () => { const error = new Error("Storage unavailable"); error.status = 403; throw error; },
 }).then(() => null, error => error);
@@ -42,3 +44,15 @@ assert.equal((backend.match(/uploadTemporaryStorageFiles\(/g) || []).length, 2, 
 assert.ok(backend.includes("removeFile: deleteWorkspaceStoredFile"));
 assert.ok(packageJson.scripts.test.includes("test-temporary-storage-upload-rollback.mjs"));
 console.log("Temporary AI Storage partial-upload rollback regression: PASS");
+
+const nullSuccessRemoved = [];
+await assert.rejects(
+  uploadTemporaryStorageFiles([{ name: "unconfirmed.pdf" }], {
+    createRecord: file => ({ name: file.name, path: "workspace/" + file.name }),
+    uploadFile: async () => ({ data: null, error: null }),
+    removeFile: async path => { nullSuccessRemoved.push(path); },
+  }),
+  error => error.message.includes("non ha confermato il percorso caricato"),
+);
+assert.deepEqual(nullSuccessRemoved, ["workspace/unconfirmed.pdf"], "null data with null error must trigger rollback");
+console.log("Temporary AI Storage unconfirmed-success response regression: PASS");
