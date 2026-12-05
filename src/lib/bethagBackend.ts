@@ -1,6 +1,6 @@
 import { supabase } from "./supabase";
 import { runWithTemporaryStorageCleanup } from "./temporaryStorageCleanup.mjs";
-import { uploadTemporaryStorageFiles } from "./temporaryStorageUpload.mjs";
+import { uploadTemporaryStorageFiles, assertTemporaryStorageRemoval } from "./temporaryStorageUpload.mjs";
 
 export type BackendState = Record<string, any[]>;
 
@@ -2208,7 +2208,8 @@ export async function storeWorkspaceDocuments(
 export async function deleteWorkspaceStoredFile(path: string): Promise<void> {
   if (!supabase) throw new Error("Supabase non configurato.");
   if (!path) return;
-  const { error } = await supabase.storage.from("bethag-documents").remove([path]);
+  const response = await supabase.storage.from("bethag-documents").remove([path]);
+  const error = response?.error;
   if (error && Number(error.status) !== 404) {
     const cleanupError = new Error(`Impossibile eliminare il file memorizzato: ${error.message}`);
     (cleanupError as any).status = error.status;
@@ -2220,6 +2221,7 @@ export async function deleteWorkspaceStoredFile(path: string): Promise<void> {
     }
     throw cleanupError;
   }
+  if (!error) assertTemporaryStorageRemoval(response, path);
 }
 
 export async function storeCondominiumDocuments(

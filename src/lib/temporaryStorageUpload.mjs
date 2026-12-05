@@ -44,3 +44,14 @@ export async function uploadTemporaryStorageFiles(files, { createRecord, uploadF
     throw uploadError;
   }
 }
+
+export function assertTemporaryStorageRemoval(response, path) {
+  if (!response || !Array.isArray(response.data)) {
+    throw new Error("Storage non ha restituito una conferma valida della rimozione: " + path);
+  }
+  const confirmed = response.data.some((item) => item && typeof item.name === "string" && item.name === path);
+  if (!confirmed) {
+    throw new Error("Storage non ha confermato la rimozione del percorso: " + path);
+  }
+  return true;
+}
