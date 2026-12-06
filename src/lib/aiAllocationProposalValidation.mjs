@@ -24,6 +24,12 @@ export function validateAiAllocationProposalRows({ expenseAmount, rows }) {
     ) {
       return { ok: false, code: "missing_row_numeric_value" };
     }
+    if (
+      !["number", "string"].includes(typeof row.millesimi) ||
+      !["number", "string"].includes(typeof row.amount)
+    ) {
+      return { ok: false, code: "invalid_row_numeric_type" };
+    }
     const millesimi = Number(row.millesimi);
     const rowAmount = Number(row.amount);
     if (!Number.isFinite(millesimi) || millesimi < 0) {
