@@ -34,3 +34,7 @@ La costruzione delle righe filtrava gli identificativi non risolti o fuori ambit
 ## Sicurezza
 
 Nessuna migrazione o modifica schema. Nessun accesso o intervento su QA/Production. Nessun merge, deploy, reset o workflow dispatch manuale.
+
+## Follow-up — valori numerici vuoti nelle righe
+
+Il validatore convertiva direttamente `millesimi` e `amount` con `Number()`. In JavaScript `Number("")` e `Number("   ")` restituiscono `0`: una riga con valore mancante poteva quindi essere accettata come riga a zero, purché le altre righe mantenessero la quadratura. Ora null, stringhe vuote e stringhe composte da spazi vengono respinti prima della conversione. La regressione copre entrambi i campi e il valore null.
