@@ -16,8 +16,16 @@ export function validateAiAllocationProposalRows({ expenseAmount, rows }) {
     if (!String(row?.unit_id ?? "").trim()) {
       return { ok: false, code: "invalid_unit_id" };
     }
-    const millesimi = Number(row?.millesimi);
-    const rowAmount = Number(row?.amount);
+    if (
+      (typeof row?.millesimi === "string" && row.millesimi.trim() === "") ||
+      (typeof row?.amount === "string" && row.amount.trim() === "") ||
+      row?.millesimi == null ||
+      row?.amount == null
+    ) {
+      return { ok: false, code: "missing_row_numeric_value" };
+    }
+    const millesimi = Number(row.millesimi);
+    const rowAmount = Number(row.amount);
     if (!Number.isFinite(millesimi) || millesimi < 0) {
       return { ok: false, code: "invalid_millesimi" };
     }
