@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { saveRegisterSupplier } from "../src/lib/registerSupplierSave.mjs";
+function storageMock(){const values=new Map();return{values,getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};}
+const payload={workspace_id:"workspace-1",condominium_id:"condominium-1",business_name:"Impresa Alfa",contact_name:"Mario Rossi",fiscal_code:"RSSMRA80A01H501U",vat_number:"01234567890",email:"info@example.test",phone:"0612345678",category:"Manutenzione",contract_start:null,contract_end:null,notes:"Contratto annuale"};
+const storage=storageMock(),pending={},rows=new Map(),id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";let writes=0,reads=0,lose=true;
+const client={auth:{async getSession(){return{data:{session:{user:{id:"user-1"}}},error:null};}},from(table){assert.equal(table,"condominium_suppliers");let inserted=null,readId=null,workspace=null,condominium=null;const q={insert(row){inserted=row;return q;},select(){return q;},eq(k,v){if(k==="id")readId=v;if(k==="workspace_id")workspace=v;if(k==="condominium_id")condominium=v;return q;},async maybeSingle(){if(inserted){writes++;if(lose){lose=false;rows.set(inserted.id,{...inserted});return{data:null,error:Object.assign(new Error("response lost after commit"),{status:408})};}return{data:null,error:{code:"23505"}};}reads++;if(reads===1)return{data:null,error:null};const row=rows.get(readId);return{data:row&&row.workspace_id===workspace&&row.condominium_id===condominium?{...row}:null,error:null};}};return q;}};
+const args={client,workspaceId:"workspace-1",condominiumId:"condominium-1",payload,pending,storage,createId:()=>id};
+await assert.rejects(()=>saveRegisterSupplier(args),e=>e.code==="REGISTER_SUPPLIER_OUTCOME_UNKNOWN");
+assert.equal(rows.size,1);assert.equal(storage.values.size,1);
+await assert.rejects(()=>saveRegisterSupplier({...args,payload:{...payload,business_name:"Impresa Beta"}}),e=>e.code==="REGISTER_SUPPLIER_DIFFERENT_PAYLOAD");
+assert.equal(writes,1,"changed payload must not issue another insert");
+const result=await saveRegisterSupplier({...args,createId:()=>{throw new Error("retry must reuse UUID");}});
+assert.equal(result.status,"persisted");assert.equal(result.reconciled,true);assert.equal(rows.size,1);assert.equal(writes,2);assert.equal(storage.values.size,0);
+const source=await readFile(new URL("../src/RegisterPage.tsx",import.meta.url),"utf8");
+assert.ok(source.includes('import { saveRegisterSupplier } from "./lib/registerSupplierSave.mjs";'));
+assert.ok(source.includes("pendingSupplierRequests=useRef"));
+const start=source.indexOf("async function saveSupplier"),end=source.indexOf("\n async function openWorkDocuments",start);
+assert.ok(start>=0&&end>start);const handler=source.slice(start,end);
+assert.ok(handler.includes("saveRegisterSupplier("));assert.ok(handler.includes("update(payload)"));assert.ok(!handler.includes('.insert(payload)'));
+const pkg=JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8"));
+assert.equal(pkg.scripts.test.split("test-register-supplier-save-idempotency.mjs").length-1,1);
+console.log("PASS Register supplier idempotency: committed insert/lost response, stale reconciliation, safe same-ID retry, changed-payload rejection and update-path preservation.");
