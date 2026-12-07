@@ -5,6 +5,7 @@ import { invokeSalPaymentRpcWithIdempotency } from "../src/lib/salPaymentRequest
 const baselineFunctionsPath="supabase/migrations/20261017000003_bethag_baseline_functions.sql";
 const migrationPath="supabase/rebuild/proposed-forward-migrations/20261123050000_atomic_work_progress_payment_registration.sql";
 const baselineSource=await readFile(baselineFunctionsPath,"utf8");
+const registerPageSource=await readFile("src/RegisterPage.tsx","utf8");
 const migrationSource=await readFile(migrationPath,"utf8");
 function extractFunction(source,signature){
  const start=source.indexOf("CREATE OR REPLACE FUNCTION "+signature+"(");assert.notEqual(start,-1,"Missing baseline function: "+signature);
@@ -93,9 +94,9 @@ assert.equal(await ledgerCount(),afterFirst,"reusing a payment request ID with c
  const fullRpc=(progressId,notes,requestId)=>db.query("SELECT public.record_condominium_work_progress_payment($1,$2,$3,$4,$5,$6,$7) AS payment_entry_id",[workspace,condominium,workB,progressId,requestId,today,notes]);
  const fullRequest1="cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
  const fullRequest2="cccccccc-cccc-4ccc-8ccc-ccccccccccc2";
- const full=(await fullRpc(progressC,"full payment regression",fullRequest1)).rows[0].payment_entry_id;assert.ok(full);const fullRow=await progressRow(progressC);assert.equal(fullRow.ledger_entry_id,full);assert.equal(fullRow.status,"Pagato");assert.equal(await ledgerCount(),beforeForcedPartial+1);
+ const full=(await fullRpc(progressC,"",fullRequest1)).rows[0].payment_entry_id;assert.ok(full);const fullRow=await progressRow(progressC);assert.equal(fullRow.ledger_entry_id,full);assert.equal(fullRow.status,"Pagato");assert.equal(await ledgerCount(),beforeForcedPartial+1);const fullNotes=(await db.query("SELECT notes FROM public.condominium_ledger_entries WHERE id=$1",[full])).rows[0].notes;assert.equal(fullNotes,"Pagamento collegato al SAL 1","full-payment note prefix must be added exactly once by the RPC");assert.match(registerPageSource,/notes:"",invoke:requestId=>supabase\.rpc\("record_condominium_work_progress_payment"[\s\S]*?p_notes:""\}\)\}\)/,"Register full-payment caller must pass raw optional notes, not a preformatted prefix.");
  const fullCountAfterFirst=await ledgerCount();
- const fullRetry=(await fullRpc(progressC,"full payment regression",fullRequest1)).rows[0].payment_entry_id;
+ const fullRetry=(await fullRpc(progressC,"",fullRequest1)).rows[0].payment_entry_id;
  assert.equal(fullRetry,full,"full-payment retry must return the original payment ID");
 await assert.rejects(()=>fullRpc(progressC,"different full-payment notes",fullRequest1),/SAL_PAYMENT_IDEMPOTENCY_KEY_REUSED/i);
 assert.equal(await ledgerCount(),fullCountAfterFirst,"reusing a full-payment request ID with changed notes must be rejected");
