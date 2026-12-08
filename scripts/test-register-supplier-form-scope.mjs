@@ -8,10 +8,10 @@ const end = source.indexOf("</form></div>}", start);
 assert.notEqual(end, -1, "supplier modal must have a bounded form");
 const modal = source.slice(start, end);
 
-assert.match(modal, /value=\\{supplierForm\\.business_name\\}/);
-assert.match(modal, /value=\\{supplierForm\\.contract_start\\}/);
-assert.match(modal, /value=\\{supplierForm\\.contract_end\\}/);
-assert.doesNotMatch(modal, /workForm\\./, "supplier modal must not read or mutate work form state");
-assert.doesNotMatch(modal, /funds\\.filter/, "supplier modal must not render work-fund options");
+assert.match(modal, /value=\{supplierForm\.business_name\}/);
+assert.match(modal, /value=\{supplierForm\.contract_start\}/);
+assert.match(modal, /value=\{supplierForm\.contract_end\}/);
+assert.doesNotMatch(modal, /workForm\./, "supplier modal must not read or mutate work form state");
+assert.doesNotMatch(modal, /funds\.filter/, "supplier modal must not render work-fund options");
 
 console.log("Register supplier form scope regression: PASS");
