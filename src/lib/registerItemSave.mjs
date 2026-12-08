@@ -53,10 +53,6 @@ export async function saveRegisterItem({client,workspaceId,condominiumId,payload
   if(!writeError&&matches(writeResponse?.data,payload,pending.id)){
     return{status:"persisted",id:pending.id,reconciled:false,cleanupPending:!clearPending(store,key,pending.id)};
   }
-  if(writeError&&definitive(writeError)){
-    clearPending(store,key,pending.id);
-    throw writeError;
-  }
   let read;
   try{read=await client.from("condominium_register_items").select("*").eq("id",pending.id).eq("workspace_id",workspaceId).eq("condominium_id",condominiumId).maybeSingle();}
   catch(error){throw fail("REGISTER_ITEM_OUTCOME_UNKNOWN","Esito dell'inserimento non verificabile. Token conservato: riprovare con gli stessi dati.",error);}
@@ -64,6 +60,10 @@ export async function saveRegisterItem({client,workspaceId,condominiumId,payload
   if(read?.data){
     if(!matches(read.data,payload,pending.id))throw fail("REGISTER_ITEM_ID_CONFLICT","Identificativo già presente con dati differenti. Verifica manuale necessaria.");
     return{status:"persisted",id:pending.id,reconciled:true,cleanupPending:!clearPending(store,key,pending.id)};
+  }
+  if(writeError&&definitive(writeError)){
+    clearPending(store,key,pending.id);
+    throw writeError;
   }
   throw fail("REGISTER_ITEM_OUTCOME_UNKNOWN","Inserimento non confermato. Token conservato per un retry sicuro con gli stessi dati.",writeError);
 }
