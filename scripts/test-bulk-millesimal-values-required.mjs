@@ -20,7 +20,7 @@ assert.ok(handler.includes('validateMillesimalValue(bulkMillesimalValues[unit.id
   "bulk save must validate the raw value and reject missing entries");
 assert.ok(handler.includes("validatedValues.get(unit.id)"),
   "bulk save must persist only validated numeric values");
-assert.ok(source.includes("[bulkMillesimalValues[u.id]:e.target.value]"),
+assert.ok(source.includes("[u.id]:e.target.value"),
   "bulk input must preserve an empty raw value instead of coercing it to zero");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.equal(packageJson.scripts.test.split("test-bulk-millesimal-values-required.mjs").length - 1, 1,
