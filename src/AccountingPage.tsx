@@ -14,6 +14,7 @@ import { calculateRendicontoUnitBalances } from "./lib/accountingRendicontoUnitB
 import { millesimalTableScopeMatchesUnit } from "./lib/millesimalTableScope.mjs";
 import { persistFiscalYearRecord } from "./lib/fiscalYearSave.mjs";
 import { validateAiAllocationProposalRows } from "./lib/aiAllocationProposalValidation.mjs";
+import { validateMillesimalValue } from "./lib/millesimalValueValidation.mjs";
 
 type Condominium = {
   id: number;
