@@ -117,7 +117,12 @@ assert.ok(importer.includes("prepared.errors.length"), "the real importer must r
 assert.ok(importer.includes(".upsert(prepared.rows"), "the real importer must upsert only the prepared all-valid batch");
 assert.ok(importer.indexOf("prepared.errors.length") < importer.indexOf(".upsert(prepared.rows"), "validation must precede the database write");
 assert.ok(!importer.includes("parseCsvLine"), "the ambiguous dual-separator parser must be removed");
-assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d)"), "ordinary installment date validation must use a real digit matcher");
+const installmentHandlerStart = accountingSource.indexOf("async function generateInstallmentsFromAllocation");
+const installmentHandlerEnd = accountingSource.indexOf("async function saveAllocation", installmentHandlerStart);
+assert.ok(installmentHandlerStart >= 0 && installmentHandlerEnd > installmentHandlerStart, "installment generation handler must exist");
+const installmentHandler = accountingSource.slice(installmentHandlerStart, installmentHandlerEnd);
+assert.ok(installmentHandler.includes("isValidISOCalendarDate(d)"), "ordinary installment date validation must use the shared real-calendar validator");
+assert.ok(installmentHandler.indexOf("isValidISOCalendarDate(d)") < installmentHandler.indexOf('supabase.rpc("generate_installments_from_allocations_schedule"'), "real-calendar validation must precede installment generation RPC");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.start_date)"), "fiscal-year start date validation must use a real digit matcher");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.end_date)"), "fiscal-year end date validation must use a real digit matcher");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || (i > 0"), "allocation due-date validation must use a real digit matcher");
