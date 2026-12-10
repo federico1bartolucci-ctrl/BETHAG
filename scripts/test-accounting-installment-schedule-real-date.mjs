@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { isValidISOCalendarDate } from "../src/lib/isoCalendarDate.mjs";
 
-const legacyShapeOnlyGuard = /^\\d{4}-\\d{2}-\\d{2}$/;
+const legacyShapeOnlyGuard = /^\d{4}-\d{2}-\d{2}$/;
 assert.equal(legacyShapeOnlyGuard.test("2026-02-31"), true, "old shape-only guard accepted an impossible date");
 assert.equal(legacyShapeOnlyGuard.test("2026-04-31"), true, "old shape-only guard accepted an impossible month/day combination");
 
