@@ -125,7 +125,8 @@ assert.ok(installmentHandler.includes("isValidISOCalendarDate(d)"), "ordinary in
 assert.ok(installmentHandler.indexOf("isValidISOCalendarDate(d)") < installmentHandler.indexOf('supabase.rpc("generate_installments_from_allocations_schedule"'), "real-calendar validation must precede installment generation RPC");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.start_date)"), "fiscal-year start date validation must use a real digit matcher");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.end_date)"), "fiscal-year end date validation must use a real digit matcher");
-const allocationDatesGuard = accountingSource.slice(accountingSource.indexOf("async function generateInstallmentsFromAllocation"), accountingSource.indexOf("async function saveAllocation", accountingSource.indexOf("async function generateInstallmentsFromAllocation")));\nassert.ok(allocationDatesGuard.includes("isValidISOCalendarDate(d)"), "allocation due-date validation must use the shared real-calendar validator");
+const allocationDatesGuard = accountingSource.slice(accountingSource.indexOf("async function generateInstallmentsFromAllocation"), accountingSource.indexOf("async function saveAllocation", accountingSource.indexOf("async function generateInstallmentsFromAllocation")));
+assert.ok(allocationDatesGuard.includes("isValidISOCalendarDate(d)"), "allocation due-date validation must use the shared real-calendar validator");
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.ok(packageJson.scripts.test.includes("test-consumption-csv-parser.mjs"), "runtime regression must be wired into npm test");
