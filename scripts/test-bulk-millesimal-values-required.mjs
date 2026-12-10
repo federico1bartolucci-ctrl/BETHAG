@@ -26,6 +26,8 @@ assert.ok(source.includes('value={bulkMillesimalValues[u.id]??""}'),
   "unassigned bulk inputs must remain visibly blank until the user enters a value");
 assert.ok(source.includes("[u.id]:e.target.value"),
   "bulk input must preserve an empty raw value instead of coercing it to zero");
+assert.ok(source.includes('initial[u.id]=existing ? String(existing.value) : ""'),
+  "opening the bulk form must leave units without saved quotas blank");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.equal(packageJson.scripts.test.split("test-bulk-millesimal-values-required.mjs").length - 1, 1,
   "bulk millesimal regression must run exactly once in npm test");
