@@ -21,7 +21,7 @@ const scope = {
   progressId: "55555555-5555-4555-8555-555555555555",
   amount: 125.50, createId: () => "66666666-6666-4666-8666-666666666666",
 };
-for (const entryDate of invalid.slice(0, 10)) {
+for (const entryDate of invalid) {
   assert.throws(
     () => getOrCreateSalPaymentRequestId({ ...scope, entryDate }),
     error => error.code === "SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID",
