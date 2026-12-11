@@ -8,11 +8,21 @@ function requestError(code, message, cause) {
 function requestStorageKey(workspaceId, actorId, progressId) {
   return REQUEST_KEY_PREFIX + workspaceId + ":" + actorId + ":" + progressId;
 }
+export function isValidSalCalendarDate(value) {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1];
+}
 function buildFingerprint({ workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes = "" }) {
   for (const value of [workspaceId, actorId, condominiumId, workId, progressId, entryDate]) {
     if (typeof value !== "string" || !value.trim()) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Contesto del pagamento SAL incompleto.");
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
+  if (!isValidSalCalendarDate(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
   if (typeof notes !== "string") throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Note del pagamento SAL non valide.");
   const numericAmount = Number(amount), amountCents = Math.round(numericAmount * 100);
   if (!Number.isFinite(numericAmount) || amountCents <= 0 || !Number.isSafeInteger(amountCents) || Math.abs(numericAmount - amountCents / 100) > 0.000001) {
