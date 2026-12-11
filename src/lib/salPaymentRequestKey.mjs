@@ -8,11 +8,21 @@ function requestError(code, message, cause) {
 function requestStorageKey(workspaceId, actorId, progressId) {
   return REQUEST_KEY_PREFIX + workspaceId + ":" + actorId + ":" + progressId;
 }
+export function isValidSalCalendarDate(value) {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1];
+}
 function buildFingerprint({ workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes = "" }) {
   for (const value of [workspaceId, actorId, condominiumId, workId, progressId, entryDate]) {
     if (typeof value !== "string" || !value.trim()) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Contesto del pagamento SAL incompleto.");
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
+  if (!isValidSalCalendarDate(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
   if (typeof notes !== "string") throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Note del pagamento SAL non valide.");
   const numericAmount = Number(amount), amountCents = Math.round(numericAmount * 100);
   if (!Number.isFinite(numericAmount) || amountCents <= 0 || !Number.isSafeInteger(amountCents) || Math.abs(numericAmount - amountCents / 100) > 0.000001) {
@@ -89,7 +99,6 @@ export function getSalPaymentRequestLockManager() {
     return null;
   }
 }
-
 export async function invokeSalPaymentRpcWithIdempotency({
   storage, lockManager = getSalPaymentRequestLockManager(),
   workspaceId, actorId, condominiumId, workId, progressId,
@@ -97,40 +106,27 @@ export async function invokeSalPaymentRpcWithIdempotency({
 }) {
   if (typeof invoke !== "function") throw new TypeError("SAL payment RPC invoker is required.");
   if (!lockManager || typeof lockManager.request !== "function") {
-    throw requestError(
-      "SAL_PAYMENT_LOCK_UNAVAILABLE",
-      "Blocco multi-scheda non disponibile: pagamento SAL interrotto per evitare duplicati.",
-    );
+    throw requestError("SAL_PAYMENT_LOCK_UNAVAILABLE", "Blocco multi-scheda non disponibile: pagamento SAL interrotto per evitare duplicati.");
   }
-
-  // localStorage get/set is not an atomic compare-and-set. Hold an origin-wide
-  // exclusive Web Lock from token lookup through definitive RPC outcome so two
-  // tabs cannot mint different request IDs for the same SAL concurrently.
   const lockName = requestStorageKey(workspaceId, actorId, progressId);
   return lockManager.request(lockName, { mode: "exclusive" }, async () => {
-    const requestId = getOrCreateSalPaymentRequestId({
-      storage, workspaceId, actorId, condominiumId, workId, progressId,
-      entryDate, amount, notes, createId,
-    });
+    const requestId = getOrCreateSalPaymentRequestId({ storage, workspaceId, actorId, condominiumId, workId, progressId, entryDate, amount, notes, createId });
     let response;
     try {
       response = await invoke(requestId);
     } catch (error) {
       if (isDefinitiveSalPaymentRpcRejection(error)) {
-        clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
-        throw error;
+        clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId }); throw error;
       }
       throw ambiguousOutcome(error);
     }
     if (response?.error) {
       if (isDefinitiveSalPaymentRpcRejection(response.error)) {
-        clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
-        throw response.error;
+        clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId }); throw response.error;
       }
       throw ambiguousOutcome(response.error);
     }
-    const paymentEntryId = typeof response?.data === "string" && response.data.trim()
-      ? response.data : null;
+    const paymentEntryId = typeof response?.data === "string" && response.data.trim() ? response.data : null;
     if (!paymentEntryId) throw ambiguousOutcome(new Error("RPC response did not confirm a payment entry ID."));
     const requestKeyCleared = clearSalPaymentRequestId({ storage, workspaceId, actorId, progressId, requestId });
     return { paymentEntryId, requestId, requestKeyCleared };
