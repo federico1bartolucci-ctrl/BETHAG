@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { getOrCreateSalPaymentRequestId, isValidSalCalendarDate } from "../src/lib/salPaymentRequestKey.mjs";
 
 const valid = ["2024-02-29", "2026-02-28", "2026-04-30", "2000-02-29"];
-const invalid = ["2026-02-31", "2026-04-31", "2025-02-29", "1900-02-29", "2026-13-01", "2026-00-10", "2026-01-00", "2026-2-01", "2026-01-1", "2026-01-01T00:00:00Z", null, 20260101];
+const invalid = ["2026-02-31", "2026-04-31", "2025-02-29", "1900-02-29", "2026-13-01", "2026-00-10", "2026-01-00", "2026-2-01", "2026-01-1", "2026-01-01T00:00:00Z", "0000-02-29", null, 20260101];
 for (const value of valid) assert.equal(isValidSalCalendarDate(value), true, String(value));
 for (const value of invalid) assert.equal(isValidSalCalendarDate(value), false, String(value));
 
