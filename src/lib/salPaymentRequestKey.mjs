@@ -22,7 +22,7 @@ function buildFingerprint({ workspaceId, actorId, condominiumId, workId, progres
   for (const value of [workspaceId, actorId, condominiumId, workId, progressId, entryDate]) {
     if (typeof value !== "string" || !value.trim()) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Contesto del pagamento SAL incompleto.");
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
+  if (!isValidSalCalendarDate(entryDate)) throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Data del pagamento SAL non valida.");
   if (typeof notes !== "string") throw requestError("SAL_PAYMENT_REQUEST_ARGUMENTS_INVALID", "Note del pagamento SAL non valide.");
   const numericAmount = Number(amount), amountCents = Math.round(numericAmount * 100);
   if (!Number.isFinite(numericAmount) || amountCents <= 0 || !Number.isSafeInteger(amountCents) || Math.abs(numericAmount - amountCents / 100) > 0.000001) {
