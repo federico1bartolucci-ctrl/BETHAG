@@ -83,7 +83,7 @@ try {
   assert.equal(await summary(work), 70, "inserting a valid intermediate snapshot must preserve the latest summary");
   const beforeAboveNext = await count(work);
   await assert.rejects(
-    () => createSal(work, 6, "2026-02-20", 65),
+    () => createSal(work, 6, "2026-02-20", 75),
     /percentuale del SAL non può superare il SAL successivo/i,
   );
   assert.equal(await count(work), beforeAboveNext, "an intermediate snapshot above its next chronological neighbour must not be inserted");
