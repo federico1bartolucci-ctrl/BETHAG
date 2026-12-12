@@ -29,7 +29,7 @@ function clearPending(storage,key,id){
 }
 function definitive(error){
   const code=error?.code;
-  return typeof code==="string"&&/^[0-9A-Z]{5}$/.test(code)&&code!=="40003"&&code!=="08007"&&!["08","40","53","57","58"].includes(code.slice(0,2));
+  return typeof code==="string"&&/^[0-9A-Z]{5}$/.test(code)&&code!=="23505"&&code!=="40003"&&code!=="08007"&&!["08","40","53","57","58"].includes(code.slice(0,2));
 }
 export async function saveRegisterItem({client,workspaceId,condominiumId,payload,storage,createId}){
   if(!client?.auth?.getSession||!client?.from||typeof workspaceId!=="string"||!workspaceId||typeof condominiumId!=="string"||!condominiumId||payload?.workspace_id!==workspaceId||payload?.condominium_id!==condominiumId||typeof payload?.title!=="string"||!payload.title.trim())throw fail("REGISTER_ITEM_ARGUMENTS_INVALID","Dati o contesto della voce del registro non validi.");
