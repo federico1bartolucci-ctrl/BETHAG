@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const source = await readFile(new URL("../src/AccountingPage.tsx", import.meta.url), "utf8");
+const aiStart = source.indexOf("const duplicateAIUnitIds = sourceRows");
+const aiEnd = source.indexOf("if (extractedRows.length && sourceRows.length !== extractedRows.length)", aiStart);
+assert.ok(aiStart >= 0 && aiEnd > aiStart);
+assert.match(source.slice(aiStart, aiEnd), /ids\.indexOf\(id\) !== index/);
+const saveStart = source.indexOf("const duplicateIntakeUnitIds = allocationIntakeForm.rows");
+const saveEnd = source.indexOf('if (allocationIntakeForm.source === "AI")', saveStart);
+assert.ok(saveStart >= 0 && saveEnd > saveStart);
+assert.match(source.slice(saveStart, saveEnd), /ids\.indexOf\(id\) !== index/);
+const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+assert.ok(packageJson.scripts.test.includes("test-allocation-intake-duplicate-units.mjs"));
+console.log("Allocation intake duplicate-unit regression checks passed.");
