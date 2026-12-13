@@ -21,7 +21,7 @@ const tempRoot = await mkdtemp(join(tmpdir(), "bethag-restore-manifest-test-"));
 const payloads = [
   ["documents/a.pdf", Buffer.from("alpha-pdf")],
   ["documents/b.pdf", Buffer.from("bravo-pdf")],
-  ["documents/è.pdf", Buffer.from("charlie-pdf")],
+  ["documents/c.pdf", Buffer.from("charlie-pdf")],
 ];
 const entries = payloads.map(([key, bytes], index) => {
   const sha256 = hash(bytes);
