@@ -58,7 +58,7 @@ assert.throws(() => mapRegisterDocumentRows([null]), /malformed PostgREST row/);
 
 const source = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 assert.ok(source.includes('import { mapRegisterDocumentRows } from "./lib/registerDocumentRows.mjs";'));
-assert.ok(source.includes("setDocuments(mapRegisterDocumentRows(e.data??[]))"));
+assert.ok(source.includes("setDocuments(mapRegisterDocumentRows(e))"));
 assert.ok(source.includes("documents.filter(d=>d.condominiumId===dbId)"));
 assert.ok(source.includes("desiredDocumentIds:linkedDocumentIds"), "the selected legacy IDs must flow to the atomic link-replacement helper");
 const linkHelper = await readFile(new URL("../src/lib/workDocumentLinks.mjs", import.meta.url), "utf8");
