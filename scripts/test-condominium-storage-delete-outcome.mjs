@@ -510,7 +510,6 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
 {
   const backend = await readFile(new URL("../src/lib/bethagBackend.ts", import.meta.url), "utf8");
   const deletion = await readFile(new URL("../src/lib/condominiumStorageDeletion.mjs", import.meta.url), "utf8");
-  const upload = await readFile(new URL("../src/lib/documentStorageUpload.js", import.meta.url), "utf8");
   const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const deletionMigration = await readFile(new URL("../supabase/rebuild/proposed-forward-migrations/20261201190000_atomic_condominium_delete_storage_snapshot.sql", import.meta.url), "utf8");
@@ -533,9 +532,10 @@ const uuid = (value) => "00000000-0000-4000-8000-" + BigInt(value).toString(16).
   assert.equal(backendBody.includes('rpc("delete_condominium"'), false,
     "the Storage-aware path must not use the legacy void deletion RPC");
 
-  assert.match(upload, /export function getUnconfirmedStorageRemovalPaths/);
-  assert.match(deletion, /import\s*\{\s*getUnconfirmedStorageRemovalPaths\s*\}\s*from\s*["']\.\/documentStorageUpload\.js["']/);
-  assert.match(deletion, /getUnconfirmedStorageRemovalPaths\(result\?\.data,\s*batch\)/);
+  assert.match(deletion, /function getUnconfirmedStorageRemovalPaths\(data, batch\)/);
+  assert.doesNotMatch(deletion, /documentStorageUpload\.js/,
+    "Storage deletion confirmation must not depend on the removed legacy upload module");
+  assert.match(deletion, /getUnconfirmedStorageRemovalPaths\(response\?\.data,\s*claim\.paths\)/);
   assert.match(main, /deletionOutcome\s*=\s*await deleteCondominiumBackend/);
   assert.match(main, /if\s*\(deletionOutcome\s*&&\s*!deletionOutcome\.storageDeleted\)/);
   assert.match(main, /setCondominiums\(\(current\)\s*=>\s*current\.filter/);
