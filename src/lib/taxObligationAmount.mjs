@@ -3,5 +3,8 @@ export function taxObligationAmountInputValue(value) {
 }
 
 export function parseTaxObligationAmount(value) {
-  return value === "" ? null : Number(value);
+  if (value == null || (typeof value === "string" && value.trim() === "")) {
+    return null;
+  }
+  return Number(value);
 }
