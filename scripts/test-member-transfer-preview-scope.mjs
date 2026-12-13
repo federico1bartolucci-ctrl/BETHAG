@@ -16,6 +16,34 @@ const allocationScopeTrigger = extractFunction("validate_condominium_expense_all
 
 const migrationPath = "supabase/rebuild/drafts/20261125040000_scope_member_transfer_preview_by_workspace_and_condominium.sql";
 const migrationSql = await readFile(migrationPath, "utf8");
+
+const backendSource = await readFile("src/lib/bethagBackend.ts", "utf8");
+const previewStart = backendSource.indexOf("export async function previewCondominiumMemberTransfer(");
+const snapshotStart = backendSource.indexOf("export async function getMemberTransferAccountingSnapshot(", previewStart);
+const closeStart = backendSource.indexOf("export async function closeCondominiumMemberTransfer(", snapshotStart);
+assert.ok(previewStart >= 0 && snapshotStart > previewStart && closeStart > snapshotStart,
+  "client-side member transfer helper boundaries must exist");
+const previewClient = backendSource.slice(previewStart, snapshotStart);
+const snapshotClient = backendSource.slice(snapshotStart, closeStart);
+for (const expected of [
+  'if (typeof workspaceId !== "string" || !workspaceId.trim())',
+  '.select("id, condominium_id, unit_id, condominiums!inner(workspace_id)")',
+  '.eq("condominiums.workspace_id", workspaceId)',
+  '.eq("unit_id", unitId)',
+  '.eq("legacy_id", outgoingMemberLegacyId)',
+]) assert.ok(previewClient.includes(expected), "preview client lookup must be scoped: " + expected);
+assert.ok(previewClient.includes("member.unit_id !== unitId"),
+  "preview must fail closed when the resolved member does not belong to the requested unit");
+for (const expected of [
+  'if (typeof workspaceId !== "string" || !workspaceId.trim())',
+  '.select("id, condominium_id, condominiums!inner(workspace_id)")',
+  '.eq("condominiums.workspace_id", workspaceId)',
+  '.eq("legacy_id", outgoingMemberLegacyId)',
+  '.eq("workspace_id", workspaceId)',
+  '.eq("condominium_id", member.condominium_id)',
+  '.eq("outgoing_member_id", member.id)',
+]) assert.ok(snapshotClient.includes(expected), "accounting snapshot client lookup must be scoped: " + expected);
+
 assert.ok(migrationSql.includes("CREATE OR REPLACE FUNCTION public.preview_condominium_member_transfer("));
 
 const ids = {

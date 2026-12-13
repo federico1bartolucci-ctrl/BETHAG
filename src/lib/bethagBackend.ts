@@ -1396,13 +1396,19 @@ export async function previewCondominiumMemberTransfer(
   transferDate: string
 ) {
   if (!supabase) throw new Error("Supabase non configurato.");
+  if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error("Workspace non disponibile.");
+  if (typeof unitId !== "string" || !unitId.trim()) throw new Error("Unità non disponibile.");
   const { data: member, error: memberError } = await supabase
     .from("condominium_members")
-    .select("id")
+    .select("id, condominium_id, unit_id, condominiums!inner(workspace_id)")
+    .eq("condominiums.workspace_id", workspaceId)
+    .eq("unit_id", unitId)
     .eq("legacy_id", outgoingMemberLegacyId)
     .maybeSingle();
   if (memberError) throw memberError;
-  if (!member?.id) throw new Error("Proprietario uscente non trovato sul server.");
+  if (!member?.id || !member?.condominium_id || member.unit_id !== unitId) {
+    throw new Error("Proprietario uscente non trovato nell'unità e nel workspace indicati.");
+  }
   const { data, error } = await supabase.rpc("preview_condominium_member_transfer", {
     p_unit_id: unitId,
     p_outgoing_member_id: member.id,
@@ -1417,23 +1423,27 @@ export async function getMemberTransferAccountingSnapshot(
   outgoingMemberLegacyId: number
 ) {
   if (!supabase) throw new Error("Supabase non configurato.");
+  if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error("Workspace non disponibile.");
   const { data: member, error: memberError } = await supabase
     .from("condominium_members")
-    .select("id")
+    .select("id, condominium_id, condominiums!inner(workspace_id)")
+    .eq("condominiums.workspace_id", workspaceId)
     .eq("legacy_id", outgoingMemberLegacyId)
     .maybeSingle();
   if (memberError) throw memberError;
-  if (!member?.id) throw new Error("Proprietario uscente non trovato sul server.");
+  if (!member?.id || !member?.condominium_id) throw new Error("Proprietario uscente non trovato nel workspace.");
 
   const { data: transfer, error: transferError } = await supabase
     .from("condominium_member_transfers")
     .select("id, status, transfer_date")
+    .eq("workspace_id", workspaceId)
+    .eq("condominium_id", member.condominium_id)
     .eq("outgoing_member_id", member.id)
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
   if (transferError) throw transferError;
-  if (!transfer?.id) throw new Error("Nessun subentro contabile associato a questo proprietario.");
+  if (!transfer?.id) throw new Error("Nessun subentro contabile associato a questo proprietario nel workspace.");
 
   const { data, error } = await supabase.rpc("get_member_transfer_accounting_snapshot", {
     p_transfer_id: transfer.id,
