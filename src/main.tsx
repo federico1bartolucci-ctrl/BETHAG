@@ -8,6 +8,7 @@ import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase
 import { loadPortalRegistrationRequests } from "./lib/portalRegistrationRequestPagination";
 import { getPortalRegistrationRequestWorkspaceView } from "./lib/portalRegistrationRequestWorkspaceState";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
+import { saveDocumentWithStorage } from "./lib/documentSaveFlow.mjs";
 import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
 import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
@@ -26,7 +27,7 @@ import { prepareBackupAdminProfileRestore } from "./lib/backupProfileRestoreScop
 import { getAuthoritativeEntitlementSubscription, getClientUnlockedAddons, hasAddon, hasEntitlement, hasFeature, isServerManagedAddon } from "./lib/subscription-entitlements.js";
 import { applyWorkspacePlanSnapshot } from "./lib/workspace-plan-snapshot.js";
 import { analyzeCondominiumDocumentsWithAI,
-  analyzeCondominiumStoredDocumentsWithAI, storeWorkspaceDocuments, deleteWorkspaceStoredFile, analyzeWorkspaceDocumentsWithAI,
+  analyzeCondominiumStoredDocumentsWithAI, storeWorkspaceDocuments, deleteWorkspaceStoredFile, saveWorkspaceDocumentRecord, analyzeWorkspaceDocumentsWithAI,
   analyzeWorkspaceStoredDocumentsWithAI, storeCondominiumDocuments, claimFirstWorkspaceAdmin, confirmCondominiumCreationIntake, createCondominiumCreationIntake, deleteCondominium as deleteCondominiumBackend, deleteCondominiumMember as deleteCondominiumMemberBackend, deleteCondominiumUnit as deleteCondominiumUnitBackend, deletePortalMember as deletePortalMemberBackend, deleteCondominiumWork as deleteCondominiumWorkBackend, saveCondominiumWorkProgress as saveCondominiumWorkProgressBackend, syncCondominiumWorkDocuments as syncCondominiumWorkDocumentsBackend, recordCondominiumWorkEvent as recordCondominiumWorkEventBackend, reconcileCondominiumWork as reconcileCondominiumWorkBackend, confirmCondominiumInvoice as confirmCondominiumInvoiceBackend, deleteWorkspaceRecord as deleteWorkspaceRecordBackend, saveCondominiumMember as saveCondominiumMemberBackend, confirmCondominiumMemberTransfer as confirmCondominiumMemberTransferBackend, previewCondominiumMemberTransfer as previewCondominiumMemberTransferBackend, getMemberTransferAccountingSnapshot as getMemberTransferAccountingSnapshotBackend, closeCondominiumMemberTransfer as closeCondominiumMemberTransferBackend, saveCondominiumUnit as saveCondominiumUnitBackend, getActiveWorkspaceId, getWorkspacePlan, loadBackendState, archiveCondominium as archiveCondominiumBackend, restoreCondominium as restoreCondominiumBackend, saveCondominium as saveCondominiumBackend, syncBackendState, updateCondominiumRequestStatus } from "./lib/bethagBackend";
 
 /* =========================================================
@@ -4446,9 +4447,7 @@ function App() {
     ])) return;
 
     if (!documentForm.name.trim()) {
-      alert(
-        "Inserisci il nome del documento."
-      );
+      alert("Inserisci il nome del documento.");
       return;
     }
 
@@ -4466,55 +4465,57 @@ function App() {
       return;
     }
 
+    const workspaceId = profile.workspaceId;
+    const documentId = selectedDocument?.id ?? makeId();
     let documentData: DocumentItem = {
       ...documentForm,
+      id: documentId,
       name: documentForm.name.trim(),
       size: selectedFileName ? documentForm.size || "File locale" : documentForm.size,
     };
 
-    if (selectedDocumentFile && supabaseConfigured && profile.workspaceId) {
+    if (supabaseConfigured) {
+      if (!workspaceId) {
+        alert("Workspace attivo non disponibile. Il documento non è stato salvato.");
+        return;
+      }
+
       try {
-        const stored = await storeWorkspaceDocuments(profile.workspaceId, [selectedDocumentFile], documentForm.condominiumId);
-        const uploaded = stored[0];
-        documentData = {
-          ...documentData,
-          storagePath: uploaded?.path ?? "",
-          fileSizeBytes: selectedDocumentFile.size,
-          mimeType: selectedDocumentFile.type || "application/octet-stream",
-        };
+        const result = await saveDocumentWithStorage({
+          document: documentData,
+          previousDocument: selectedDocument,
+          file: selectedDocumentFile,
+          uploadFiles: (files) => storeWorkspaceDocuments(workspaceId, files, documentForm.condominiumId),
+          persistDocument: (item, previousDocument) => saveWorkspaceDocumentRecord(workspaceId, item, previousDocument),
+          deleteStoredFile: deleteWorkspaceStoredFile,
+        });
+        documentData = result.document;
+        if (result.cleanupWarning) {
+          console.warn("BETHAG previous document file cleanup incomplete", result.cleanupWarning);
+          alert(result.cleanupWarning);
+        }
       } catch (error: any) {
-        alert(error?.message || "Impossibile memorizzare il file.");
+        alert(error?.message || "Impossibile salvare il documento.");
         return;
       }
     }
 
-    if (selectedDocument) {
-      setDocuments((current) =>
-        current.map((item) =>
-          item.id === selectedDocument.id
-            ? {
-                ...documentData,
-                id: selectedDocument.id,
-              }
-            : item
-        )
-      );
-    } else {
-      setDocuments((current) => [
-        {
-          ...documentData,
-          id: makeId(),
-        },
-        ...current,
-      ]);
+    const nextDocuments = selectedDocument
+      ? documents.map((item) => item.id === selectedDocument.id ? documentData : item)
+      : [documentData, ...documents];
+
+    if (supabaseConfigured && workspaceId) {
+      backendSyncSnapshot.current = {
+        ...(backendSyncSnapshot.current ?? currentBackendSyncState()),
+        documents: nextDocuments,
+      };
     }
+    setDocuments(nextDocuments);
 
     setDocumentForm({
       ...emptyDocument,
-      condominiumId:
-        condominiums[0]?.id || 0,
+      condominiumId: condominiums[0]?.id || 0,
     });
-
     setSelectedDocument(null);
     setSelectedFileName("");
     setSelectedDocumentFile(null);
