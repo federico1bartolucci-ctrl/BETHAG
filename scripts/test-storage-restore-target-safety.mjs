@@ -120,7 +120,7 @@ const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.match(restoreScript, /SUPABASE_QA_S3_ENDPOINT/);
 assert.match(restoreScript, /assertSafeRestoreTarget/);
 const safetyCall = restoreScript.indexOf("assertSafeRestoreTarget({");
-const cloudflareLookup = restoreScript.indexOf("await fetch(metadataUrl");
+const cloudflareLookup = restoreScript.indexOf("await fetchStorageRestoreMetadataWithTimeout(");
 const s3ClientConstruction = restoreScript.indexOf("new S3Client(");
 assert.ok(safetyCall > 0 && safetyCall < cloudflareLookup,
   "Production/QA/recovery endpoint validation must precede the Cloudflare network lookup");
