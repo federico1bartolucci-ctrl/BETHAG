@@ -164,8 +164,7 @@ for (const path of [
 ]) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
   assert.ok(source.includes('import { requestAiProviderJson } from "../_shared/ai-provider-json.js"'));
-  assert.ok(source.includes('requestAiProviderJson(fetch, "https://api.openai.com/v1/files"') ||
-    source.includes('requestAiProviderJson(fetch,"https://api.openai.com/v1/files"'));
+  assert.match(source, /requestAiProviderJson\(\s*(?:fetch|aiProcessingDeadline\.fetch)\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
   assert.ok(source.includes('"upload")'));
   assert.ok(source.includes('"analysis")'));
   assert.doesNotMatch(source, /await\s+(?:upload|openaiResponse|resp)\.json\(\)/,
