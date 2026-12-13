@@ -34,3 +34,5 @@ Both tests are registered exactly once in `npm test`.
 This PR has been rebuilt directly on current `main` after PR #772 was merged as `397d629842559a7845940b005775dc684b95588a`. The nullable-key migration remains under `supabase/rebuild/proposed-forward-migrations`, outside the frozen canonical migration history, and has not been applied.
 
 No QA/Production access or writes. No live Supabase, Storage or R2 calls. No secrets or environment changes. No deployment, reset or manual workflow dispatch.
+
+Exact reconstructed branch head is updated after the current-main integration. Exact-head Build and Baseline Safety are required before merge; prior stacked-head CI is not transferable.
