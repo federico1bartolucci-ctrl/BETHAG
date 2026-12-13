@@ -4,6 +4,8 @@ import RegisterPage from "./RegisterPage";
 import InsurancePoliciesSection from "./InsurancePoliciesSection";
 import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
+import { loadPortalRegistrationRequests } from "./lib/portalRegistrationRequestPagination";
+import { getPortalRegistrationRequestWorkspaceView } from "./lib/portalRegistrationRequestWorkspaceState";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
 import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
@@ -2332,7 +2334,7 @@ function App() {
   });
   const [condominiumMembers, setCondominiumMembers] = useState<CondominiumMember[]>(() => load(KEYS.condominiumMembers, initialCondominiumMembers));
   const [condominiumRequests, setCondominiumRequests] = useState<CondominiumRequest[]>(() => load(KEYS.condominiumRequests, initialCondominiumRequests));
-  const [registrationRequests, setRegistrationRequests] = useState<PortalRegistrationRequest[]>([]);
+  const [registrationRequestState, setRegistrationRequestState] = useState<{ workspaceId: string; requests: PortalRegistrationRequest[]; error: string | null }>({ workspaceId: "", requests: [], error: null });
   const [requiresPasswordSetup, setRequiresPasswordSetup] = useState(false);
   const [profile, setProfile] =
     useState<AdminProfile>(() => {
@@ -2349,6 +2351,10 @@ function App() {
           makeWorkspaceId(),
       };
     });
+
+  const registrationRequestView = getPortalRegistrationRequestWorkspaceView(registrationRequestState, profile.workspaceId);
+  const registrationRequests = registrationRequestView.requests;
+  const registrationRequestsError = registrationRequestView.error;
 
   const [portalMembers, setPortalMembers] =
     useState<PortalMember[]>(
@@ -3043,36 +3049,25 @@ function App() {
   };
 
   useEffect(() => {
-    if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !profile.workspaceId) {
-      setRegistrationRequests([]);
+    const workspaceId = profile.workspaceId;
+    if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !workspaceId) {
+      setRegistrationRequestState({ workspaceId: "", requests: [], error: null });
       return;
     }
     let cancelled = false;
+    setRegistrationRequestState({ workspaceId, requests: [], error: null });
     const loadRegistrationRequests = async () => {
-      const [assigned, unassigned] = await Promise.all([
-        supabase
-          .from("portal_registration_requests")
-          .select("*")
-          .eq("workspace_id", profile.workspaceId)
-          .in("status", ["pending","email_mismatch"])
-          .order("created_at", { ascending: false }),
-        // RLS returns only unassigned requests whose condominium name matches
-        // a condominium managed by this workspace. These requests need manual
-        // resolution when identical names exist across different workspaces.
-        supabase
-          .from("portal_registration_requests")
-          .select("*")
-          .is("workspace_id", null)
-          .in("status", ["pending","email_mismatch"])
-          .order("created_at", { ascending: false }),
-      ]);
-      if (assigned.error || unassigned.error) {
-        console.error("BETHAG portal registration requests load error", assigned.error || unassigned.error);
-        return;
+      try {
+        const requests = await loadPortalRegistrationRequests(supabase, workspaceId);
+        if (!cancelled) setRegistrationRequestState({ workspaceId, requests: requests as PortalRegistrationRequest[], error: null });
+      } catch (error) {
+        console.error("BETHAG portal registration requests load error", error);
+        if (!cancelled) setRegistrationRequestState({
+          workspaceId,
+          requests: [],
+          error: "Impossibile caricare le richieste di registrazione. Aggiorna la pagina e riprova.",
+        });
       }
-      const combined = [...(assigned.data || []), ...(unassigned.data || [])]
-        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-      if (!cancelled) setRegistrationRequests(combined as PortalRegistrationRequest[]);
     };
     void loadRegistrationRequests();
     return () => { cancelled = true; };
@@ -3133,7 +3128,9 @@ function App() {
       }
       return;
     }
-    setRegistrationRequests((current) => current.filter((item) => item.id !== requestId));
+    setRegistrationRequestState((current) => current.workspaceId === profile.workspaceId
+      ? { ...current, requests: current.requests.filter((item) => item.id !== requestId) }
+      : current);
     try {
       const backend = await loadBackendState(profile.workspaceId);
       setCondominiumMembers(backend.condominiumMembers);
@@ -7983,6 +7980,7 @@ function App() {
               }
               isAdministrator={isAdministrator}
               registrationRequests={registrationRequests}
+              registrationRequestsError={registrationRequestsError}
               condominiumMembers={condominiumMembers}
               onApproveRegistration={approvePortalRegistration}
             />
@@ -9235,6 +9233,7 @@ function Dashboard({
   subscription,
   isAdministrator,
   registrationRequests,
+  registrationRequestsError,
   condominiumMembers,
   onApproveRegistration,
 }: any) {
@@ -9274,6 +9273,12 @@ function Dashboard({
 
       </header>
 
+
+      {isAdministrator && registrationRequestsError && (
+        <div className="portal-registration-error" role="alert">
+          {registrationRequestsError}
+        </div>
+      )}
 
       {isAdministrator && registrationRequests.length > 0 && (
         <PortalRegistrationRequestsPanel
