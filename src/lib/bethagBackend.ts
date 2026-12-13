@@ -1,4 +1,7 @@
 import { supabase } from "./supabase";
+import { runWithTemporaryStorageCleanup } from "./temporaryStorageCleanup.mjs";
+import { uploadTemporaryStorageFiles, assertTemporaryStorageRemoval } from "./temporaryStorageUpload.mjs";
+import { readStorageRetryAfter } from "./storageRetryAfterBridge.mjs";
 import { normalizeOptionalOwnershipShare } from "./memberTransferOwnershipShare.mjs";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { normalizeInvoiceMatchText } from "./invoiceMatchNormalization.mjs";
@@ -2099,34 +2102,48 @@ export async function storeWorkspaceDocuments(
   if (!workspaceId) throw new Error("Workspace non disponibile.");
   if (!files.length) return [];
 
-  const stored: any[] = [];
-  for (const file of files) {
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const pathPrefix = condominiumId ? workspaceId + "/" + condominiumId : workspaceId;
-    const path = pathPrefix + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "-" + safeName;
-    const { error } = await supabase.storage.from("bethag-documents").upload(path, file, {
-      upsert: false,
-      contentType: file.type || "application/octet-stream",
-      cacheControl: "3600",
-    });
-    if (error) throw new Error(`Impossibile memorizzare "${file.name}": ${error.message}`);
-    stored.push({
-      name: file.name,
-      path,
-      type: file.type || "application/octet-stream",
-      size: file.size,
-      lastModified: file.lastModified,
-    });
-  }
-  return stored;
+  return uploadTemporaryStorageFiles(files, {
+    createRecord: (file: File) => {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const pathPrefix = condominiumId ? workspaceId + "/" + condominiumId : workspaceId;
+      const path = pathPrefix + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "-" + safeName;
+      return { name: file.name, path, type: file.type || "application/octet-stream", size: file.size, lastModified: file.lastModified };
+    },
+    uploadFile: async (file: File, record: any) => {
+      return supabase.storage.from("bethag-documents").upload(record.path, file, {
+        upsert: false,
+        contentType: file.type || "application/octet-stream",
+        cacheControl: "3600",
+      }).then(response => {
+        if (response?.error) {
+          const error = new Error(`Impossibile memorizzare "${file.name}": ${response.error.message}`);
+          Object.assign(error, response.error);
+          throw error;
+        }
+        return response;
+      });
+    },
+    removeFile: deleteWorkspaceStoredFile,
+  });
 }
 
 export async function deleteWorkspaceStoredFile(path: string): Promise<void> {
   if (!supabase) throw new Error("Supabase non configurato.");
   if (!path) return;
-  const { error } = await supabase.storage.from("bethag-documents").remove([path]);
-  if (error) throw new Error(`Impossibile eliminare il file memorizzato: ${error.message}`);
+  const response = await supabase.storage.from("bethag-documents").remove([path]);
+  const error = response?.error;
+  const retryAfter = error ? readStorageRetryAfter(error, path) : null;
+  if (error && Number(error.status) !== 404) {
+    const cleanupError = new Error(`Impossibile eliminare il file memorizzato: ${error.message}`);
+    (cleanupError as any).status = error.status;
+    if (retryAfter !== undefined && retryAfter !== null) {
+      (cleanupError as any).retryAfter = retryAfter;
+    }
+    throw cleanupError;
+  }
+  if (!error) assertTemporaryStorageRemoval(response, path);
 }
+
 
 export async function storeCondominiumDocuments(
   workspaceId: string,
@@ -2136,30 +2153,28 @@ export async function storeCondominiumDocuments(
   if (!workspaceId) throw new Error("Workspace non disponibile.");
   if (!files.length) return [];
 
-  const stored: any[] = [];
-  for (const file of files) {
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const path = workspaceId + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "-" + safeName;
-    const { error } = await supabase.storage
-      .from("bethag-documents")
-      .upload(path, file, {
+  return uploadTemporaryStorageFiles(files, {
+    createRecord: (file: File) => {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const path = workspaceId + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "-" + safeName;
+      return { name: file.name, path, type: file.type || "application/octet-stream", size: file.size, lastModified: file.lastModified };
+    },
+    uploadFile: async (file: File, record: any) => {
+      return supabase.storage.from("bethag-documents").upload(record.path, file, {
         upsert: false,
         contentType: file.type || "application/octet-stream",
         cacheControl: "3600",
+      }).then(response => {
+        if (response?.error) {
+          const error = new Error(`Impossibile memorizzare "${file.name}": ${response.error.message}`);
+          Object.assign(error, response.error);
+          throw error;
+        }
+        return response;
       });
-
-    if (error) throw new Error(`Impossibile memorizzare "${file.name}": ${error.message}`);
-
-    stored.push({
-      name: file.name,
-      path,
-      type: file.type || "application/octet-stream",
-      size: file.size,
-      lastModified: file.lastModified,
-    });
-  }
-
-  return stored;
+    },
+    removeFile: deleteWorkspaceStoredFile,
+  });
 }
 
 export async function analyzeWorkspaceStoredDocumentsWithAI(
@@ -2185,22 +2200,18 @@ export async function analyzeWorkspaceDocumentsWithAI(
   if (!workspaceId || !files.length) throw new Error("Workspace o documenti mancanti.");
 
   const stored = await storeWorkspaceDocuments(workspaceId, files);
-  try {
-    return await analyzeWorkspaceStoredDocumentsWithAI(
+  return runWithTemporaryStorageCleanup({
+    stored,
+    analyze: (items: any[]) => analyzeWorkspaceStoredDocumentsWithAI(
       workspaceId,
-      stored.map((item: any) => ({
+      items.map((item: any) => ({
         filename: item.name,
         storagePath: item.path,
         mimeType: item.type,
       }))
-    );
-  } finally {
-    await Promise.all(
-      stored.map((item: any) =>
-        deleteWorkspaceStoredFile(item.path).catch(() => undefined)
-      )
-    );
-  }
+    ),
+    removeFile: deleteWorkspaceStoredFile,
+  });
 }
 
 export async function analyzeCondominiumStoredDocumentsWithAI(
@@ -2226,22 +2237,18 @@ export async function analyzeCondominiumDocumentsWithAI(
   if (!files.length) throw new Error("Nessun documento selezionato.");
 
   const stored = await storeCondominiumDocuments(workspaceId, files);
-  try {
-    return await analyzeCondominiumStoredDocumentsWithAI(
+  return runWithTemporaryStorageCleanup({
+    stored,
+    analyze: (items: any[]) => analyzeCondominiumStoredDocumentsWithAI(
       workspaceId,
-      stored.map((item: any) => ({
+      items.map((item: any) => ({
         filename: item.name,
         storagePath: item.path,
         mimeType: item.type,
       }))
-    );
-  } finally {
-    await Promise.all(
-      stored.map((item: any) =>
-        deleteWorkspaceStoredFile(item.path).catch(() => undefined)
-      )
-    );
-  }
+    ),
+    removeFile: deleteWorkspaceStoredFile,
+  });
 }
 
 

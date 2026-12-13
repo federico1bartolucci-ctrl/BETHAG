@@ -1,3 +1,4 @@
+import { analyzeCondominiumDocumentsByStorageMode } from "./lib/condominiumAiDocumentMode";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AccountingPage from "./AccountingPage";
 import RegisterPage from "./RegisterPage";
@@ -7400,13 +7401,27 @@ function App() {
         storagePath: item.path,
         mimeType: item.type || selectedFiles[index]?.type || "application/octet-stream",
       }));
-      const draft = await analyzeCondominiumStoredDocumentsWithAI(workspaceId, analysisFiles);
+      const draft = await analyzeCondominiumDocumentsByStorageMode(
+        workspaceId,
+        selectedFiles,
+        storageMode,
+        analysisFiles,
+        analyzeCondominiumStoredDocumentsWithAI,
+        analyzeCondominiumDocumentsWithAI,
+      );
 
       if (storageMode === "analysis" && storedDocuments.length) {
         await Promise.all(
           storedDocuments.map((item: any) =>
             deleteWorkspaceStoredFile(item.path).catch(() => undefined)
           )
+        );
+      }
+      const cleanupWarnings = Array.isArray(draft?.cleanupWarnings) ? draft.cleanupWarnings : [];
+      if (cleanupWarnings.length) {
+        alert(
+          "Analisi completata, ma alcuni file temporanei non sono stati rimossi. Verificare la pulizia Storage:\n" +
+          cleanupWarnings.map((item: any) => item.path + ": " + item.error).join("\n")
         );
       }
       setCondominiumAiDraft(draft);
@@ -7432,7 +7447,7 @@ function App() {
         },
         structure: draft.structure ?? {},
         validationErrors: [],
-        warnings: draft.warnings ?? [],
+        warnings: [...(draft.warnings ?? []), ...cleanupWarnings.map((item: any) => `File temporaneo non rimosso: ${item.path} (${item.error})`)],
         notes: storageMode === "analysis"
           ? "Proposta estratta automaticamente senza memorizzazione permanente del file originale."
           : "Proposta estratta automaticamente e documento originale memorizzato.",
