@@ -4,11 +4,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
+import { validateHeaderName, validateHeaderValue } from "node:http";
 
 const MANIFEST_FORMAT = "bethag-storage-backup/v1";
 const MANIFEST_METADATA_FORMAT = "bethag-storage-backup-v1";
 const DEFAULT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024;
+const MAX_JSON_NESTED_DEPTH = 64;
 const PARSER_CHUNK_BYTES = 16 * 1024;
 const OBJECT_PREFIX = "backups/objects/";
 
@@ -26,7 +28,7 @@ function scanStringEnd(buffer, start, final) {
   if (final) throw new Error("Manifest contains an unterminated JSON string");
   return null;
 }
-function scanValueEnd(buffer, start, final) {
+function scanValueEnd(buffer, start, final, maxNestedDepth = MAX_JSON_NESTED_DEPTH) {
   const first = buffer[start];
   if (first === "\"") return scanStringEnd(buffer, start, final);
   if (first === "{" || first === "[") {
@@ -42,8 +44,14 @@ function scanValueEnd(buffer, start, final) {
         continue;
       }
       if (char === "\"") { inString = true; continue; }
-      if (char === "{") stack.push("}");
-      else if (char === "[") stack.push("]");
+      if (char === "{" || char === "[") {
+        // Bound delimiter-stack growth while isolating the entry, before the
+        // later structural scan can reject excessive nesting.
+        if (stack.length > maxNestedDepth) {
+          throw new Error("Manifest value exceeds the maximum JSON nesting depth during streaming scan");
+        }
+        stack.push(char === "{" ? "}" : "]");
+      }
       else if (char === "}" || char === "]") {
         if (stack.pop() !== char) throw new Error("Manifest contains mismatched JSON delimiters");
         if (stack.length === 0) return index + 1;
@@ -57,6 +65,113 @@ function scanValueEnd(buffer, start, final) {
     if (char === "," || char === "]" || char === "}" || isJsonWhitespace(char)) return index;
   }
   return final ? buffer.length : null;
+}
+
+
+function assertNoDuplicateJsonObjectKeys(jsonText) {
+  let position = 0;
+  const maxDepth = MAX_JSON_NESTED_DEPTH;
+
+  function skipWhitespace() {
+    while (position < jsonText.length && isJsonWhitespace(jsonText[position])) position += 1;
+  }
+
+  function parseString() {
+    const end = scanStringEnd(jsonText, position, true);
+    const value = JSON.parse(jsonText.slice(position, end));
+    position = end;
+    return value;
+  }
+
+  function parseValue(depth) {
+    if (depth > maxDepth) {
+      throw new Error("Manifest object entry exceeds the maximum JSON nesting depth");
+    }
+    skipWhitespace();
+    const char = jsonText[position];
+    if (char === "{") return parseObject(depth);
+    if (char === "[") return parseArray(depth);
+    if (char === '"') {
+      parseString();
+      return;
+    }
+
+    const start = position;
+    while (position < jsonText.length) {
+      const current = jsonText[position];
+      if (current === "," || current === "]" || current === "}" || isJsonWhitespace(current)) break;
+      position += 1;
+    }
+    if (position === start) {
+      throw new Error("Manifest object entry contains an invalid JSON value");
+    }
+  }
+
+  function parseObject(depth) {
+    position += 1;
+    skipWhitespace();
+    if (jsonText[position] === "}") {
+      position += 1;
+      return;
+    }
+
+    const keys = new Set();
+    while (true) {
+      skipWhitespace();
+      if (jsonText[position] !== '"') {
+        throw new Error("Manifest object entry contains an invalid JSON object key");
+      }
+      const key = parseString();
+      if (keys.has(key)) {
+        throw new Error("Manifest object entry contains a duplicate JSON object property");
+      }
+      keys.add(key);
+      skipWhitespace();
+      if (jsonText[position] !== ":") {
+        throw new Error("Manifest object entry contains an invalid JSON object separator");
+      }
+      position += 1;
+      parseValue(depth + 1);
+      skipWhitespace();
+      if (jsonText[position] === ",") {
+        position += 1;
+        continue;
+      }
+      if (jsonText[position] === "}") {
+        position += 1;
+        return;
+      }
+      throw new Error("Manifest object entry contains an invalid JSON object terminator");
+    }
+  }
+
+  function parseArray(depth) {
+    position += 1;
+    skipWhitespace();
+    if (jsonText[position] === "]") {
+      position += 1;
+      return;
+    }
+    while (true) {
+      parseValue(depth + 1);
+      skipWhitespace();
+      if (jsonText[position] === ",") {
+        position += 1;
+        continue;
+      }
+      if (jsonText[position] === "]") {
+        position += 1;
+        return;
+      }
+      throw new Error("Manifest object entry contains an invalid JSON array terminator");
+    }
+  }
+
+  parseValue(0);
+  skipWhitespace();
+  if (position !== jsonText.length) {
+    throw new Error("Manifest object entry contains trailing JSON data");
+  }
 }
 
 class ManifestStreamParser {
@@ -175,6 +290,7 @@ class ManifestStreamParser {
         if (Buffer.byteLength(entryText, "utf8") > this.maxEntryBytes) {
           throw new Error("Manifest object entry exceeds the configured streaming limit");
         }
+        assertNoDuplicateJsonObjectKeys(entryText);
         this.addObject(JSON.parse(entryText), this.objectCount);
         this.objectCount += 1;
         this.position = end;
@@ -222,9 +338,59 @@ function validateManifestEntry(entry) {
       entry.blob_key.slice(OBJECT_PREFIX.length).split("/")[0] !== entry.sha256) {
     throw new Error("Manifest contains an invalid or unsafe object entry");
   }
-  if (entry.metadata !== undefined && entry.metadata !== null &&
-      (typeof entry.metadata !== "object" || Array.isArray(entry.metadata))) {
-    throw new Error("Manifest contains invalid user metadata");
+  const optionalHeaderFields = [
+    ["content_type", "Content-Type"],
+    ["cache_control", "Cache-Control"],
+    ["content_disposition", "Content-Disposition"],
+    ["content_encoding", "Content-Encoding"],
+    ["content_language", "Content-Language"],
+  ];
+  for (const [field, headerName] of optionalHeaderFields) {
+    const value = entry[field];
+    if (value !== undefined && value !== null && typeof value !== "string") {
+      throw new Error("Manifest field " + field + " must be a string or null");
+    }
+    if (typeof value === "string") {
+      try {
+        validateHeaderValue(headerName, value);
+      } catch {
+        throw new Error("Manifest field " + field + " contains an invalid HTTP header value");
+      }
+    }
+  }
+
+  if (entry.expires !== undefined && entry.expires !== null) {
+    const canonicalIsoTimestamp = typeof entry.expires === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.expires) &&
+      Number.isFinite(Date.parse(entry.expires)) &&
+      new Date(entry.expires).toISOString() === entry.expires;
+    if (!canonicalIsoTimestamp) {
+      throw new Error("Manifest field expires must be a canonical ISO-8601 UTC timestamp or null");
+    }
+  }
+
+  if (entry.metadata !== undefined && entry.metadata !== null) {
+    if (typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+      throw new Error("Manifest contains invalid user metadata");
+    }
+    const normalizedMetadataKeys = new Set();
+    for (const [key, value] of Object.entries(entry.metadata)) {
+      if (!key.trim() || typeof value !== "string") {
+        throw new Error("Manifest contains an invalid user metadata entry");
+      }
+      const headerName = "x-amz-meta-" + key;
+      try {
+        validateHeaderName(headerName);
+        validateHeaderValue(headerName, value);
+      } catch {
+        throw new Error("Manifest contains an invalid user metadata HTTP header");
+      }
+      const normalizedKey = key.toLowerCase();
+      if (normalizedMetadataKeys.has(normalizedKey)) {
+        throw new Error("Manifest contains duplicate case-insensitive user metadata keys");
+      }
+      normalizedMetadataKeys.add(normalizedKey);
+    }
   }
 }
 function toReadableBody(body) {
