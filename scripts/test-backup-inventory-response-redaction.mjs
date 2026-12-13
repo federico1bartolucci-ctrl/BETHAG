@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const source = await readFile(new URL("../scripts/list-supabase-backups.mjs", import.meta.url), "utf8");
+assert.match(source, /Provider error bodies may contain account or operational metadata; never print them/);
+assert.doesNotMatch(source, /console\.error\(body\.slice/);
+assert.doesNotMatch(source, /raw:\s*payload/);
+assert.match(source, /const responseShape = payload && typeof payload === "object" \? Object\.keys\(payload\) : \[\]/);
+assert.match(source, /process\.exit\(1\)/);
+assert.match(source, /backups\.map\(\(item\) => \(\{/);
+console.log("Backup inventory response redaction regression checks passed.");
