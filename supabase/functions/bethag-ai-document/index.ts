@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.117.1";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { downloadAiDocumentWithByteLimit, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
 import { parseAiRequestBody, readAiRequestBodyWithDeadline } from "../_shared/ai-request-body.mjs";
