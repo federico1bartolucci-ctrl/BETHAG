@@ -11,6 +11,17 @@ on:
       - ".github/workflows/storage-backup-r2.yml"
       - "scripts/backup-supabase-storage-to-r2.mjs"
       - "scripts/storage-backup-list-all.mjs"
+      - "scripts/storage-backup-blob-integrity.mjs"
+      - "scripts/storage-backup-source-read-consistency.mjs"
+      - "scripts/storage-backup-disk-state.mjs"
+      - "scripts/storage-backup-source-signature.mjs"
+      - "scripts/storage-backup-client-lifecycle.mjs"
+      - "scripts/storage-r2-endpoint.mjs"
+      - "scripts/storage-restore-target-safety.mjs"
+      - "scripts/storage-control-plane-request.mjs"
+      - "scripts/test-storage-backup-source-endpoint-safety.mjs"
+      - "scripts/test-storage-backup-control-plane-deadline.mjs"
+      - "package.json"
 
 permissions:
   contents: read
