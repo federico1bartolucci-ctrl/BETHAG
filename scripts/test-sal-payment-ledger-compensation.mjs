@@ -5,19 +5,15 @@ import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOut
 const source = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
 const registerPayment = source.slice(source.indexOf("async function registerProgressPayment"), source.indexOf("async function auditWork"));
 const recordPayment = source.slice(source.indexOf("async function recordProgressPayment"), source.indexOf("async function saveProgress"));
-assert.ok(source.includes('import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOutcome } from "./lib/salPaymentCompensation.mjs";'), "RegisterPage must import the compensation and event-outcome helpers");
-assert.ok(registerPayment.includes("compensateSalPaymentAfterEventFailure"), "event failure must use the concurrency-safe compensation helper");
-assert.match(registerPayment, /paymentEntryIdBefore\s*:\s*paymentProgress\.payment_entry_id/, "compensation must preserve the previous payment-entry reference");
-assert.match(registerPayment, /paymentAmount\s*:\s*amount/, "compensation must receive the payment amount");
-assert.ok(registerPayment.includes("concurrent-change"), "concurrent payment changes must not be overwritten");
-assert.ok(registerPayment.includes("ledger-delete-failed"), "ledger deletion failure must be reported");
-assert.ok(registerPayment.includes("rollback-incomplete"), "incomplete compensation must be surfaced");
-assert.ok(registerPayment.includes("progressUpdate.select(\"id\").maybeSingle()") && registerPayment.includes("eq(\"paid_amount\",Number(paymentProgress.paid_amount)"), "register payment must use optimistic concurrency for cumulative paid amount");
-assert.ok(recordPayment.includes("rollbackLedgerError"), "legacy payment pathway must compensate ledger when SAL link fails");
-assert.ok(recordPayment.includes('setError(e?.message||"Impossibile registrare il pagamento SAL.")'), "legacy payment pathway must surface the original and rollback errors");
-assert.ok(recordPayment.includes(".is(\"ledger_entry_id\",null).select(\"id\").maybeSingle()"), "legacy payment pathway must prevent concurrent duplicate SAL linking");
-assert.ok(registerPayment.includes(".delete().eq(\"id\",data.id).eq(\"workspace_id\",workspaceId).select(\"id\").maybeSingle()") && registerPayment.includes("!rollbackLedgerDeleted"), "register payment compensation must fail closed when ledger deletion affects zero rows");
-assert.ok(recordPayment.includes(".delete().eq(\"id\",data.id).eq(\"workspace_id\",workspaceId).select(\"id\").maybeSingle()") && recordPayment.includes("!rollbackLedgerDeleted"), "legacy payment compensation must fail closed when ledger deletion affects zero rows");
+assert.ok(!source.includes('import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOutcome } from "./lib/salPaymentCompensation.mjs";'), "RegisterPage must not retain client-side compensation after the database RPC becomes atomic");
+assert.ok(registerPayment.includes("invokeSalPaymentRpcWithIdempotency"), "partial SAL payment must use the idempotent atomic RPC path");
+assert.ok(registerPayment.includes('supabase.rpc("register_condominium_work_progress_payment"'), "partial payment ledger and SAL linkage must be committed by one database transaction");
+assert.ok(registerPayment.includes("p_request_id:requestId"), "partial payment RPC must receive the stable idempotency key");
+assert.ok(!registerPayment.includes('.from("condominium_ledger_entries").insert('), "client must not insert the ledger entry separately");
+assert.ok(!registerPayment.includes('.from("condominium_work_progress").update('), "client must not update cumulative paid amount separately");
+assert.ok(recordPayment.includes("invokeSalPaymentRpcWithIdempotency"), "full SAL payment must use the idempotent atomic RPC path");
+assert.ok(recordPayment.includes('supabase.rpc("record_condominium_work_progress_payment"'), "full payment ledger and SAL linkage must be committed by one database transaction");
+assert.ok(!recordPayment.includes('.from("condominium_ledger_entries").insert('), "full payment client must not insert a ledger entry separately");
 
 function mockSupabase({ progress, ledger, deleteError = null, updateError = null }) {
   const state = { progress: { ...progress }, ledger: new Map(ledger.map((row) => [row.id, { ...row }])) };
@@ -267,21 +263,19 @@ const salEventArgs = {
   assert.equal(result.status, "unknown");
 }
 
-// 5h. RegisterPage preserves the committed payment for unknown outcomes and compensates only definitive rejection.
+// 5h. The active RegisterPage path delegates partial and full payment writes to atomic RPCs.
 {
   const registerSource = await readFile(new URL("../src/RegisterPage.tsx", import.meta.url), "utf8");
   const paymentSource = registerSource.slice(
     registerSource.indexOf("async function registerProgressPayment"),
     registerSource.indexOf("async function auditWork"),
   );
-  assert.ok(registerSource.includes('import { compensateSalPaymentAfterEventFailure, insertSalPaymentWorkEventWithOutcome } from "./lib/salPaymentCompensation.mjs";'));
-  assert.ok(paymentSource.includes("insertSalPaymentWorkEventWithOutcome"));
-  const unknownAt = paymentSource.indexOf('eventOutcome.status === "unknown"');
-  const rejectedAt = paymentSource.indexOf('eventOutcome.status === "rejected"');
-  const compensationAt = paymentSource.indexOf("compensateSalPaymentAfterEventFailure");
-  assert.ok(unknownAt >= 0 && rejectedAt > unknownAt && compensationAt > rejectedAt);
-  assert.ok(!paymentSource.slice(unknownAt, rejectedAt).includes("compensateSalPaymentAfterEventFailure"));
-  assert.ok(paymentSource.includes("Non ripetere il pagamento"));
+  assert.ok(paymentSource.includes("invokeSalPaymentRpcWithIdempotency"));
+  assert.ok(paymentSource.includes('supabase.rpc("register_condominium_work_progress_payment"'));
+  assert.ok(!paymentSource.includes("insertSalPaymentWorkEventWithOutcome"));
+  assert.ok(!paymentSource.includes("compensateSalPaymentAfterEventFailure"));
+  assert.ok(!paymentSource.includes('.from("condominium_ledger_entries").insert('));
+  assert.ok(!paymentSource.includes('.from("condominium_work_progress").update('));
 }
 
 console.log("PASS runtime: SAL payment event writes reconcile commit-after-transport-loss; ambiguous outcomes preserve the ledger/SAL, while only definitive rejection authorizes compensation.");
