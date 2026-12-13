@@ -22,7 +22,7 @@ const tables = [
   "condominium_fiscal_carryover_compensations",
 ];
 for (const table of tables) {
-  const pattern = new RegExp(`loadAllPages\\(\\(\\) => supabase\\.from\\("\${table}"\\)`);
+  const pattern = new RegExp(`loadAllPages\\(\\(\\) => supabase\\.from\\("${table}"\\)`);
   assert.match(source, pattern, `${table} must use paginated loading`);
 }
 assert.ok(source.includes("loadAccountingCondominiumMembers(supabase, workspaceId)"),
