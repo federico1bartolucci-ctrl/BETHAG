@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const source = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
+const start = source.indexOf("const sentCount = Number(data.sent");
+const end = source.indexOf("\n    } catch (error) {", start);
+assert.ok(start >= 0 && end > start);
+const section = source.slice(start, end);
+assert.match(section, /const remainingCount = Number\(data\.remaining \?\? 0\)/);
+assert.match(section, /failedCount > 0 \|\| remainingCount > 0 \|\| data\.status === "Parzialmente inviata"/);
+assert.match(section, /ancora da verificare/);
+assert.ok(section.indexOf("remainingCount > 0") < section.indexOf("E-mail inviata correttamente"));
+const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+assert.ok(packageJson.scripts.test.includes("test-email-partial-persistence-feedback.mjs"));
+console.log("Email partial-delivery persistence feedback regression passed.");
