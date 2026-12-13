@@ -20,7 +20,7 @@ The parser now tracks each non-empty record's physical starting line, including 
 
 ## Existing shared amount parser
 
-Current `main` already contains the stricter shared `parseBethagAmount` implementation from commit `d6e268ee14f1e9c2c840c77227212615840d32ca`, covering mixed Italian/US grouping, malformed repeated separators and rejection of embedded text. This PR preserves that current-main implementation; it does not reintroduce the older parser version from the stacked #671–#687 chain.
+The shared `parseBethagAmount` utility already exists in `main` and is used by Accounting forms, but the consumption CSV importer was not yet using it. This change wires the CSV import path to that shared strict parser for mixed Italian/US grouping, malformed repeated separators and embedded-text rejection, while preserving the established interpretation of unambiguous single-separator values.
 
 ## Regression coverage
 
@@ -31,7 +31,7 @@ Both tests are registered exactly once in `npm test`.
 
 ## Integration and safety
 
-This PR has been rebuilt directly on current `main` after PR #772 was merged as `397d629842559a7845940b005775dc684b95588a`. The nullable-key migration remains under `supabase/rebuild/proposed-forward-migrations`, outside the frozen canonical migration history, and has not been applied.
+This PR's changes are isolated to the consumption CSV importer, its tests and a proposed forward-only index migration. PR #762 was merged separately as `602e7e33a6b87e1acc3f8b8a68f71e26f72d37c2`; it touches different files and is preserved on `main`. The nullable-key migration remains under `supabase/rebuild/proposed-forward-migrations`, outside the frozen canonical migration history, and has not been applied.
 
 No QA/Production access or writes. No live Supabase, Storage or R2 calls. No secrets or environment changes. No deployment, reset or manual workflow dispatch.
 
