@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   S3Client, GetObjectCommand, ListObjectsV2Command, PutObjectCommand
 } from "@aws-sdk/client-s3";
@@ -6,7 +5,10 @@ import {
   inspectExistingRestoreTarget,
   restoreMissingObjects,
   assertRestoreTargetComplete,
+  readBodyDigest,
 } from "./storage-restore-target-inventory.mjs";
+import { readStagedRestoreObjects, stageVerifiedRestoreObjects } from "./storage-restore-staging.mjs";
+import { createRestoreManifestStore } from "./storage-restore-manifest-store.mjs";
 
 const SOURCE_PREFIX = "backups/snapshots/";
 const OBJECT_PREFIX = "backups/objects/";
@@ -33,34 +35,11 @@ function endpoint(value, label) {
   return url.toString().replace(/\/$/, "");
 }
 
-async function bodyBytes(body) {
-  if (!body || typeof body.transformToByteArray !== "function") {
-    throw new Error("Storage object response did not contain a readable body");
-  }
-  return Buffer.from(await body.transformToByteArray());
-}
-
 async function readManifest(client, bucket, key) {
-  stage = "R2 manifest read";
+  stage = "R2 manifest streaming read and disk-backed validation";
   const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-  const bytes = await bodyBytes(response.Body);
-  if (response.Metadata?.sha256) {
-    const actual = createHash("sha256").update(bytes).digest("hex");
-    if (actual !== response.Metadata.sha256) throw new Error("Manifest SHA-256 metadata mismatch");
-  }
-  let manifest;
-  try { manifest = JSON.parse(bytes.toString("utf8")); }
-  catch { throw new Error("Manifest is not valid JSON"); }
-  if (manifest.format !== "bethag-storage-backup/v1" ||
-      !Array.isArray(manifest.objects) ||
-      manifest.object_count !== manifest.objects.length ||
-      typeof manifest.snapshot_id !== "string" ||
-      !manifest.snapshot_id) {
-    throw new Error("Unsupported or structurally invalid BETHAG Storage manifest");
-  }
-  return manifest;
+  return createRestoreManifestStore({ body: response.Body, metadata: response.Metadata });
 }
-
 async function main() {
   const apply = hasFlag("--apply");
   if (hasFlag("--dry-run") && apply) throw new Error("Choose either --dry-run or --apply, not both");
@@ -125,85 +104,66 @@ async function main() {
     }
   }) : undefined;
 
+  let manifestStore;
   try {
-    const manifest = await readManifest(r2, sourceBucket, manifestKey);
-    const seenKeys = new Set();
-    const verified = [];
-    for (const item of manifest.objects) {
-      stage = "R2 blob integrity verification";
-      if (!item || typeof item.key !== "string" || !item.key || item.key.startsWith("/") ||
-          item.key.includes("\\") || typeof item.blob_key !== "string" ||
-          !item.blob_key.startsWith(OBJECT_PREFIX) ||
-          !/^[a-f0-9]{64}\/[A-Za-z0-9T._-]+$/.test(item.blob_key.slice(OBJECT_PREFIX.length)) ||
-          !/^[a-f0-9]{64}$/.test(item.sha256) ||
-          !Number.isSafeInteger(item.size) || item.size < 0 ||
-          item.blob_key.slice(OBJECT_PREFIX.length).split("/")[0] !== item.sha256) {
-        throw new Error("Manifest contains an invalid or unsafe object entry");
+    manifestStore = await readManifest(r2, sourceBucket, manifestKey);
+    stage = "R2 source blob integrity verification and private disk staging";
+    const staged = await stageVerifiedRestoreObjects({
+      client: r2, bucket: sourceBucket, GetObjectCommand, manifestStore,
+    });
+    let output;
+    try {
+      let restoreStats = { written: 0, resumed: 0, targetWasEmpty: null };
+      if (apply) {
+        stage = "Supabase restore target inventory and partial-restore verification";
+        const { existingKeys, existingCount } = await inspectExistingRestoreTarget({
+          client: supabase, bucket: targetBucket, ListObjectsV2Command, GetObjectCommand,
+          manifestStore, readBodyDigest,
+        });
+        const targetWasEmpty = existingCount === 0;
+
+        stage = "Supabase missing object restore writes and read-after-write verification";
+        const writeStats = await restoreMissingObjects({
+          client: supabase, bucket: targetBucket,
+          verifiedObjects: readStagedRestoreObjects(manifestStore), existingKeys,
+          PutObjectCommand, GetObjectCommand, readBodyDigest,
+        });
+
+        stage = "Supabase restore completion inventory verification";
+        await assertRestoreTargetComplete({
+          client: supabase, bucket: targetBucket, ListObjectsV2Command, GetObjectCommand,
+          readBodyDigest, manifestStore,
+        });
+        restoreStats = { ...writeStats, targetWasEmpty };
       }
-      if (seenKeys.has(item.key)) throw new Error("Manifest contains duplicate source object keys");
-      seenKeys.add(item.key);
-      const response = await r2.send(new GetObjectCommand({ Bucket: sourceBucket, Key: item.blob_key }));
-      const bytes = await bodyBytes(response.Body);
-      const digest = createHash("sha256").update(bytes).digest("hex");
-      if (bytes.length !== item.size || digest !== item.sha256) {
-        throw new Error("Blob integrity verification failed for source key " + JSON.stringify(item.key));
-      }
-      verified.push({ item, bytes });
+
+      output = {
+        status: apply ? "RESTORE_VERIFIED" : "DRY_RUN_PASS",
+        snapshot_id: manifestStore.snapshotId,
+        manifest_key: manifestKey,
+        source_object_count: manifestStore.objectCount,
+        blobs_integrity_verified: staged.objectCount,
+        target_bucket: targetBucket,
+        writes_performed: apply ? restoreStats.written : 0,
+        objects_resumed: apply ? restoreStats.resumed : 0,
+        target_objects_verified: apply ? manifestStore.objectCount : 0,
+        target_preflight: apply
+          ? (restoreStats.targetWasEmpty ? "EMPTY_TARGET_VERIFIED" : "MATCHING_PARTIAL_RESTORE_VERIFIED")
+          : "NOT_RUN_DRY_RUN",
+        target_was_empty: apply ? restoreStats.targetWasEmpty : null
+      };
+    } finally {
+      await staged.cleanup();
     }
-
-    let restoreStats = { written: 0, resumed: 0, targetWasEmpty: null };
-    if (apply) {
-      stage = "Supabase restore target inventory and partial-restore verification";
-      const { existingKeys } = await inspectExistingRestoreTarget({
-        client: supabase,
-        bucket: targetBucket,
-        ListObjectsV2Command,
-        GetObjectCommand,
-        manifestObjects: manifest.objects,
-        readBodyBytes: bodyBytes,
-      });
-      const targetWasEmpty = existingKeys.size === 0;
-
-      stage = "Supabase missing object restore writes and read-after-write verification";
-      const writeStats = await restoreMissingObjects({
-        client: supabase,
-        bucket: targetBucket,
-        verifiedObjects: verified,
-        existingKeys,
-        PutObjectCommand,
-        GetObjectCommand,
-        readBodyBytes: bodyBytes,
-      });
-
-      stage = "Supabase restore completion inventory verification";
-      await assertRestoreTargetComplete({
-        client: supabase,
-        bucket: targetBucket,
-        ListObjectsV2Command,
-        manifestObjects: manifest.objects,
-      });
-      restoreStats = { ...writeStats, targetWasEmpty };
-    }
-
-    console.log(JSON.stringify({
-      status: apply ? "RESTORE_VERIFIED" : "DRY_RUN_PASS",
-      snapshot_id: manifest.snapshot_id,
-      manifest_key: manifestKey,
-      source_object_count: manifest.objects.length,
-      blobs_integrity_verified: verified.length,
-      target_bucket: targetBucket,
-      writes_performed: apply ? restoreStats.written : 0,
-      objects_resumed: apply ? restoreStats.resumed : 0,
-      target_objects_verified: apply ? manifest.objects.length : 0,
-      target_preflight: apply
-        ? (restoreStats.targetWasEmpty ? "EMPTY_TARGET_VERIFIED" : "MATCHING_PARTIAL_RESTORE_VERIFIED")
-        : "NOT_RUN_DRY_RUN",
-      target_was_empty: apply ? restoreStats.targetWasEmpty : null
-    }, null, 2));
+    console.log(JSON.stringify(output, null, 2));
   } finally {
-    r2.destroy();
-    supabase?.destroy();
+    try { await manifestStore?.close(); }
+    finally {
+      try { r2.destroy(); }
+      finally { supabase?.destroy(); }
+    }
   }
+
 }
 
 main().catch((error) => {
