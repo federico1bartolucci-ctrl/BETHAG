@@ -4,6 +4,7 @@ import RegisterPage from "./RegisterPage";
 import InsurancePoliciesSection from "./InsurancePoliciesSection";
 import ReactDOM from "react-dom/client";
 import { supabase, supabaseConfigured, supabasePublicAuth } from "./lib/supabase";
+import { getPortalRegistrationRequestsForWorkspace, loadPortalRegistrationRequests, startPortalRegistrationRequestLoad } from "./lib/portalRegistrationRequestPagination";
 import { runGuardedFormSubmit } from "./lib/guarded-form-submit.js";
 import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
 import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
@@ -2332,7 +2333,7 @@ function App() {
   });
   const [condominiumMembers, setCondominiumMembers] = useState<CondominiumMember[]>(() => load(KEYS.condominiumMembers, initialCondominiumMembers));
   const [condominiumRequests, setCondominiumRequests] = useState<CondominiumRequest[]>(() => load(KEYS.condominiumRequests, initialCondominiumRequests));
-  const [registrationRequests, setRegistrationRequests] = useState<PortalRegistrationRequest[]>([]);
+  const [registrationRequestsSnapshot, setRegistrationRequestsSnapshot] = useState<{ workspaceId: string; rows: PortalRegistrationRequest[] } | null>(null);
   const [requiresPasswordSetup, setRequiresPasswordSetup] = useState(false);
   const [profile, setProfile] =
     useState<AdminProfile>(() => {
@@ -3042,40 +3043,27 @@ function App() {
     }
   };
 
+  const registrationRequests = getPortalRegistrationRequestsForWorkspace(
+    registrationRequestsSnapshot,
+    profile.workspaceId,
+    supabaseConfigured && !!supabase && sessionRole === "admin",
+  );
+
   useEffect(() => {
-    if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !profile.workspaceId) {
-      setRegistrationRequests([]);
+    const workspaceId = profile.workspaceId;
+    if (!supabaseConfigured || !supabase || sessionRole !== "admin" || !workspaceId) {
+      setRegistrationRequestsSnapshot(null);
       return;
     }
-    let cancelled = false;
-    const loadRegistrationRequests = async () => {
-      const [assigned, unassigned] = await Promise.all([
-        supabase
-          .from("portal_registration_requests")
-          .select("*")
-          .eq("workspace_id", profile.workspaceId)
-          .in("status", ["pending","email_mismatch"])
-          .order("created_at", { ascending: false }),
-        // RLS returns only unassigned requests whose condominium name matches
-        // a condominium managed by this workspace. These requests need manual
-        // resolution when identical names exist across different workspaces.
-        supabase
-          .from("portal_registration_requests")
-          .select("*")
-          .is("workspace_id", null)
-          .in("status", ["pending","email_mismatch"])
-          .order("created_at", { ascending: false }),
-      ]);
-      if (assigned.error || unassigned.error) {
-        console.error("BETHAG portal registration requests load error", assigned.error || unassigned.error);
-        return;
-      }
-      const combined = [...(assigned.data || []), ...(unassigned.data || [])]
-        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-      if (!cancelled) setRegistrationRequests(combined as PortalRegistrationRequest[]);
-    };
-    void loadRegistrationRequests();
-    return () => { cancelled = true; };
+    const task = startPortalRegistrationRequestLoad({
+      workspaceId,
+      load: () => loadPortalRegistrationRequests(supabase, workspaceId),
+      onSnapshot: setRegistrationRequestsSnapshot,
+      onError: (error) => {
+        console.error("BETHAG portal registration requests load error", error);
+      },
+    });
+    return () => { task.cancel(); };
   }, [sessionRole, profile.workspaceId]);
 
   const approvePortalRegistration = async (requestId: string, memberId: string) => {
@@ -3133,7 +3121,9 @@ function App() {
       }
       return;
     }
-    setRegistrationRequests((current) => current.filter((item) => item.id !== requestId));
+    setRegistrationRequestsSnapshot((current) => current?.workspaceId === profile.workspaceId
+      ? { ...current, rows: current.rows.filter((item) => item.id !== requestId) }
+      : current);
     try {
       const backend = await loadBackendState(profile.workspaceId);
       setCondominiumMembers(backend.condominiumMembers);
