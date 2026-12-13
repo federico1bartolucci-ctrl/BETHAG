@@ -128,7 +128,7 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return responseJson({ error: "Metodo non consentito." }, 405);
 
-  const aiProcessingDeadline = createAiProcessingDeadline(fetch);
+  const aiProcessingDeadline = createAiProcessingDeadline(fetch, { signal: req.signal });
   const deadlineResponse = () => {
     const failure = aiProviderFailure("deadline");
     return responseJson({ error: failure.error, code: failure.code }, failure.status);
