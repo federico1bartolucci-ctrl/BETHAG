@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { Webhook } from "npm:svix";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.117.1";
 import { resendWebhookErrorResponse, resendWebhookEventResponse } from "../_shared/resend-webhook-error-status.js";
 
 const headers = {
