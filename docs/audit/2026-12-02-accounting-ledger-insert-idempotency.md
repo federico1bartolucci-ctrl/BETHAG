@@ -62,3 +62,10 @@ La chiusura audit richiede Build/npm test e PostgreSQL bootstrap PASS sullo SHA 
 
 
 La regressione include anche una riga di work expense con colonne opzionali valorizzate dai default DB ma assenti dal payload: la riconciliazione deve continuare a riconoscere la riga originaria.
+
+
+## Current integration record — 2026-12-13
+
+This change was reconstructed directly on `main` after the work-expense idempotency implementation was merged as `d0703dc0f3ba52cbb1f12429f9f5931b1d867538`. The shared helper already includes same-tab session token recovery, SHA-256 payload fingerprints, optional ledger-field comparison and the configurable `accounting_ledger_request_id` marker. The manual Accounting page uses a distinct request scope and marker.
+
+Exact-head CI for the reconstructed PR is pending. No live database, Storage, or R2 calls are made by the regression tests.
