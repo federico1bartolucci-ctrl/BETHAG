@@ -34,3 +34,7 @@ La costruzione delle righe filtrava gli identificativi non risolti o fuori ambit
 ## Sicurezza
 
 Nessuna migrazione o modifica schema. Nessun accesso o intervento su QA/Production. Nessun merge, deploy, reset o workflow dispatch manuale.
+
+## Follow-up — valori numerici vuoti nelle righe
+
+Il validatore rifiuta ora null, stringhe vuote e stringhe composte da spazi nei campi `millesimi` e `amount` prima della conversione numerica. Rifiuta inoltre tipi non numerici (ad esempio booleani e array). La regressione copre i casi vuoti, null e i tipi non ammessi.
