@@ -26,7 +26,7 @@ All streams are deterministic local fixtures. No Supabase, OpenAI, QA or Product
 
 PR #736 has been merged into `main` as `f85ac09d786df7276a8db2f2666e82a6a01bc562`. This follow-up is reconstructed directly on that current main commit.
 
-Exact-head CI is pending. Authenticated Final QA APP-01..APP-15 is not certified by this change.
+The branch now targets current `main` directly. Exact-head CI is pending on this updated base. Authenticated Final QA APP-01..APP-15 is not certified by this change.
 
 ## Safety
 
