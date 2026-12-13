@@ -18,14 +18,14 @@ The scheduled workflow runs every six hours and can also be manually dispatched 
 The script:
 1. Reads the Supabase bucket through its S3-compatible endpoint.
 2. Requires a Cloudflare API read token and verifies an enabled R2 Bucket Lock rule for prefix `backups/` with at least 2,592,000 seconds (30 days) of retention. If this gate is absent, it fails before writing any object.
-3. Downloads each source object, computes SHA-256, and checks the downloaded byte count against the source listing.
-4. Stores content-addressed blobs under `backups/objects/<sha256>/<generation>`. A recent copy is reused; a new generation is uploaded after 25 days so objects referenced by retained snapshots are renewed before the 30-day retention window expires. After either reuse or upload, the script reads the blob body back from R2 and recomputes its SHA-256 and byte length; matching user metadata and `Content-Length` alone are not accepted as proof of byte integrity.
-5. Writes a timestamped JSON manifest under `backups/snapshots/`, preserving original object keys, sizes, hashes, timestamps, content headers and user metadata.
-6. Reads the manifest back from R2 and compares the bytes to verify the write.
+3. Streams each source object through an incremental SHA-256 and byte counter, then checks the measured byte count against the source listing. The complete object is never materialized in a Buffer.
+4. Stores content-addressed blobs under `backups/objects/<sha256>/<generation>`. A recent copy is reused; a new generation is uploaded after 25 days so objects referenced by retained snapshots are renewed before the 30-day retention window expires. For a new blob, the source is fetched again and its second response body is streamed directly to R2 with the byte length verified during the digest pass; both GETs are conditional with `If-Match` (or an explicit `VersionId` when supplied), and the returned ETag, VersionId, LastModified and Content-Length are checked before the second stream can be uploaded. If neither a strong ETag nor a VersionId is available, the backup fails closed; `LastModified` alone is not treated as a strong identity validator. A same-size replacement between the digest and upload reads therefore fails before a content-addressed blob is written. This avoids buffering the full object while retaining a known `Content-Length`. After either reuse or upload, the script streams the blob body back from R2 and recomputes its SHA-256 and byte length; matching user metadata and `Content-Length` alone are not accepted as proof of byte integrity.
+5. Writes a timestamped JSON manifest under backups/snapshots/, preserving original object keys, sizes, hashes, timestamps, content headers and user metadata. Manifest entries are spooled to a temporary JSONL file and assembled into a temporary JSON file on runner disk; the final file is streamed to R2 with a measured Content-Length.
+6. Reads the manifest back from R2 as a stream and verifies its byte count and SHA-256 without materializing the full manifest in memory.
 
-Every source, destination and source-consistency inventory uses the shared `scripts/storage-backup-list-all.mjs` paginator with an explicit 1,000-object page size. A truncated response without a valid continuation token, a missing or repeated/cyclic token, malformed page metadata or contents, or duplicate object keys aborts the run. A partial listing is never accepted as a complete snapshot. The workflow's reviewed-code path filter includes this helper, so helper-only changes trigger the backup validation workflow after integration.
+Every source, destination and source-consistency inventory uses iterateStorageObjects() in scripts/storage-backup-list-all.mjs, yielding one provider page at a time with an explicit 1,000-object page size and a 10,000-page ceiling. It validates optional KeyCount against Contents, rejects oversized pages, and retains only the current page, a bounded continuation-token set and the previous key; duplicate or out-of-order keys, a truncated response without a valid continuation token, repeated/cyclic tokens, or malformed page metadata/contents abort the run. listAllStorageObjects() remains only as an array compatibility wrapper for bounded fixtures; the production backup does not call it. The workflow path filter includes the streaming paginator, disk-state helper and incremental source-signature helper.
 
-No source object is deleted or changed. The script does not call any delete API.
+The source-object digest pass and R2 blob read-back are streamed in bounded chunks. The existing R2 blob inventory is indexed in a temporary SQLite database with an 8 MiB page cache, and manifest entries are spooled as JSONL; neither inventory nor manifest entries are retained in JavaScript arrays. The final manifest is assembled and uploaded as a disk-backed stream, then read back and SHA-256 verified as a stream. Temporary database and manifest files are removed on success or failure. Source and destination S3 clients are destroyed on success, operation failure and destination-client construction failure, with cleanup errors retained alongside the primary failure. Node 24 is required for the built-in node:sqlite module, matching repository CI and the backup workflow. The single-PUT manifest is fail-closed at 4 GiB; larger manifests require a separately reviewed multipart-manifest implementation. A new blob requires a second source GET after its digest is known, then uploads that stream with the measured Content-Length. This change bounds heap usage but does not add multipart upload support for source blobs; objects beyond the S3-compatible provider's single-PUT limit still require a separate multipart implementation. No source object is deleted or changed. The script does not call any delete API.
 
 ## Dependency security and transfer timeouts
 
@@ -106,8 +106,9 @@ The first successful snapshot on 26 November 2026 contains zero objects because 
 
 ## Operational status
 
-- Repository implementation: restore-resume candidate reconstructed on current main with the folder-marker preflight from PR #511; merge only after exact-head CI passes.
-- Repository implementation: fail-closed pagination candidate reconstructed on current `main`; exact-head CI is required before integration.
+- Restore implementation: disk-backed manifest, streaming staging, metadata verification and final target re-verification from PR #743 integrated into `main` on 13 December 2026; exact-head Build, PostgreSQL and baseline-safety checks passed.
+- Backup implementation: bounded-memory backup candidate is consolidated in PR #742, directly based on current `main`; endpoint and control-plane deadline hardening is included there and exact-head CI is pending.
+- Additional restore hardening (metadata parser, endpoint/target safety, request timeouts and client lifecycle) remains in the follow-on PR #744 chain; a non-empty isolated restore drill is still outstanding.
 - The successful 26 November empty snapshot was produced by the pre-pagination main version. No backup was executed from this candidate.
 - Cloudflare bucket `bethag-storage-backups`: created, private, EU jurisdiction.
 - Bucket Lock and lifecycle: configured and read by the Cloudflare preflight; exact rules are checked at every run.
@@ -117,6 +118,15 @@ The first successful snapshot on 26 November 2026 contains zero objects because 
 - Restore dry-run: supported using only existing R2 backup credentials; it verifies manifest and blob integrity without contacting Supabase.
 - Non-empty isolated restore drill: NOT RUN; requires a separately provisioned recovery project and four dedicated `SUPABASE_RESTORE_S3_*` secrets.
 - Production and QA data/configuration: unchanged.
+
+
+## Backup endpoint and control-plane preflight — 13 December 2026
+
+Before any S3 client is constructed, the backup validates SUPABASE_S3_ENDPOINT as an exact HTTPS Supabase project endpoint ending in /storage/v1/s3. The Cloudflare account ID must be exactly 32 hexadecimal characters; the bucket jurisdiction must be one of the documented allowlisted values and is validated before it is used in the R2 hostname.
+
+Cloudflare bucket metadata, Bucket Lock and lifecycle preflights share a 30-second deadline covering both response headers and body consumption. Non-2xx metadata/lock responses preserve the HTTP status, cancel unread response bodies, and fail closed. No backup object is written until all preflight gates pass.
+
+Runtime coverage includes the canonical source endpoint guard, R2 account/jurisdiction host validation, stalled request/body cancellation, and cleanup of unread non-2xx control-plane response bodies. The checks use injected fetch implementations and do not call Cloudflare or Supabase.
 
 
 ## Restore manifest memory audit — 30 November 2026
