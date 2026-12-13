@@ -68,7 +68,7 @@ const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 
 for (const [label, script, metadataLookup] of [
   ["backup", backup, "await assertBucketLock("],
-  ["restore", restore, "await fetch(metadataUrl"],
+  ["restore", restore, "await fetchStorageRestoreMetadataWithTimeout("],
 ]) {
   assert.match(script, /from "\.\/storage-r2-endpoint\.mjs"/, label + " must import the shared endpoint validator");
   assert.match(script, /normalizeCloudflareR2AccountId\(required\("R2_ACCOUNT_ID"\)\)/,
