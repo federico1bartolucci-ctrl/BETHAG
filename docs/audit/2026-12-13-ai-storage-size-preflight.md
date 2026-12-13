@@ -26,7 +26,7 @@ All tests use local fake Storage results, signed URLs and ReadableStreams. No ex
 
 PR #737 has been merged into `main` as `123e513b218152faf6e46d93b8032db2bb7f16c4`. This follow-up is reconstructed directly on that current main commit.
 
-Exact-head CI is pending. Authenticated Final QA APP-01..APP-15 is not certified by this change.
+The branch now targets current `main` directly. Exact-head CI is pending on this updated base. Authenticated Final QA APP-01..APP-15 is not certified by this change.
 
 ## Residual limitation
 
