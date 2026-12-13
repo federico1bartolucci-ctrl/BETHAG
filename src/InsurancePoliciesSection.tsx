@@ -5,6 +5,7 @@ import { applyInsurancePoliciesLoadFailure, selectVisibleInsurancePolicies } fro
 import { createLatestRequestGuard } from "./lib/latestRequestGuard.mjs";
 import { resolveInsurancePolicyCondominium } from "./lib/insurancePolicyCondominiumScope.mjs";
 import { validateInsurancePolicyForm } from "./lib/insurancePolicyValidation.mjs";
+import { loadInsurancePolicies } from "./lib/insurancePolicyPagination.mjs";
 
 type InsurancePolicy = {
   id: string;
@@ -112,15 +113,8 @@ export default function InsurancePoliciesSection({
       });
       if (!isCurrent()) return;
       setDbCondominiumId(condominium.id);
-      const { data, error: policyError } = await supabase
-        .from("condominium_insurance_policies")
-        .select("*")
-        .eq("workspace_id", workspaceId)
-        .eq("condominium_id", condominium.id)
-        .order("end_date", { ascending: true });
+      const data = await loadInsurancePolicies(supabase, workspaceId, condominium.id);
       if (!isCurrent()) return;
-      if (policyError) throw policyError;
-      if (!Array.isArray(data)) throw new Error("Risposta polizze non valida.");
       setPolicies((data ?? []).map((row: any) => ({
         ...row,
         premium: row.premium === null ? null : Number(row.premium),

@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { validateInsurancePolicyForm } from "../src/lib/insurancePolicyValidation.mjs";
+const source = await readFile(new URL("../src/InsurancePoliciesSection.tsx", import.meta.url), "utf8");
+const start = source.indexOf("const save = async");
+const end = source.indexOf("const remove = async", start);
+assert.ok(start >= 0 && end > start);
+const save = source.slice(start, end);
+assert.match(save, /validateInsurancePolicyForm\(form\)/);
+assert.ok(save.indexOf("validateInsurancePolicyForm(form)") < save.indexOf("setSaving(true)"));
+const valid = { company_name: "Alfa", policy_number: "P-1", premium: 120, deductible: 0, start_date: "2026-01-01", end_date: "2027-01-01" };
+assert.equal(validateInsurancePolicyForm(valid), null);
+assert.match(validateInsurancePolicyForm({ ...valid, premium: -1 }), /non negativo/);
+assert.match(validateInsurancePolicyForm({ ...valid, deductible: Infinity }), /non negativo/);
+assert.match(validateInsurancePolicyForm({ ...valid, start_date: "2027-02-01" }), /precedere/);
+console.log("Insurance policy validation regression checks passed.");
