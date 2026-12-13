@@ -293,7 +293,7 @@ assert.match(casSource, /filterNullableColumn\(update, "category", current\.cate
 assert.match(casSource, /filterNullableColumn\(update, "status", current\.status\)/);
 assert.match(casSource, /\.filter\("data", "eq", JSON\.stringify\(current\.data\)\)/);
 assert.match(backend, /\.insert\(row\)/);
-assert.match(main, /persistDocument: \(item, previousDocument\) => saveWorkspaceDocumentRecord\(profile\.workspaceId, item, previousDocument\)/);
+assert.match(main, /persistDocument: \(item, previousDocument\) => saveWorkspaceDocumentRecord\(workspaceId, item, previousDocument\)/);
 assert.match(flow, /persistDocument\(nextDocument, previousDocument\)/);
 assert.ok(packageJson.scripts.test.includes("test-document-save-concurrent-replacement.mjs"));
 
