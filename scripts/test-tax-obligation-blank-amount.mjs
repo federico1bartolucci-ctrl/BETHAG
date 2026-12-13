@@ -10,6 +10,11 @@ assert.equal(taxObligationAmountInputValue(0), "0");
 assert.equal(taxObligationAmountInputValue(12.34), "12.34");
 
 assert.equal(parseTaxObligationAmount(""), null);
+assert.equal(parseTaxObligationAmount(" "), null);
+assert.equal(parseTaxObligationAmount("   "), null);
+assert.equal(parseTaxObligationAmount("\t\n"), null);
+assert.equal(parseTaxObligationAmount(null), null);
+assert.equal(parseTaxObligationAmount(undefined), null);
 assert.equal(parseTaxObligationAmount("0"), 0);
 assert.equal(parseTaxObligationAmount("12.34"), 12.34);
 assert.ok(Number.isNaN(parseTaxObligationAmount("not-a-number")));
