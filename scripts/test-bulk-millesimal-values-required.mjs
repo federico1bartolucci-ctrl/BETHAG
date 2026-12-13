@@ -28,6 +28,10 @@ assert.ok(source.includes("[u.id]:e.target.value"),
   "bulk input must preserve an empty raw value instead of coercing it to zero");
 assert.ok(source.includes('initial[u.id]=existing ? String(existing.value) : ""'),
   "opening the bulk form must leave units without saved quotas blank");
+assert.equal((source.match(/onConflict:"workspace_id,table_id,unit_id"/g) ?? []).length, 2,
+  "both bulk and single-value upserts must target the workspace-scoped unique index");
+assert.ok(!source.includes('onConflict:"table_id,unit_id"'),
+  "the stale conflict target must not remain");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 assert.equal(packageJson.scripts.test.split("test-bulk-millesimal-values-required.mjs").length - 1, 1,
   "bulk millesimal regression must run exactly once in npm test");
