@@ -21,8 +21,7 @@ const body = await response.text();
 
 if (!response.ok) {
   console.error(`Supabase backup inventory request failed (HTTP ${response.status}).`);
-  // Do not print request headers, access token, or full response bodies that may contain account metadata.
-  console.error(body.slice(0, 1200));
+  // Provider error bodies may contain account or operational metadata; never print them.
   process.exit(1);
 }
 
@@ -34,10 +33,16 @@ try {
   process.exit(1);
 }
 
-const backups = Array.isArray(payload) ? payload : (payload.backups ?? payload.data ?? null);
+const backups = Array.isArray(payload) ? payload : (payload?.backups ?? payload?.data ?? null);
 if (!Array.isArray(backups)) {
-  console.log(JSON.stringify({ project_ref: projectRef, response_shape: Object.keys(payload ?? {}), raw: payload }, null, 2));
-  process.exit(0);
+  // Fail closed and emit only schema keys, never the unexpected provider payload.
+  const responseShape = payload && typeof payload === "object" ? Object.keys(payload) : [];
+  console.error(JSON.stringify({
+    project_ref: projectRef,
+    error: "Unexpected backup inventory response shape",
+    response_shape: responseShape,
+  }, null, 2));
+  process.exit(1);
 }
 
 console.log(JSON.stringify({
