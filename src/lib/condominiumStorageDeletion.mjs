@@ -1,4 +1,13 @@
-import { getUnconfirmedStorageRemovalPaths } from "./documentStorageUpload.js";
+function getUnconfirmedStorageRemovalPaths(data, batch) {
+  if (!Array.isArray(data)) return [...batch];
+  const confirmed = new Set(
+    data
+      .filter((item) => item && typeof item.name === "string")
+      .map((item) => item.name)
+  );
+  return batch.filter((path) => !confirmed.has(path));
+}
+
 
 function readOptionalDocumentStoragePath(value, fieldName) {
   if (value === null || value === undefined) return "";
