@@ -9,7 +9,7 @@ import { readStorageRetryAfter } from "./storageRetryAfterBridge.mjs";
 import { normalizeOptionalOwnershipShare } from "./memberTransferOwnershipShare.mjs";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { normalizeInvoiceMatchText } from "./invoiceMatchNormalization.mjs";
-import { resolveInvoiceSupplierMatch } from "./invoiceSupplierMatching.mjs";
+import { loadInvoiceSupplierRows, resolveInvoiceSupplierMatch } from "./invoiceSupplierMatching.mjs";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
 import { loadCondominiumWorkReconciliationRows } from "./workReconciliationPagination.mjs";
@@ -2532,10 +2532,7 @@ export async function confirmCondominiumInvoice(
 
     let supplierId = payload.supplierId ?? null;
     if (!supplierId) {
-      const { data: supplierRows, error: suppliersError } = await supabase
-        .from("suppliers").select("id,name,data,condominium_id").eq("workspace_id", workspaceId)
-        .or(`condominium_id.eq.${condominium.id},condominium_id.is.null`);
-      if (suppliersError) throw suppliersError;
+      const supplierRows = await loadInvoiceSupplierRows(supabase, workspaceId, condominium.id);
       supplierId = resolveInvoiceSupplierMatch({ supplierRows, supplierName, supplierVatNumber });
     }
     if (!supplierId) throw new Error(supplierName ? `Il fornitore "${supplierName}" non è stato associato automaticamente. Seleziona/crea il fornitore in Anagrafica prima di confermare la fattura.` : "Il fornitore della fattura non è stato riconosciuto. Verificalo prima della conferma.");
