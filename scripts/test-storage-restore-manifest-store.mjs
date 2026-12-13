@@ -84,6 +84,75 @@ try {
     body: Readable.from([duplicateBytes]), metadata: { sha256: hash(duplicateBytes) }, tempRoot,
   }), /duplicate source object keys/);
 
+
+  // JSON.parse silently keeps the last value for duplicate object properties.
+  // Reject ambiguous manifest entries before validation can observe only the
+  // collapsed value, including exact and escaped-equivalent nested metadata keys.
+  const baseEntryJson = JSON.stringify(entries[0]);
+  const duplicateEntryKeyJson = baseEntryJson.replace(
+    '"key":"documents/a.pdf"',
+    '"key":"documents/a.pdf","key":"documents/other.pdf"',
+  );
+  assert.notEqual(duplicateEntryKeyJson, baseEntryJson);
+  const duplicateEntryKeyBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"duplicate-entry-key","object_count":1,"objects":[' +
+    duplicateEntryKeyJson + ']}',
+  );
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([duplicateEntryKeyBytes]),
+    metadata: { sha256: hash(duplicateEntryKeyBytes) },
+    tempRoot,
+  }), /duplicate JSON object property/);
+
+  const duplicateMetadataJson = baseEntryJson.replace(
+    '"origin":"manifest-store-test"',
+    '"origin":"first","origin":"second"',
+  );
+  assert.notEqual(duplicateMetadataJson, baseEntryJson);
+  const duplicateMetadataBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"duplicate-metadata-key","object_count":1,"objects":[' +
+    duplicateMetadataJson + ']}',
+  );
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([duplicateMetadataBytes]),
+    metadata: { sha256: hash(duplicateMetadataBytes) },
+    tempRoot,
+  }), /duplicate JSON object property/);
+
+  const escapedDuplicateMetadataJson = baseEntryJson.replace(
+    '"origin":"manifest-store-test"',
+    '"origin":"first","\\u006frigin":"second"',
+  );
+  assert.notEqual(escapedDuplicateMetadataJson, baseEntryJson);
+  const escapedDuplicateMetadataBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"escaped-duplicate-metadata-key","object_count":1,"objects":[' +
+    escapedDuplicateMetadataJson + ']}',
+  );
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([escapedDuplicateMetadataBytes]),
+    metadata: { sha256: hash(escapedDuplicateMetadataBytes) },
+    tempRoot,
+  }), /duplicate JSON object property/);
+  console.log("PASS runtime: duplicate JSON object properties, including escaped-equivalent nested metadata keys, are rejected before restore staging.");
+
+  // The delimiter-isolation pass must enforce the same depth ceiling before
+  // it allocates a stack proportional to an attacker-controlled nested value.
+  const excessiveNestingDepth = 100_000;
+  const excessiveNestedValue = "[".repeat(excessiveNestingDepth) + "0" + "]".repeat(excessiveNestingDepth);
+  const excessiveNestingEntryJson = baseEntryJson.slice(0, -1) + ',"extension":' + excessiveNestedValue + "}";
+  const excessiveNestingBytes = Buffer.from(
+    '{"format":"bethag-storage-backup/v1","snapshot_id":"excessive-nesting","object_count":1,"objects":[' +
+    excessiveNestingEntryJson + "]}",
+  );
+  assert.ok(excessiveNestingBytes.byteLength < 1024 * 1024,
+    "the deep-nesting regression must stay within the existing per-entry byte limit");
+  await assert.rejects(() => createRestoreManifestStore({
+    body: Readable.from([excessiveNestingBytes]),
+    metadata: { sha256: hash(excessiveNestingBytes) },
+    tempRoot,
+  }), /maximum JSON nesting depth during streaming scan/);
+  console.log("PASS runtime: deeply nested manifest values are rejected by the delimiter scan at the configured depth before unbounded stack growth.");
+
   const folderMarker = { ...manifest, object_count: 1, objects: [{ ...entries[0], key: "empty-folder/" }] };
   const folderBytes = Buffer.from(JSON.stringify(folderMarker));
   await assert.rejects(() => createRestoreManifestStore({
@@ -152,6 +221,143 @@ try {
     assert.equal(count, 5000);
     assert.equal(largeStore.getObjectByKey("documents/bulk-04999.bin").size, Buffer.byteLength("payload-4999"));
   } finally { await largeStore.close(); }
+
+  const invalidMetadataEntry = { ...entries[0], metadata: { "bad key": "value" } };
+  const invalidMetadataManifest = {
+    ...manifest,
+    object_count: 1,
+    objects: [invalidMetadataEntry],
+  };
+  const invalidMetadataBytes = Buffer.from(JSON.stringify(invalidMetadataManifest));
+  let invalidManifestStore;
+  let invalidStaged;
+  let invalidSourceReads = 0;
+  let invalidTargetWrites = 0;
+  let invalidTargetBytes;
+  const invalidSourceClient = {
+    async send(command) {
+      invalidSourceReads += 1;
+      assert.equal(command.input.Key, invalidMetadataEntry.blob_key);
+      return { Body: Readable.from([payloads[0][1]]) };
+    },
+  };
+  const invalidTargetClient = {
+    async send(command) {
+      if (command instanceof ListObjectsV2Command) {
+        return { IsTruncated: false, KeyCount: 0, Contents: [] };
+      }
+      if (command instanceof PutObjectCommand) {
+        invalidTargetWrites += 1;
+        const chunks = [];
+        for await (const chunk of command.input.Body) chunks.push(Buffer.from(chunk));
+        invalidTargetBytes = Buffer.concat(chunks);
+        return {};
+      }
+      if (command instanceof GetObjectCommand) {
+        return {
+          ContentType: "application/pdf",
+          Metadata: { origin: 42 },
+          Body: Readable.from([invalidTargetBytes]),
+        };
+      }
+      throw new Error("Unexpected invalid-metadata target command");
+    },
+  };
+  try {
+    await assert.rejects(async () => {
+      invalidManifestStore = await createRestoreManifestStore({
+        body: Readable.from([invalidMetadataBytes]),
+        metadata: { sha256: hash(invalidMetadataBytes) },
+        tempRoot,
+      });
+      invalidStaged = await stageVerifiedRestoreObjects({
+        client: invalidSourceClient, bucket: "r2-backups", GetObjectCommand,
+        manifestStore: invalidManifestStore, tempRoot,
+      });
+      const invalidPreflight = await inspectExistingRestoreTarget({
+        client: invalidTargetClient, bucket: "recovery-bucket",
+        ListObjectsV2Command, GetObjectCommand,
+        manifestStore: invalidManifestStore, readBodyDigest,
+      });
+      await restoreMissingObjects({
+        client: invalidTargetClient, bucket: "recovery-bucket",
+        verifiedObjects: readStagedRestoreObjects(invalidManifestStore),
+        existingKeys: invalidPreflight.existingKeys,
+        PutObjectCommand, GetObjectCommand, readBodyDigest,
+      });
+    }, /invalid user metadata HTTP header/);
+    assert.equal(invalidSourceReads, 0, "invalid manifest metadata must fail before source blob staging");
+    assert.equal(invalidTargetWrites, 0, "invalid manifest metadata must fail before any recovery target write");
+  } finally {
+    try { await invalidStaged?.cleanup(); }
+    finally { await invalidManifestStore?.close(); }
+  }
+
+  const invalidMetadataCases = [
+    {
+      entry: { ...entries[0], metadata: { origin: 42 } },
+      error: /invalid user metadata entry/,
+    },
+    {
+      entry: { ...entries[0], metadata: { Origin: "first", origin: "second" } },
+      error: /duplicate case-insensitive user metadata keys/,
+    },
+    {
+      entry: { ...entries[0], content_type: 42 },
+      error: /content_type must be a string or null/,
+    },
+    {
+      entry: { ...entries[0], cache_control: [] },
+      error: /cache_control must be a string or null/,
+    },
+    {
+      entry: { ...entries[0], expires: 1735689600000 },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], expires: "not-a-date" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], expires: "2026-02-31T00:00:00.000Z" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], expires: "" },
+      error: /expires must be a canonical ISO-8601 UTC timestamp or null/,
+    },
+    {
+      entry: { ...entries[0], metadata: { "bad:key": "value" } },
+      error: /invalid user metadata HTTP header/,
+    },
+    {
+      entry: { ...entries[0], metadata: { origin: "line1\r\nx-injected: yes" } },
+      error: /invalid user metadata HTTP header/,
+    },
+    {
+      entry: { ...entries[0], metadata: { origin: "bad\u0000value" } },
+      error: /invalid user metadata HTTP header/,
+    },
+    ...[
+      ["content_type"],
+      ["cache_control"],
+      ["content_disposition"],
+      ["content_encoding"],
+      ["content_language"],
+    ].map(([field]) => ({
+      entry: { ...entries[0], [field]: "safe\r\nx-injected: yes" },
+      error: new RegExp("Manifest field " + field + " contains an invalid HTTP header value"),
+    })),
+  ];
+  for (const invalidCase of invalidMetadataCases) {
+    const invalidCaseManifest = { ...manifest, object_count: 1, objects: [invalidCase.entry] };
+    const invalidCaseBytes = Buffer.from(JSON.stringify(invalidCaseManifest));
+    await assert.rejects(() => createRestoreManifestStore({
+      body: Readable.from([invalidCaseBytes]),
+      metadata: { sha256: hash(invalidCaseBytes) },
+      tempRoot,
+    }), invalidCase.error);
+  }
 
   const sourceClient = {
     async send(command) {

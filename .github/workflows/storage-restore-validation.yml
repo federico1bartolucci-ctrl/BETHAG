@@ -11,11 +11,6 @@ on:
         description: Label only; dry-run does not contact or verify this bucket
         required: true
         type: string
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/storage-restore-validation.yml"
-      - "scripts/restore-supabase-storage-from-r2.mjs"
 
 permissions:
   contents: read
@@ -26,7 +21,7 @@ concurrency:
 
 jobs:
   integrity-dry-run:
-    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: storage-backup-production
@@ -43,7 +38,7 @@ jobs:
         with:
           node-version: 24
       - name: Install isolated AWS S3 client
-        run: npm install --no-save --package-lock=false @aws-sdk/client-s3@3.800.0
+        run: npm install --no-save --package-lock=false @aws-sdk/client-s3@3.1178.0
       - name: Validate R2-only credentials
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -68,13 +63,8 @@ jobs:
           INPUT_MANIFEST_KEY: ${{ inputs.manifest_key }}
           INPUT_TARGET_BUCKET: ${{ inputs.target_bucket }}
         run: |
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            MANIFEST_KEY="$INPUT_MANIFEST_KEY"
-            TARGET_BUCKET="$INPUT_TARGET_BUCKET"
-          else
-            MANIFEST_KEY="backups/snapshots/20261126-062355301Z.json"
-            TARGET_BUCKET="validation-only-not-a-real-bucket"
-          fi
+          MANIFEST_KEY="$INPUT_MANIFEST_KEY"
+          TARGET_BUCKET="$INPUT_TARGET_BUCKET"
           test -n "$MANIFEST_KEY"
           test -n "$TARGET_BUCKET"
           node scripts/restore-supabase-storage-from-r2.mjs \

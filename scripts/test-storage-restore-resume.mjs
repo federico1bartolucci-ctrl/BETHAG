@@ -387,7 +387,7 @@ const postPreflightState = await inspectExistingRestoreTarget({
   readBodyDigest,
 });
 assert.deepEqual([...postPreflightState.existingKeys], ["documents/a.txt"]);
-postPreflightMutationTarget.objects.set("documents/a.txt", Buffer.from("tampered after preflight"));
+postPreflightMutationTarget.objects.set("documents/a.txt", Buffer.alloc(payloads[0][1].length, 0x58));
 await restoreMissingObjects({
   client: postPreflightMutationTarget,
   bucket: "recovery-bucket",
