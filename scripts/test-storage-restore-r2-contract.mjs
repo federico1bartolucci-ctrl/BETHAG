@@ -7,6 +7,7 @@ const targetPreflight = await readFile("scripts/storage-restore-target-empty.mjs
 const targetInventory = await readFile("scripts/storage-restore-target-inventory.mjs", "utf8");
 const sourceStaging = await readFile("scripts/storage-restore-staging.mjs", "utf8");
 const manifestStore = await readFile("scripts/storage-restore-manifest-store.mjs", "utf8");
+const targetSafety = await readFile("scripts/storage-restore-target-safety.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.match(manifestStore, /bethag-storage-backup\/v1/);
 assert.match(script, /--dry-run/);
@@ -14,14 +15,22 @@ assert.match(script, /--apply/);
 assert.match(script, /RESTORE_CONFIRM_TARGET/);
 assert.match(script, /targetBucket === sourceBucket/);
 assert.match(script, /SUPABASE_RESTORE_S3_ENDPOINT/);
-assert.match(script, /const supabase = apply \? new S3Client/);
+assert.ok(script.includes('import { buildCloudflareR2Endpoint, normalizeCloudflareR2AccountId, normalizeCloudflareR2Jurisdiction } from "./storage-r2-endpoint.mjs";'));
+assert.ok(script.includes('normalizeCloudflareR2AccountId(required("R2_ACCOUNT_ID"))'));
+assert.ok(script.includes('normalizeCloudflareR2Jurisdiction(metadata.result.jurisdiction)'));
+assert.ok(script.includes('buildCloudflareR2Endpoint(accountId, jurisdiction)'));
+assert.match(script, /SUPABASE_QA_S3_ENDPOINT/);
+assert.match(script, /assertSafeRestoreTarget/);
+assert.match(targetSafety, /recovery\.origin === qa\.origin/);
+assert.match(targetSafety, /recovery\.origin === source\.origin/);
+assert.match(targetSafety, /source\.origin === qa\.origin/);
 assert.match(script, /target_preflight: apply/);
 assert.match(script, /MATCHING_PARTIAL_RESTORE_VERIFIED/);
 assert.match(script, /RESTORE_VERIFIED/);
 assert.match(script, /supabase\?\.destroy\(\)/);
 assert.match(script, /SUPABASE_RESTORE_S3_ACCESS_KEY_ID/);
-assert.match(script, /separate Supabase project/);
-assert.match(script, /original Supabase Storage bucket/);
+assert.match(targetSafety, /separate Supabase project|Production source and QA Supabase endpoints must be distinct/);
+assert.match(targetSafety, /original Supabase Storage bucket/);
 assert.match(script, /inspectExistingRestoreTarget/);
 assert.match(script, /restoreMissingObjects/);
 assert.match(script, /assertRestoreTargetComplete/);
@@ -70,6 +79,10 @@ assert.match(targetInventory, /new PutObjectCommand/);
 assert.match(script, /writes_performed: apply \? restoreStats\.written : 0/);
 assert.match(script, /if \(apply\)/);
 assert.doesNotMatch(script, /DeleteObjectCommand|DeleteObjectsCommand/);
+
+assert.match(script, /createSupabaseClient:\s*apply\s*\?\s*\(\)\s*=>\s*new S3Client/);
+assert.match(script, /withStorageRestoreClientLifecycle/);
+assert.doesNotMatch(script, /\b(?:r2|supabase)\??\.destroy\(/);
 
 console.log("PASS: BETHAG R2 Storage restore safety contract");
 
