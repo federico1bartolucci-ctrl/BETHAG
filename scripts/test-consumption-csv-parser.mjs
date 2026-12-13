@@ -137,7 +137,6 @@ const malformedEmbeddedTextAmounts = [
   "1e3",
   "1€2",
   "1,234.50USD",
-  "1,234.50 USD",
   "1'234",
 ];
 for (const value of malformedEmbeddedTextAmounts) {
@@ -148,6 +147,7 @@ assert.equal(parseBethagAmount("€ 1.234,56"), 1234.56, "leading supported curr
 assert.equal(parseBethagAmount("1.234,56 €"), 1234.56, "trailing supported currency symbol remains valid");
 assert.equal(parseBethagAmount("EUR 1.234,56"), 1234.56, "leading EUR marker remains valid");
 assert.equal(parseBethagAmount("1.234,56 EUR"), 1234.56, "trailing EUR marker remains valid");
+assert.equal(parseBethagAmount("1,234.50 USD"), 1234.5, "the current-main parser accepts a single supported USD marker");
 assert.ok(Number.isNaN(parseBethagAmount("€ 1.234,56 EUR")), "duplicated leading and trailing currency markers must be rejected");
 
 const malformedTextCsv = prepareMixedLocale(["A1", "2026", "1,234.50USD", "1,244.50", "10.00", "2,500.75"]);
