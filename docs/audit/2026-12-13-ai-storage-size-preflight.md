@@ -18,7 +18,7 @@ Both AI Edge Functions enforced the 50 MiB per-file and 100 MiB aggregate limits
 
 ## Regression coverage
 
-`scripts/test-ai-document-storage-size-preflight.mjs` covers metadata rejection before signed download, aggregate preflight, invalid/unavailable metadata, signed URL and transport failures, actual streamed-byte overflow with cancellation, object-size changes and wiring in both Edge Functions. Existing request-limit and workspace-plan tests were updated to require bounded streaming after request validation and authorization/plan gates.
+`scripts/test-ai-document-storage-size-preflight.mjs` covers metadata rejection before signed download, aggregate preflight, invalid/unavailable metadata, signed URL and transport failures, actual streamed-byte overflow with cancellation, object-size changes and wiring in both Edge Functions. Existing request-limit, workspace-plan and request-body ordering tests were updated to require bounded streaming after request validation and authorization/plan gates, with no legacy `.download()` path.
 
 All tests use local fake Storage results, signed URLs and ReadableStreams. No external Supabase or OpenAI API requests are made.
 
