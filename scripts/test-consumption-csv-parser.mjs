@@ -413,10 +413,10 @@ assert.ok(importer.includes("prepared.errors.length"), "the real importer must r
 assert.ok(importer.includes(".upsert(prepared.rows"), "the real importer must upsert only the prepared all-valid batch");
 assert.ok(importer.indexOf("prepared.errors.length") < importer.indexOf(".upsert(prepared.rows"), "validation must precede the database write");
 assert.ok(!importer.includes("parseCsvLine"), "the ambiguous dual-separator parser must be removed");
-assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d)"), "ordinary installment date validation must use a real digit matcher");
+assert.ok(accountingSource.includes("dates.some((d,i,a)=>!isValidISOCalendarDate(d)"), "ordinary installment date validation must use the strict calendar-date helper");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.start_date)"), "fiscal-year start date validation must use a real digit matcher");
 assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(yearForm.end_date)"), "fiscal-year end date validation must use a real digit matcher");
-assert.ok(accountingSource.includes("!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || (i > 0"), "allocation due-date validation must use a real digit matcher");
+assert.ok(accountingSource.includes("dueDates.some((d, i, arr) => !isValidISOCalendarDate(d)"), "allocation due-date validation must use the strict calendar-date helper");
 
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.equal((packageJson.scripts.test.match(/node scripts\/test-consumption-csv-parser\.mjs/g) || []).length, 1, "runtime regression must be registered exactly once in npm test");
