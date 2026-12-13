@@ -2,6 +2,8 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { findAuthUserByEmail } from "../_shared/auth-user-directory.js";
 import { linkResidentMemberIfUnchanged } from "../_shared/resident-invite-member-link.js";
+import { buildResidentInviteFailureState } from "../_shared/resident-invite-failure-state.js";
+import { ensureResidentInviteProfile } from "../_shared/resident-invite-profile.js";
 import { createSupabaseAdminClientOptions } from "../_shared/supabase-admin-client-options.js";
 
 const corsHeaders = {
@@ -54,6 +56,19 @@ function parsePositiveSafeInteger(value: unknown): number | null {
 }
 
 Deno.serve(async (req: Request) => {
+  let failureStage = "request";
+  let invitationAttempted = false;
+  let invitationRejected = false;
+  let existingAuthUserResolved = false;
+  let memberLinkAttempted = false;
+  let memberLinked = false;
+  let memberLinkNotApplied = false;
+  let profileWriteAttempted = false;
+  let profilePersisted = false;
+  let portalWriteAttempted = false;
+  let portalAccessPersisted = false;
+  let invited = false;
+
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Metodo non consentito." }, 405);
 
@@ -79,9 +94,11 @@ Deno.serve(async (req: Request) => {
     });
     const adminClient = createClient(supabaseUrl, secretKey, createSupabaseAdminClientOptions(secretKey));
 
+    failureStage = "request_authentication";
     const { data: userData, error: userError } = await userClient.auth.getUser();
     if (userError || !userData.user) return json({ error: "Utente non autenticato." }, 401);
 
+    failureStage = "request_body";
     const body = await req.json();
     const workspaceId = typeof body?.workspaceId === "string" ? body.workspaceId.trim() : "";
     const legacyId = parsePositiveSafeInteger(body?.legacyId);
@@ -91,6 +108,7 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Workspace, condominio e identificativo condòmino devono essere validi interi positivi." }, 400);
     }
 
+    failureStage = "workspace_admin_check";
     const { data: membership, error: membershipError } = await userClient
       .from("workspace_members")
       .select("workspace_id, role, active")
@@ -107,6 +125,7 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Condominio del condòmino non specificato." }, 400);
     }
 
+    failureStage = "condominium_lookup";
     const { data: condominiumForMember, error: condominiumLookupError } = await adminClient
       .from("condominiums")
       .select("id, workspace_id, legacy_id, name")
@@ -117,6 +136,7 @@ Deno.serve(async (req: Request) => {
     if (condominiumLookupError) throw condominiumLookupError;
     if (!condominiumForMember) return json({ error: "Condominio non trovato nel workspace indicato." }, 404);
 
+    failureStage = "resident_member_lookup";
     const { data: member, error: memberError } = await adminClient
       .from("condominium_members")
       .select("id, condominium_id, user_id, name, email, role, active, permissions, data, legacy_id, unit_id")
@@ -132,6 +152,7 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Qualifica condominiale non valida: correggere il ruolo prima di inviare l'invito." }, 409);
     }
 
+    failureStage = "resident_condominium_scope";
     const { data: condominium, error: condominiumError } = await adminClient
       .from("condominiums")
       .select("id, workspace_id, legacy_id, name")
@@ -147,9 +168,10 @@ Deno.serve(async (req: Request) => {
     if (!email) return json({ error: "Il condòmino non ha un indirizzo e-mail." }, 400);
 
     let targetUserId = member.user_id || null;
-    let invited = false;
 
     if (!targetUserId) {
+      failureStage = "auth_invitation";
+      invitationAttempted = true;
       const { data: invitedUser, error: inviteError } =
         await adminClient.auth.admin.inviteUserByEmail(email, {
           data: {
@@ -167,8 +189,11 @@ Deno.serve(async (req: Request) => {
         if (/already.*registered|already.*exists|duplicate/i.test(message)) {
           const existingUser = await findAuthUserByEmail(adminClient, email);
           if (!existingUser) throw inviteError;
+          existingAuthUserResolved = true;
           targetUserId = existingUser.id;
         } else {
+          const inviteStatus = Number((inviteError as { status?: unknown }).status);
+          invitationRejected = Number.isInteger(inviteStatus) && inviteStatus >= 400 && inviteStatus < 500;
           throw inviteError;
         }
       } else {
@@ -177,39 +202,51 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    if (!targetUserId) return json({ error: "Impossibile determinare l'utente condòmino." }, 500);
+    if (!targetUserId) throw new Error("Impossibile determinare l'utente condòmino.");
 
     // Link only if the resident still matches the snapshot used for invitation and portal permissions.
+    failureStage = "member_link";
+    memberLinkAttempted = true;
     const linkedMember = await linkResidentMemberIfUnchanged(adminClient, member, targetUserId);
     if (!linkedMember?.length) {
+      memberLinkNotApplied = true;
+      const failureState = buildResidentInviteFailureState({
+        failureStage,
+        invitationAttempted,
+        invitationSent: invited,
+        invitationRejected,
+        existingAuthUserResolved,
+        memberLinkAttempted,
+        memberLinked,
+        memberLinkNotApplied,
+        profileWriteAttempted,
+        profilePersisted,
+        portalWriteAttempted,
+        portalAccessPersisted,
+      });
       return json({
         error: invited
           ? "Il profilo condòmino è stato rimosso o modificato durante l'invito. L'invito e-mail potrebbe essere già stato inviato, ma nessun accesso al portale è stato creato. Verifica l'anagrafica prima di riprovare."
           : "Il profilo condòmino è stato rimosso o modificato durante l'invito. Nessun accesso al portale è stato creato.",
+        code: failureState.requiresReconciliation ? "RESIDENT_INVITE_PARTIAL_FAILURE" : "RESIDENT_INVITE_STALE_SNAPSHOT",
         invitationSent: invited,
+        ...failureState,
       }, 409);
     }
+    memberLinked = true;
 
-    const { data: existingProfile, error: existingProfileError } = await adminClient
-      .from("profiles")
-      .select("role")
-      .eq("id", targetUserId)
-      .maybeSingle();
-    if (existingProfileError) throw existingProfileError;
-
-    const preserveElevatedRole =
-      existingProfile?.role === "admin" || existingProfile?.role === "collaborator";
-
-    const { error: profileError } = await adminClient
-      .from("profiles")
-      .upsert({
-        id: targetUserId,
-        full_name: name,
-        email,
-        role: preserveElevatedRole ? existingProfile.role : "resident",
-        active: true,
-      }, { onConflict: "id" });
-    if (profileError) throw profileError;
+    failureStage = "profile_lookup";
+    await ensureResidentInviteProfile(
+      adminClient,
+      { id: targetUserId, fullName: name, email },
+      () => {
+        failureStage = "profile_insert";
+        profileWriteAttempted = true;
+      },
+    );
+    // An existing profile was read successfully or a missing profile was
+    // inserted/confirmed. Existing global identity fields are never updated.
+    profilePersisted = true;
 
     const apartment =
       String(member.data?.apartment || "").trim() ||
@@ -229,6 +266,8 @@ Deno.serve(async (req: Request) => {
       active: true,
     };
 
+    failureStage = "portal_access_write";
+    portalWriteAttempted = true;
     const { error: portalError } = await adminClient
       .from("portal_access")
       .upsert({
@@ -245,6 +284,8 @@ Deno.serve(async (req: Request) => {
         data: portalData,
       }, { onConflict: "workspace_id,legacy_id" });
     if (portalError) throw portalError;
+    portalAccessPersisted = true;
+    failureStage = "portal_access_persisted";
 
     if (invited) {
       await adminClient.auth.admin.updateUserById(targetUserId, {
@@ -256,6 +297,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    failureStage = "complete";
     return json({
       success: true,
       userId: targetUserId,
@@ -278,10 +320,25 @@ Deno.serve(async (req: Request) => {
 
     // Gli errori di input provenienti da Supabase Auth restano 4xx,
     // così il client può distinguere un dato non accettato da un errore server.
-    const status =
-      typeof authError?.status === "number" &&
-      authError.status >= 400 &&
-      authError.status < 500
+    const failureState = buildResidentInviteFailureState({
+      failureStage,
+      invitationAttempted,
+      invitationSent: invited,
+      invitationRejected,
+      existingAuthUserResolved,
+      memberLinkAttempted,
+      memberLinked,
+      memberLinkNotApplied,
+      profileWriteAttempted,
+      profilePersisted,
+      portalWriteAttempted,
+      portalAccessPersisted,
+    });
+    const status = failureState.requiresReconciliation
+      ? 500
+      : typeof authError?.status === "number" &&
+          authError.status >= 400 &&
+          authError.status < 500
         ? authError.status
         : errorCode === "email_address_invalid"
           ? 400
@@ -289,7 +346,11 @@ Deno.serve(async (req: Request) => {
 
     return json({
       error: message,
-      code: errorCode || undefined,
+      code: failureState.requiresReconciliation
+        ? "RESIDENT_INVITE_PARTIAL_FAILURE"
+        : errorCode || "RESIDENT_INVITE_FAILED",
+      invitationSent: invited,
+      ...failureState,
     }, status);
   }
 });

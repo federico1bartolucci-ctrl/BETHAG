@@ -24,13 +24,11 @@ assert.match(
 
 const linkIndex = edgeSource.indexOf("await linkResidentMemberIfUnchanged(adminClient, member, targetUserId)");
 const conflictIndex = edgeSource.indexOf("if (!linkedMember?.length)", linkIndex);
-const profileLookupIndex = edgeSource.indexOf('.from("profiles")', linkIndex);
-const profileUpsertIndex = edgeSource.indexOf('.upsert(', profileLookupIndex);
-const portalUpsertIndex = edgeSource.indexOf('.from("portal_access")', profileUpsertIndex);
+const profileHelperIndex = edgeSource.indexOf("await ensureResidentInviteProfile(", conflictIndex);
+const portalUpsertIndex = edgeSource.indexOf('.from("portal_access")', profileHelperIndex);
 assert.ok(linkIndex >= 0 && conflictIndex > linkIndex, "member snapshot must be checked first");
-assert.ok(profileLookupIndex > conflictIndex, "stale snapshots must not read or write the profile");
-assert.ok(profileUpsertIndex > profileLookupIndex, "profile upsert must follow the successful member link");
-assert.ok(portalUpsertIndex > profileUpsertIndex, "portal access must follow the profile upsert");
+assert.ok(profileHelperIndex > conflictIndex, "stale snapshots must not read or write the profile");
+assert.ok(portalUpsertIndex > profileHelperIndex, "portal access must follow the confirmed shared-profile lookup/insert");
 
 
 const snapshot = {
