@@ -63,6 +63,12 @@ export async function stageVerifiedRestoreObjects({
       const item = storeMode ? row.item : row;
       const ordinal = storeMode ? row.ordinal : index;
       const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: item.blob_key }));
+      if (response?.ContentLength !== undefined && response?.ContentLength !== null) {
+        const declaredContentLength = Number(response.ContentLength);
+        if (!Number.isSafeInteger(declaredContentLength) || declaredContentLength !== item.size) {
+          throw new Error("R2 restore source ContentLength does not match the manifest for " + JSON.stringify(item.key));
+        }
+      }
       const source = asReadable(response?.Body);
       const digest = createHash("sha256");
       let size = 0;
@@ -72,6 +78,9 @@ export async function stageVerifiedRestoreObjects({
             const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             size += bytes.length;
             if (!Number.isSafeInteger(size)) throw new Error("R2 restore source object exceeds the safe byte-count range");
+            if (size > item.size) {
+              throw new Error("R2 restore source object exceeds its manifest-declared size for " + JSON.stringify(item.key));
+            }
             digest.update(bytes);
             callback(null, bytes);
           } catch (error) { callback(error); }
