@@ -3,6 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
 import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
+import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -169,7 +170,7 @@ Deno.serve(async (req: Request) => {
     }, planAccess.status);
     const fileCountLimit = validateAiDocumentRequestFiles(files, workspaceId);
     if (!fileCountLimit.allowed) return responseJson({ error: fileCountLimit.message, code: fileCountLimit.code }, fileCountLimit.status);
-    if (!openaiKey) return responseJson({ error: "Servizio AI non configurato: manca OPENAI_API_KEY." }, 503);
+    if (!openaiKey) { const failure = aiProviderFailure("unavailable"); return responseJson({ error: failure.error, code: failure.code }, failure.status); }
 
     const content = [{
       type: "input_text",
@@ -215,7 +216,11 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
         body: form,
       });
       const uploaded = await upload.json();
-      if (!upload.ok || !uploaded?.id) throw new Error(uploaded?.error?.message ?? "Upload AI non riuscito.");
+      if (!upload.ok || !uploaded?.id) {
+        console.error("OpenAI file upload failed", { status: upload.status, code: uploaded?.error?.code, type: uploaded?.error?.type });
+        const failure = aiProviderFailure("upload");
+        return responseJson({ error: failure.error, code: failure.code }, failure.status);
+      }
       const fileId = String(uploaded.id);
       openAIFileIds.push(fileId);
       content.push(
@@ -244,8 +249,9 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
 
     const openaiData = await openaiResponse.json();
     if (!openaiResponse.ok) {
-      console.error("OpenAI response error", openaiData);
-      return responseJson({ error: openaiData?.error?.message ?? "Analisi AI non riuscita." }, 502);
+      console.error("OpenAI condominium analysis failed", { status: openaiResponse.status, code: openaiData?.error?.code, type: openaiData?.error?.type });
+      const failure = aiProviderFailure("analysis");
+      return responseJson({ error: failure.error, code: failure.code }, failure.status);
     }
 
     const outputText = openaiData?.output_text ?? "";
@@ -277,7 +283,8 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       }));
     }
   } catch (error) {
-    console.error("BETHAG AI condominium extraction error", error);
-    return responseJson({ error: error instanceof Error ? error.message : "Errore interno." }, 500);
+    console.error("BETHAG AI condominium extraction failed", error);
+    const failure = aiProviderFailure("processing");
+    return responseJson({ error: failure.error, code: failure.code }, failure.status);
   }
 });

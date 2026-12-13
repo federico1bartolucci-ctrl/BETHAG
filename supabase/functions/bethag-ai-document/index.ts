@@ -3,6 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
 import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
+import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 const corsHeaders={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS"};
 const schema={type:"object",additionalProperties:false,properties:{documentType:{type:"string",enum:["Riparto spese","Fattura","Verbale","Convocazione","Regolamento","Altro"]},summary:{type:"string"},confidence:{type:"number"},expenseAmount:{type:"string"},supplier:{type:"string"},supplierVatNumber:{type:"string"},invoiceNumber:{type:"string"},documentDate:{type:"string"},workReference:{type:"string"},condominiumReferences:{type:"array",items:{type:"string"}},unitRows:{type:"array",items:{type:"object",additionalProperties:false,properties:{unitCode:{type:"string"},description:{type:"string"},amount:{type:"string"},millesimi:{type:"string"},owner:{type:"string"}},required:["unitCode","description","amount","millesimi","owner"]}},warnings:{type:"array",items:{type:"string"}}},required:["documentType","summary","confidence","expenseAmount","supplier","supplierVatNumber","invoiceNumber","documentDate","workReference","condominiumReferences","unitRows","warnings"]};
 const json=(body:any,status=200)=>new Response(JSON.stringify(body),{status,headers:{...corsHeaders,"Content-Type":"application/json"}});
@@ -28,7 +29,7 @@ if (!planAccess.allowed) return json({
 }, planAccess.status);
 const fileCountLimit = validateAiDocumentRequestFiles(files, workspaceId);
 if (!fileCountLimit.allowed) return json({ error: fileCountLimit.message, code: fileCountLimit.code }, fileCountLimit.status);
-if(!openai)return json({error:"Servizio AI non configurato: manca OPENAI_API_KEY."},503);
+if(!openai){const failure=aiProviderFailure("unavailable");return json({error:failure.error,code:failure.code},failure.status);}
 const content:any[]=[{type:"input_text",text:"Analizza i documenti di amministrazione condominiale allegati per BETHAG. Estrai solo informazioni realmente presenti. Non inventare importi, nominativi, millesimi o riferimenti. Se un dato è incerto lascialo vuoto e inserisci una warning. I millesimi appartengono alle unità, mai alle persone. Per riparti conserva le righe rilevate; per fatture identifica fornitore, partita IVA se presente, numero fattura, importo, data e ogni riferimento a lavori/manutenzioni; per verbali e convocazioni identifica oggetto e riferimenti. L'output sarà sempre sottoposto a verifica dell'amministratore. Documenti: "+files.map((f:any)=>f.filename).join(", ")}];
 const openAIFileIds:string[]=[];
 let totalDownloadedBytes = 0;
@@ -40,11 +41,11 @@ const sizeCheck = addAiDocumentBlobSize(totalDownloadedBytes, blob.size);
 if (!sizeCheck.allowed) return json({ error: sizeCheck.message, code: sizeCheck.code }, sizeCheck.status);
 totalDownloadedBytes = sizeCheck.totalBytes;
 const mime=String(f.mimeType??blob.type??"application/octet-stream").toLowerCase();const purpose=mime.startsWith("image/")?"vision":"user_data";const form=new FormData();form.append("purpose",purpose);form.append("expires_after[anchor]","created_at");form.append("expires_after[seconds]","3600");form.append("file",new File([blob],String(f.filename??"documento"),{type:mime}));
-const upload=await fetch("https://api.openai.com/v1/files",{method:"POST",headers:{Authorization:"Bearer "+openai},body:form});const uploaded=await upload.json();if(!upload.ok||!uploaded?.id)throw new Error(uploaded?.error?.message??"Upload AI non riuscito.");openAIFileIds.push(String(uploaded.id));
+const upload=await fetch("https://api.openai.com/v1/files",{method:"POST",headers:{Authorization:"Bearer "+openai},body:form});const uploaded=await upload.json();if(!upload.ok||!uploaded?.id){console.error("OpenAI file upload failed",{status:upload.status,code:uploaded?.error?.code,type:uploaded?.error?.type});const failure=aiProviderFailure("upload");return json({error:failure.error,code:failure.code},failure.status);}openAIFileIds.push(String(uploaded.id));
 content.push(mime.startsWith("image/")?{type:"input_image",file_id:String(uploaded.id),detail:"high"}:{type:"input_file",file_id:String(uploaded.id),detail:"high"});
 }
 const resp=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{Authorization:"Bearer "+openai,"Content-Type":"application/json"},body:JSON.stringify({model:"gpt-6-luna",input:[{role:"user",content}],text:{format:{type:"json_schema",name:"bethag_document_analysis",strict:true,schema}}})});
-const data=await resp.json();if(!resp.ok)return json({error:data?.error?.message??"Analisi AI non riuscita."},502);const out=data?.output_text??"";if(!out)return json({error:"L'AI non ha restituito dati."},502);return json({draft:JSON.parse(out)});
+const data=await resp.json();if(!resp.ok){console.error("OpenAI document analysis failed",{status:resp.status,code:data?.error?.code,type:data?.error?.type});const failure=aiProviderFailure("analysis");return json({error:failure.error,code:failure.code},failure.status);}const out=data?.output_text??"";if(!out)return json({error:"L'AI non ha restituito dati."},502);return json({draft:JSON.parse(out)});
 }finally{await Promise.all(openAIFileIds.map(id=>deleteOpenAIFile(openai,id)));}
-}catch(e){console.error(e);return json({error:e instanceof Error?e.message:"Errore interno."},500);}
+}catch(e){console.error("BETHAG AI document extraction failed",e);const failure=aiProviderFailure("processing");return json({error:failure.error,code:failure.code},failure.status);}
 });
