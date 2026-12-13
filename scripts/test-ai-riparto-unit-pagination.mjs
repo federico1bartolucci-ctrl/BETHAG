@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
+const helper = await readFile(new URL("../src/lib/paginatedWorkspaceRows.ts", import.meta.url), "utf8");
+const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+assert.match(main, /loadPaginatedWorkspaceRows\(\s*supabase,\s*workspaceId,\s*"condominium_units",\s*"unit_code",\s*"id",\s*\[\["condominium_id", String\(condominium\.id\)\]\]\s*\)/);
+assert.match(helper, /filters: Array<\[string, unknown\]> = \[\]/);
+assert.match(helper, /for \(const \[column, value\] of filters\) query = query\.eq\(column, value\)/);
+assert.match(helper, /for \(let offset = 0; ; offset \+= 1000\)/);
+assert.match(helper, /\.range\(offset, offset \+ 999\)/);
+assert.match(helper, /\.order\(tieBreaker, \{ ascending: true \}\)/);
+assert.ok(pkg.scripts.test.includes("test-ai-riparto-unit-pagination.mjs"));
+console.log("AI riparto unit pagination regression checks passed.");

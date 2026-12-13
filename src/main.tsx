@@ -4695,11 +4695,14 @@ function App() {
         }
 
         const rawRows = Array.isArray(extracted.unitRows) ? extracted.unitRows : [];
-        const { data: dbUnits } = await supabase
-          .from("condominium_units")
-          .select("id,unit_code,data")
-          .eq("workspace_id", workspaceId)
-          .eq("condominium_id", condominium.id);
+        const dbUnits = await loadPaginatedWorkspaceRows(
+          supabase,
+          workspaceId,
+          "condominium_units",
+          "unit_code",
+          "id",
+          [["condominium_id", String(condominium.id)]]
+        );
 
         const parseAiAllocationAmount = (value: any, allowBlank = false) => {
           if (value === null || value === undefined || String(value).trim() === "") {
