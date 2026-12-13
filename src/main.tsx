@@ -4747,7 +4747,7 @@ function App() {
           workspace_id: workspaceId, condominium_id: condominium.id, source: "AI", status: "Da verificare",
           document_id: dbDocument?.id ?? null, title: document.name,
           description: extracted.summary ?? "Riparto spese estratto automaticamente.",
-          expense_amount: Number.isFinite(expenseAmount) ? expenseAmount : null,
+          expense_amount: expenseAmount,
           extracted_data: extracted, rows, validation_errors: validationErrors,
           notes: "Proposta generata dall'AI e confermata dall'amministratore. Le imputazioni contabili definitive richiedono l'applicazione esplicita dalla sezione Contabilità.",
         });
