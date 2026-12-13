@@ -284,3 +284,8 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bethag_work_document_links_test
           PGPASSWORD: postgres
+      - name: Reproduce and verify SAL sequence concurrency on isolated PostgreSQL 17
+        run: createdb --host=localhost --port=5432 --username=postgres bethag_sal_progress_sequence_test && node scripts/test-postgres-sal-progress-sequence-concurrency.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bethag_sal_progress_sequence_test
+          PGPASSWORD: postgres
