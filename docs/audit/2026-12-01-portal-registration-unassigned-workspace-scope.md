@@ -12,11 +12,12 @@ This is not covered by PR #398: #398 scopes the snapshot to the selected workspa
 
 ## Correction
 
-- Load active condominium IDs/names for the selected workspace using the same immutable-ID keyset pagination helper.
+- Load active condominium workspace IDs/names visible under the administrator's RLS policy using the same immutable-ID keyset pagination helper.
 - Normalize names with trim + lowercase, matching the RLS policy's lower(trim(...)) comparison.
-- Filter RLS-visible unassigned requests to names present in the selected workspace's active condominiums.
-- Preserve same-name ambiguity intentionally: if the same condominium name exists in A and B, the unassigned request remains visible in both matching workspaces for manual resolution.
-- Fail closed if the selected workspace's condominium-name query errors or returns malformed data; never fall back to the broader RLS-visible set.
+- Map each normalized name to the set of managed workspace IDs where it exists.
+- Show an unassigned request only when its condominium name maps to exactly one workspace and that workspace is selected.
+- Fail closed on ambiguous same-name requests across managed workspaces; do not expose the same personal request in multiple workspace panels.
+- Fail closed if the RLS-visible condominium query errors or returns malformed data; never fall back to the broader RLS-visible unassigned set.
 - Keep assigned requests scoped by workspace_id = workspaceId.
 
 ## Runtime regression
@@ -26,10 +27,10 @@ Extended scripts/test-portal-registration-request-pagination.mjs, already regist
 The mocked RLS result contains requests visible to an administrator of multiple workspaces. Tests verify:
 - a B-only request is not shown while A is selected;
 - an A request with whitespace/case differences is matched;
-- a same-name request remains visible in both workspaces for manual resolution;
+- a same-name request present in multiple managed workspaces is hidden in both; a unique name is shown only in its one workspace;
 - archived condominium names do not expose old requests;
 - unmatched names remain hidden;
-- the active-condominium query is workspace-scoped and keyset-paginated;
+- the active-condominium query is RLS-scoped across managed workspaces and keyset-paginated, allowing ambiguous names to be detected;
 - errors or malformed data in the condominium scope query fail closed.
 
 All tests use local mocks; no live Supabase, QA, Production or Storage calls.
