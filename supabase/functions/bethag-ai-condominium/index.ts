@@ -6,6 +6,7 @@ import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
 import { deleteTemporaryOpenAIFile } from "../_shared/openai-file-cleanup.js";
+import { createAiProcessingDeadline, AI_PROVIDER_REQUEST_TIMEOUT_MS } from "../_shared/ai-processing-deadline.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -127,6 +128,12 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return responseJson({ error: "Metodo non consentito." }, 405);
 
+  const aiProcessingDeadline = createAiProcessingDeadline(fetch);
+  const deadlineResponse = () => {
+    const failure = aiProviderFailure("deadline");
+    return responseJson({ error: failure.error, code: failure.code }, failure.status);
+  };
+
   try {
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) return responseJson({ error: "Autenticazione richiesta." }, 401);
@@ -136,7 +143,8 @@ Deno.serve(async (req: Request) => {
     const openaiKey = Deno.env.get("OPENAI_API_KEY") ?? "";
     if (!supabaseUrl || !supabaseKey) return responseJson({ error: "Configurazione Supabase non disponibile." }, 503);
 
-    const supabase = createClient(supabaseUrl, supabaseKey, { global: { headers: { Authorization: authHeader } } });
+    const supabase = createClient(supabaseUrl, supabaseKey, { global: { headers: { Authorization: authHeader }, fetch: aiProcessingDeadline.fetch } });
+    aiProcessingDeadline.start();
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) return responseJson({ error: "Sessione non valida." }, 401);
 
@@ -201,6 +209,7 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       if (!storagePath) throw new Error("Percorso Storage mancante per " + filename + ".");
       if (!storagePath.startsWith(workspaceId + "/")) throw new Error("Percorso documento non valido.");
       const { data: blob, error } = await supabase.storage.from("bethag-documents").download(storagePath);
+      if (aiProcessingDeadline.expired()) return deadlineResponse();
       if (error || !blob) throw new Error("Impossibile leggere il documento memorizzato: " + (error?.message ?? "file non disponibile"));
       const sizeCheck = addAiDocumentBlobSize(totalDownloadedBytes, blob.size);
       if (!sizeCheck.allowed) return responseJson({ error: sizeCheck.message, code: sizeCheck.code }, sizeCheck.status);
@@ -212,11 +221,14 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       form.append("expires_after[anchor]", "created_at");
       form.append("expires_after[seconds]", "3600");
       form.append("file", new File([blob], filename, { type: mime }));
-      const uploadResult = await requestAiProviderJson(fetch, "https://api.openai.com/v1/files", {
+      const uploadTimeoutMs = Math.min(AI_PROVIDER_REQUEST_TIMEOUT_MS, aiProcessingDeadline.remainingMs() ?? 0);
+      if (uploadTimeoutMs < 1) return deadlineResponse();
+      const uploadResult = await requestAiProviderJson(aiProcessingDeadline.fetch, "https://api.openai.com/v1/files", {
         method: "POST",
         headers: { Authorization: "Bearer " + openaiKey },
         body: form,
-      }, "upload");
+      }, "upload", uploadTimeoutMs);
+      if (aiProcessingDeadline.expired() || (uploadTimeoutMs < AI_PROVIDER_REQUEST_TIMEOUT_MS && uploadResult.kind === "timeout")) return deadlineResponse();
       const uploaded = uploadResult.data;
       if (!uploadResult.ok || !uploaded?.id) {
         console.error("OpenAI file upload failed", {
@@ -238,7 +250,9 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       );
     }
 
-    const analysisResult = await requestAiProviderJson(fetch, "https://api.openai.com/v1/responses", {
+    const analysisTimeoutMs = Math.min(AI_PROVIDER_REQUEST_TIMEOUT_MS, aiProcessingDeadline.remainingMs() ?? 0);
+    if (analysisTimeoutMs < 1) return deadlineResponse();
+    const analysisResult = await requestAiProviderJson(aiProcessingDeadline.fetch, "https://api.openai.com/v1/responses", {
       method: "POST",
       headers: { Authorization: "Bearer " + openaiKey, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -253,7 +267,8 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
           }
         }
       })
-    }, "analysis");
+    }, "analysis", analysisTimeoutMs);
+    if (aiProcessingDeadline.expired() || (analysisTimeoutMs < AI_PROVIDER_REQUEST_TIMEOUT_MS && analysisResult.kind === "timeout")) return deadlineResponse();
 
     if (!analysisResult.ok) {
       console.error("OpenAI condominium analysis failed", {
@@ -301,6 +316,7 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
       }));
     }
   } catch (error) {
+    if (aiProcessingDeadline.expired()) return deadlineResponse();
     console.error("BETHAG AI condominium extraction failed", error);
     const failure = aiProviderFailure("processing");
     return responseJson({ error: failure.error, code: failure.code }, failure.status);
