@@ -14,6 +14,7 @@ import { calculateRendicontoUnitBalances } from "./lib/accountingRendicontoUnitB
 import { millesimalTableScopeMatchesUnit } from "./lib/millesimalTableScope.mjs";
 import { persistFiscalYearRecord } from "./lib/fiscalYearSave.mjs";
 import { validateAiAllocationProposalRows } from "./lib/aiAllocationProposalValidation.mjs";
+import { parseTaxObligationAmount, taxObligationAmountInputValue } from "./lib/taxObligationAmount.mjs";
 
 type Condominium = {
   id: number;
@@ -276,7 +277,7 @@ function AccountingPage({
     title: "",
     category: "Fiscale",
     due_date: "",
-    amount: 0,
+    amount: "",
     status: "Da verificare",
     notes: "",
   });
@@ -944,8 +945,8 @@ function AccountingPage({
   async function saveTax(e: React.FormEvent) {
     e.preventDefault();
     if (!supabase || !dbCondominiumId || !taxForm.title.trim()) return;
-    const taxAmount = Number(taxForm.amount);
-    if (taxForm.amount !== "" && (!hasCentPrecision(taxAmount) || taxAmount < 0)) {
+    const taxAmount = parseTaxObligationAmount(taxForm.amount);
+    if (taxAmount !== null && (!hasCentPrecision(taxAmount) || taxAmount < 0)) {
       setError("L'importo dell'adempimento deve essere espresso in centesimi e non negativo.");
       return;
     }
@@ -958,7 +959,7 @@ function AccountingPage({
         title: taxForm.title.trim(),
         category: taxForm.category,
         due_date: taxForm.due_date || null,
-        amount: taxForm.amount === "" ? null : taxAmount,
+        amount: taxAmount,
         status: taxForm.status,
         notes: taxForm.notes,
       };
@@ -2245,7 +2246,7 @@ function AccountingPage({
                 <span>{money(item.amount)}{item.notes ? " · " + item.notes : ""}</span>
               </div>
               {isAdministrator && <div className="row-actions">
-                <button className="secondary-button small" onClick={() => { setEditingTax(item); setTaxForm({ title: item.title, category: item.category, due_date: item.due_date || "", amount: item.amount, status: item.status, notes: item.notes }); setShowTaxForm(true); }}>Modifica</button>
+                <button className="secondary-button small" onClick={() => { setEditingTax(item); setTaxForm({ title: item.title, category: item.category, due_date: item.due_date || "", amount: taxObligationAmountInputValue(item.amount), status: item.status, notes: item.notes }); setShowTaxForm(true); }}>Modifica</button>
                 <button className="mini-danger" onClick={() => remove("condominium_tax_obligations", item.id, "l'adempimento")}>×</button>
               </div>}
             </article>
@@ -2408,7 +2409,7 @@ function AccountingPage({
         <div className="modal-backdrop"><form className="modal-card" onSubmit={saveTax}>
           <h2>{editingTax ? "Modifica adempimento fiscale" : "Nuovo adempimento fiscale"}</h2>
           <label>Titolo<input required value={taxForm.title} onChange={(e) => setTaxForm({ ...taxForm, title: e.target.value })} /></label>
-          <div className="form-grid"><label>Categoria<input value={taxForm.category} onChange={(e) => setTaxForm({ ...taxForm, category: e.target.value })} /></label><label>Importo<input type="number" step="0.01" value={taxForm.amount} onChange={(e) => setTaxForm({ ...taxForm, amount: Number(e.target.value) })} /></label></div>
+          <div className="form-grid"><label>Categoria<input value={taxForm.category} onChange={(e) => setTaxForm({ ...taxForm, category: e.target.value })} /></label><label>Importo<input type="number" step="0.01" value={taxForm.amount} onChange={(e) => setTaxForm({ ...taxForm, amount: e.target.value })} /></label></div>
           <div className="form-grid"><label>Scadenza<input type="date" value={taxForm.due_date} onChange={(e) => setTaxForm({ ...taxForm, due_date: e.target.value })} /></label><label>Stato<input value={taxForm.status} onChange={(e) => setTaxForm({ ...taxForm, status: e.target.value })} /></label></div>
           <label>Note<textarea value={taxForm.notes} onChange={(e) => setTaxForm({ ...taxForm, notes: e.target.value })} /></label>
           <div className="form-actions"><button type="button" className="secondary-button" onClick={() => setShowTaxForm(false)}>Annulla</button><button className="primary-button" disabled={saving}>Salva</button></div>
