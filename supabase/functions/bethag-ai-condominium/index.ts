@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
 import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
+import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -136,10 +137,14 @@ Deno.serve(async (req: Request) => {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) return responseJson({ error: "Sessione non valida." }, 401);
 
-    const payload = await req.json();
-    const workspaceId = String(payload.workspaceId ?? "");
-    const files = Array.isArray(payload.files) ? payload.files : [];
-    if (!workspaceId || !files.length) return responseJson({ error: "Workspace o documenti mancanti." }, 400);
+    const parsedBody = parseAiRequestBody(await req.text());
+    if (!parsedBody.ok) {
+      const message = parsedBody.code === "AI_REQUEST_BODY_INVALID"
+        ? "Corpo JSON non valido."
+        : "Workspace o documenti mancanti o non validi.";
+      return responseJson({ error: message, code: parsedBody.code }, 400);
+    }
+    const { workspaceId, files } = parsedBody.value;
 
     const { data: membership, error: membershipError } = await supabase
       .from("workspace_members")
