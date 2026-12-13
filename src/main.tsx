@@ -4753,7 +4753,7 @@ function App() {
         });
         if (error) throw error;
         operationalMessage = validationErrors.length
-          ? "Dati AI confermati. Il riparto è stato trasferito in Contabilità come proposta da verificare; alcune unità non sono state associate automaticamente."
+          ? "Dati AI confermati. Il riparto è stato trasferito in Contabilità come proposta da verificare; alcune righe contengono dati non riconosciuti o unità non associate automaticamente."
           : "Dati AI confermati. Il riparto è stato trasferito in Contabilità come proposta da verificare.";
       }
 
