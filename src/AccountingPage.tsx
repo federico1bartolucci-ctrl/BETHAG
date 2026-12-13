@@ -557,6 +557,16 @@ function AccountingPage({
       setLoadedScope: setLoadedAccountingScopeKey,
       load: async () => {
         if (!supabase) throw new Error("Supabase non configurato.");
+        const loadAllPages = async (queryFactory: () => any) => {
+          const rows: any[] = [];
+          for (let offset = 0; ; offset += 1000) {
+            const { data, error } = await queryFactory().range(offset, offset + 999);
+            if (error) return { data: null, error };
+            if (!Array.isArray(data)) return { data: null, error: new Error("Pagina contabile non valida: risposta senza array di righe.") };
+            rows.push(...data);
+            if (data.length < 1000) return { data: rows, error: null };
+          }
+        };
         const resolvedDbCondominiumId = await resolveCondominium();
         const [
           yearsResult,
@@ -578,90 +588,24 @@ function AccountingPage({
           settingsResult,
           carryoverCompensationsResult,
         ] = await Promise.all([
-          supabase
-            .from("condominium_fiscal_years")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("start_date", { ascending: false }),
-          supabase
-            .from("condominium_ledger_entries")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("entry_date", { ascending: false }),
-          supabase
-            .from("condominium_funds")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("name"),
-          supabase
-            .from("condominium_tax_obligations")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("due_date"),
-          supabase
-            .from("condominium_legal_cases")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("opened_date", { ascending: false }),
-          supabase
-            .from("condominium_expense_allocations")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("due_date"),
-          supabase
-            .from("condominium_allocation_intakes")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("condominium_units")
-            .select("id, condominium_id, unit_code, building_code, data")
-            .eq("workspace_id", workspaceId)
-            .order("unit_code"),
+          loadAllPages(() => supabase.from("condominium_fiscal_years").select("*").eq("workspace_id", workspaceId).order("start_date", { ascending: false }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_ledger_entries").select("*").eq("workspace_id", workspaceId).order("entry_date", { ascending: false }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_funds").select("*").eq("workspace_id", workspaceId).order("name", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_tax_obligations").select("*").eq("workspace_id", workspaceId).order("due_date", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_legal_cases").select("*").eq("workspace_id", workspaceId).order("opened_date", { ascending: false }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_expense_allocations").select("*").eq("workspace_id", workspaceId).order("due_date", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_allocation_intakes").select("*").eq("workspace_id", workspaceId).order("created_at", { ascending: false }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_units").select("id, condominium_id, unit_code, building_code, data").eq("workspace_id", workspaceId).order("unit_code", { ascending: true }).order("id", { ascending: true })),
           loadAccountingCondominiumMembers(supabase, workspaceId),
-          supabase
-            .from("condominium_millesimal_tables")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("name"),
-          supabase
-            .from("condominium_millesimal_values")
-            .select("*")
-            .eq("workspace_id", workspaceId),
-          supabase
-            .from("condominium_consumption_readings")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("period_end", { ascending: false }),
-          supabase
-            .from("condominium_allocation_rules")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("priority", { ascending: false }),
-          supabase
-            .from("condominium_installments")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("due_date"),
-          supabase
-            .from("condominium_budgets")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("category"),
-          supabase
-            .from("condominium_fiscal_carryovers")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("created_at"),
-          supabase
-            .from("condominium_accounting_settings")
-            .select("*")
-            .eq("workspace_id", workspaceId),
-          supabase
-            .from("condominium_fiscal_carryover_compensations")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("created_at", { ascending: false }),
+          loadAllPages(() => supabase.from("condominium_millesimal_tables").select("*").eq("workspace_id", workspaceId).order("name", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_millesimal_values").select("*").eq("workspace_id", workspaceId).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_consumption_readings").select("*").eq("workspace_id", workspaceId).order("period_end", { ascending: false }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_allocation_rules").select("*").eq("workspace_id", workspaceId).order("priority", { ascending: false }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_installments").select("*").eq("workspace_id", workspaceId).order("due_date", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_budgets").select("*").eq("workspace_id", workspaceId).order("category", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_fiscal_carryovers").select("*").eq("workspace_id", workspaceId).order("created_at", { ascending: true }).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_accounting_settings").select("*").eq("workspace_id", workspaceId).order("id", { ascending: true })),
+          loadAllPages(() => supabase.from("condominium_fiscal_carryover_compensations").select("*").eq("workspace_id", workspaceId).order("created_at", { ascending: false }).order("id", { ascending: true })),
         ]);
 
         for (const result of [
