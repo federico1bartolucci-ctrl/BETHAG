@@ -55,3 +55,8 @@ Recovery is automatic when the administrator next opens or refreshes the workspa
 - Workspace permission checks use `IS DISTINCT FROM true` so a NULL permission result fails closed.
 - The client drain continues through multiple bounded batches for a targeted cleanup job instead of stopping after the first successful partial batch.
 - PostgreSQL tests verify that an unclaimed path cannot be acknowledged and that a reclaimed lease cannot use the stale token.
+
+
+## Current integration record
+
+The complete change set was reconstructed on current `main` in PR #761 at commit `e1f7dba7a3986af94910c31f735bd0fc25988de2`. Exact-head CI is required before merge; no live QA/Production or Storage operations are part of this verification.
