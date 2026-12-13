@@ -10,6 +10,7 @@ import { normalizeOptionalOwnershipShare } from "./memberTransferOwnershipShare.
 import { parseInvoiceDate } from "./invoiceDate.mjs";
 import { normalizeInvoiceMatchText } from "./invoiceMatchNormalization.mjs";
 import { loadInvoiceSupplierRows, resolveInvoiceSupplierMatch } from "./invoiceSupplierMatching.mjs";
+import { loadCondominiumUnitsForLookup } from "./condominiumUnitLookupPagination";
 import { resolveActiveWorkspaceId } from "./preferredWorkspaceResolution.mjs";
 import { loadExistingCondominiumUnits, requireCondominiumUnitRenameResult } from "./condominiumUnitGeneration.mjs";
 import { loadCondominiumWorkReconciliationRows } from "./workReconciliationPagination.mjs";
@@ -313,13 +314,21 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
   });
 
   const condominiumSupplierLegacyByDbId = new Map<string, number>();
-  const { data: condominiumSuppliersForWorks, error: condominiumSuppliersForWorksError } = await supabase
-    .from("condominium_suppliers")
-    .select("id,condominium_id,business_name,data")
-    .eq("workspace_id", workspaceId);
-  if (condominiumSuppliersForWorksError) throw condominiumSuppliersForWorksError;
+  const condominiumSuppliersForWorks: any[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase
+      .from("condominium_suppliers")
+      .select("id,condominium_id,business_name,data")
+      .eq("workspace_id", workspaceId)
+      .order("id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error("Risposta fornitori condominiali non valida.");
+    condominiumSuppliersForWorks.push(...data);
+    if (data.length < 1000) break;
+  }
 
-  (condominiumSuppliersForWorks ?? []).forEach((supplier: any) => {
+  condominiumSuppliersForWorks.forEach((supplier: any) => {
     const storedLegacyId = Number(supplier.data?.legacySupplierId ?? supplier.data?.supplierId);
     if (Number.isFinite(storedLegacyId) && storedLegacyId > 0) {
       condominiumSupplierLegacyByDbId.set(String(supplier.id), storedLegacyId);
@@ -802,14 +811,10 @@ async function syncBackendStateNow(
   if (desiredUnits.length) {
     const unitCondominiums = Array.from(new Set(desiredUnits.map((row: any) => row.condominium_id)));
 
-    const existingResult = await supabase
-      .from("condominium_units")
-      .select("id, condominium_id, unit_code")
-      .in("condominium_id", unitCondominiums);
-    if (existingResult.error) throw existingResult.error;
+    const existingUnits = await loadCondominiumUnitsForLookup(supabase, unitCondominiums, "id, condominium_id, unit_code", workspaceId);
 
     const existingKeys = new Set(
-      (existingResult.data ?? []).map((unit: any) =>
+      (existingUnits ?? []).map((unit: any) =>
         String(unit.condominium_id) + "::" + String(unit.unit_code).trim().toLowerCase()
       )
     );
@@ -837,14 +842,10 @@ async function syncBackendStateNow(
       }
     }
 
-    const persistedResult = await supabase
-      .from("condominium_units")
-      .select("id, condominium_id, unit_code")
-      .in("condominium_id", unitCondominiums);
-    if (persistedResult.error) throw persistedResult.error;
+    const persistedUnits = await loadCondominiumUnitsForLookup(supabase, unitCondominiums, "id, condominium_id, unit_code", workspaceId);
 
     const persistedKeys = new Set(
-      (persistedResult.data ?? []).map((unit: any) =>
+      (persistedUnits ?? []).map((unit: any) =>
         String(unit.condominium_id) + "::" + String(unit.unit_code).trim().toLowerCase()
       )
     );
@@ -856,7 +857,7 @@ async function syncBackendStateNow(
     if (stillMissing.length && missingUnitsInsertError) throw missingUnitsInsertError;
     if (stillMissing.length) throw new Error("Impossibile sincronizzare tutte le unità condominiali richieste.");
 
-    (persistedResult.data ?? []).forEach((unit: any) => {
+    (persistedUnits ?? []).forEach((unit: any) => {
       unitRowsByKey.set(
         String(unit.condominium_id) + "::" + String(unit.unit_code).trim().toLowerCase(),
         unit
@@ -1113,12 +1114,7 @@ export async function saveCondominiumUnit(workspaceId: string, item: any) {
     // Il vincolo di unicità dell'unità è normalizzato su lower(trim(unit_code)).
     // Non usiamo quindi un upsert con conflict target testuale: Postgres non
     // può inferire un indice espresso da (condominium_id, unit_code).
-    const { data: existingUnits, error: existingUnitError } = await supabase
-      .from("condominium_units")
-      .select("id, unit_code, building_code, lifecycle_status")
-      .eq("condominium_id", condominium.id);
-
-    if (existingUnitError) throw existingUnitError;
+    const existingUnits = await loadCondominiumUnitsForLookup(supabase, condominium.id, undefined, workspaceId);
 
     const normalizedUnitCode = unitCode.toLowerCase();
     // In modifica l'ID DB dell'unità è la fonte di verità: il codice può
@@ -1248,12 +1244,7 @@ export async function saveCondominiumMember(
       // Quando associamo una persona non dobbiamo mai sovrascrivere il JSON
       // dell'unità con il solo unitCode: altrimenti un semplice salvataggio
       // anagrafico potrebbe cancellare millesimi, proprietari e pertinenze.
-      const { data: existingUnits, error: existingUnitError } = await supabase
-        .from("condominium_units")
-        .select("id, unit_code, data")
-        .eq("condominium_id", condominium.id);
-
-      if (existingUnitError) throw existingUnitError;
+      const existingUnits = await loadCondominiumUnitsForLookup(supabase, condominium.id, "id, unit_code, data", workspaceId);
 
       const normalizedApartment = apartment.toLowerCase();
       const existingUnit = (existingUnits ?? []).find(
