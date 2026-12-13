@@ -129,7 +129,7 @@ for (const path of [
   const promptFileList = source.indexOf("files.map(", countGate);
   const download = source.indexOf('.storage.from("bethag-documents").download(');
   const sizeGate = source.indexOf("addAiDocumentBlobSize(totalDownloadedBytes, blob.size)");
-  const upload = source.indexOf('fetch("https://api.openai.com/v1/files"');
+  const upload = source.search(/requestAiProviderJson\(\s*fetch\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 
   assert.ok(planGate >= 0, `${path} must enforce the server-side plan`);
   assert.ok(countGate > planGate, `${path} must check the request count after authorization and plan checks`);

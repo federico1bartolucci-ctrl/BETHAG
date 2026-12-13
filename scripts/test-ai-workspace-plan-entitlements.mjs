@@ -110,14 +110,14 @@ assert.match(condominiumSource, /checkWorkspacePlanEntitlement\(supabase, worksp
 
 const documentPlanIndex = documentSource.indexOf('checkWorkspacePlanEntitlement(sb, workspaceId, "plus")');
 const documentDownloadIndex = documentSource.indexOf('storage.from("bethag-documents").download');
-const documentUploadIndex = documentSource.indexOf('fetch("https://api.openai.com/v1/files"');
+const documentUploadIndex = documentSource.search(/requestAiProviderJson\(\s*fetch\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 assert.ok(documentPlanIndex > documentSource.indexOf("BETHAG_AI_ENABLED"));
 assert.ok(documentPlanIndex < documentDownloadIndex);
 assert.ok(documentPlanIndex < documentUploadIndex);
 
 const condominiumPlanIndex = condominiumSource.indexOf('checkWorkspacePlanEntitlement(supabase, workspaceId, "professional")');
 const condominiumDownloadIndex = condominiumSource.indexOf('storage.from("bethag-documents").download');
-const condominiumUploadIndex = condominiumSource.indexOf('fetch("https://api.openai.com/v1/files"');
+const condominiumUploadIndex = condominiumSource.search(/requestAiProviderJson\(\s*fetch\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 assert.ok(condominiumPlanIndex > condominiumSource.indexOf("BETHAG_AI_ENABLED"));
 assert.ok(condominiumPlanIndex < condominiumDownloadIndex);
 assert.ok(condominiumPlanIndex < condominiumUploadIndex);
