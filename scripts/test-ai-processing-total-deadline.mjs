@@ -6,9 +6,12 @@ import {
   createAiProcessingDeadline,
 } from "../supabase/functions/_shared/ai-processing-deadline.js";
 import { requestAiProviderJson } from "../supabase/functions/_shared/ai-provider-json.js";
+import { aiProviderFailure } from "../supabase/functions/_shared/ai-provider-failure.js";
 
 assert.equal(AI_PROCESSING_DEADLINE_MS, 110_000);
 assert.equal(AI_PROVIDER_REQUEST_TIMEOUT_MS, 60_000);
+assert.equal(aiProviderFailure("deadline").status, 504);
+assert.equal(aiProviderFailure("deadline").code, "AI_PROCESSING_DEADLINE_EXCEEDED");
 
 for (const invalidDuration of [0, -1, 1.5, AI_PROCESSING_DEADLINE_MS + 1, Number.MAX_SAFE_INTEGER, NaN, Infinity]) {
   assert.throws(() => createAiProcessingDeadline(fetch, invalidDuration), TypeError);
