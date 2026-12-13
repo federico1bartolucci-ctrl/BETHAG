@@ -101,7 +101,7 @@ function mockClient({
           let rows = records[requestKind];
           if (requestKind === "condominiums") {
             rows = rows.filter((row) =>
-              row.workspace_id === state.workspace &&
+              (state.workspace === undefined || row.workspace_id === state.workspace) &&
               (state.archivedAt === undefined || row.archived_at === state.archivedAt)
             );
           } else {
@@ -168,7 +168,7 @@ assert.equal(assignedPages[1].cursor, "assigned-0999", "the next page must conti
 const unassignedFirst = requests.find((r) => r.kind === "unassigned");
 assert.equal(unassignedFirst.workspace, null, "unassigned query must preserve its null-workspace scope");
 const condominiumPage = requests.find((r) => r.kind === "condominiums");
-assert.equal(condominiumPage.workspace, "workspace-1", "active condominium names must be loaded for the selected workspace");
+assert.equal(condominiumPage.workspace, undefined, "RLS-visible active condominium names must be read across managed workspaces to detect ambiguous names");
 assert.equal(condominiumPage.archivedAt, null, "archived condominiums must not make unrelated unassigned requests visible");
 assert.deepEqual(condominiumPage.orders, [["id", { ascending: true }]], "workspace condominium names must use bounded keyset pagination");
 assert.deepEqual(unassignedFirst.orders, [["id", { ascending: true }]], "unassigned pagination must use immutable ID ordering");
@@ -338,12 +338,13 @@ console.log("Portal-registration workspace-context isolation regression: PASS");
 
 
 // RLS can expose unassigned requests for every workspace managed by the same user.
-// The client must narrow that RLS-visible set to condominium names in the active workspace.
+// The client must show only unique condominium-name matches for the active workspace.
 const rlsVisibleUnassigned = [
   { id: "unassigned-a", workspace_id: null, condominium_name: "  CONDOMINIO A ", status: "pending", created_at: "2026-11-05T00:00:00Z" },
   { id: "unassigned-b", workspace_id: null, condominium_name: "Condominio B", status: "pending", created_at: "2026-11-06T00:00:00Z" },
   { id: "unassigned-archived", workspace_id: null, condominium_name: "Condominio C", status: "pending", created_at: "2026-11-07T00:00:00Z" },
   { id: "unassigned-unmatched", workspace_id: null, condominium_name: "Condominio D", status: "pending", created_at: "2026-11-08T00:00:00Z" },
+  { id: "unassigned-e", workspace_id: null, condominium_name: "Condominio E", status: "pending", created_at: "2026-11-09T00:00:00Z" },
 ];
 const multiWorkspaceCondominiums = [
   { id: "condo-a", workspace_id: "workspace-1", name: "Condominio A", archived_at: null },
@@ -351,6 +352,7 @@ const multiWorkspaceCondominiums = [
   { id: "condo-b", workspace_id: "workspace-2", name: "Condominio B", archived_at: null },
   { id: "condo-a-duplicate-other-workspace", workspace_id: "workspace-2", name: "Condominio A", archived_at: null },
   { id: "condo-c-archived", workspace_id: "workspace-1", name: "Condominio C", archived_at: "2026-10-01T00:00:00Z" },
+  { id: "condo-e", workspace_id: "workspace-1", name: "Condominio E", archived_at: null },
 ];
 assert.ok(rlsVisibleUnassigned.some((row) => row.id === "unassigned-b"),
   "the fixture reproduces an RLS-visible request belonging only to another managed workspace");
@@ -359,8 +361,10 @@ const scopedClient = mockClient({
   condominiumRows: multiWorkspaceCondominiums,
 });
 const scopedRows = await loadPortalRegistrationRequests(scopedClient.client, "workspace-1");
-assert.deepEqual(scopedRows.map((row) => row.id), ["unassigned-a"],
-  "workspace A must see only unassigned requests matching its active condominium names");
+assert.deepEqual(scopedRows.map((row) => row.id), ["unassigned-e"],
+  "workspace A must see only unassigned requests whose condominium name is unique to workspace A");
+assert.ok(!scopedRows.some((row) => row.id === "unassigned-a"),
+  "a same-name ambiguous request must not be exposed in workspace A");
 assert.ok(!scopedRows.some((row) => row.id === "unassigned-b"),
   "a request matching only workspace B must not appear in workspace A's panel");
 assert.ok(!scopedRows.some((row) => row.id === "unassigned-archived"),
@@ -368,7 +372,7 @@ assert.ok(!scopedRows.some((row) => row.id === "unassigned-archived"),
 assert.ok(!scopedRows.some((row) => row.id === "unassigned-unmatched"),
   "an unassigned request with no active condominium match must remain hidden");
 
-// Same-name requests remain visible where the name exists, allowing intentional manual resolution.
+// A request matching a condominium name in multiple managed workspaces must be hidden in both.
 const workspaceBScoped = await loadPortalRegistrationRequests(
   mockClient({
     unassignedRows: rlsVisibleUnassigned,
@@ -376,8 +380,8 @@ const workspaceBScoped = await loadPortalRegistrationRequests(
   }).client,
   "workspace-2",
 );
-assert.deepEqual(workspaceBScoped.map((row) => row.id), ["unassigned-b", "unassigned-a"],
-  "a same-name ambiguous request remains visible in both matching workspaces, but B-only requests stay in B");
+assert.deepEqual(workspaceBScoped.map((row) => row.id), ["unassigned-b"],
+  "workspace B sees only its unique condominium-name match; the ambiguous A request remains hidden");
 
 // If the selected workspace's condominium scope cannot be read, fail closed.
 const condominiumScopeFailure = mockClient({
