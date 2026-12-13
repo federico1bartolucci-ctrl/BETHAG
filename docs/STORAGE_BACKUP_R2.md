@@ -71,6 +71,9 @@ The current Production and QA inventory query returned zero objects in `bethag-d
 
 ## Guarded restore utility
 
+`--apply` additionally requires `SUPABASE_QA_S3_ENDPOINT` to identify the actual QA project endpoint. Supply this endpoint value from the protected operator configuration; it is not a QA credential and the restore utility does not contact QA. If the QA endpoint is unavailable or matches the Production endpoint, the apply path refuses to start. Dry-run does not require this value because it never constructs or contacts a Supabase target client.
+
+
 `scripts/restore-supabase-storage-from-r2.mjs` implements a fail-closed restore flow.
 
 Safety properties:
@@ -83,7 +86,7 @@ Safety properties:
 - The utility never deletes or overwrites existing objects. A same-key object with mismatched bytes, an unknown key, or a folder marker requires operator investigation and a separately prepared empty recovery bucket.
 - After an interrupted apply, rerun the exact same manifest against the same recovery target. Do not switch manifests or run two restores concurrently against one target bucket.
 - `--apply` additionally requires `RESTORE_CONFIRM_TARGET` to equal the exact target bucket name.
-- The target uses a separate set of `SUPABASE_RESTORE_S3_*` credentials and endpoint. Its Supabase project host must differ from the original source project's host; the original `bethag-documents` bucket is explicitly forbidden.
+- The target uses a separate set of `SUPABASE_RESTORE_S3_*` credentials and endpoint. For `--apply`, `SUPABASE_QA_S3_ENDPOINT` is also mandatory as a read-only exclusion guard: the recovery project host must differ from both the Production source endpoint (`SUPABASE_S3_ENDPOINT`) and the QA endpoint. Missing, malformed, or duplicate Production/QA/recovery project identities fail before the Cloudflare lookup or any S3 client is constructed. Endpoint values must be exact HTTPS `<project-ref>.supabase.co/storage/v1/s3` URLs without credentials, ports, query strings or fragments. The QA endpoint is compared locally only; no QA credentials, API calls or writes are used. The original `bethag-documents` bucket is explicitly forbidden.
 - The tool does not create buckets, alter policies, restore database rows, or change Production/QA configuration.
 
 Dry-run example (requires only the existing R2 backup secrets; no Supabase recovery project or recovery credentials are contacted):
@@ -95,6 +98,8 @@ node scripts/restore-supabase-storage-from-r2.mjs --dry-run --manifest-key backu
 Guarded apply example, only after a separate recovery bucket has been created and reviewed:
 
 ```sh
+SUPABASE_QA_S3_ENDPOINT=https://<qa-project-ref>.supabase.co/storage/v1/s3 \
+SUPABASE_RESTORE_S3_ENDPOINT=https://<recovery-project-ref>.supabase.co/storage/v1/s3 \
 RESTORE_CONFIRM_TARGET=<empty-recovery-bucket> node scripts/restore-supabase-storage-from-r2.mjs --apply --manifest-key backups/snapshots/<snapshot-id>.json --target-bucket <empty-recovery-bucket>
 ```
 
@@ -104,11 +109,13 @@ Never use the original Production project, `bethag-documents`, or shared QA as t
 
 The first successful snapshot on 26 November 2026 contains zero objects because the Production bucket `bethag-documents` was verified empty. Consequently, the current manifest can exercise validation and empty-target preflight only; it cannot demonstrate restoration of real file bytes. A representative non-empty isolated drill remains required before marking Storage disaster recovery fully tested.
 
+Restore request lifecycle hardening — 13 December 2026: the Cloudflare jurisdiction lookup is bounded to 30 seconds; both R2 and optional recovery Supabase S3 clients use a 10-second connection timeout and 30-minute request/socket deadlines. Client destruction is attempted on every exit path, and a successful result is not emitted if cleanup fails. The integrity-validation workflow is manual-only; it does not read R2 automatically on pushes.
+
 ## Operational status
 
 - Restore implementation: disk-backed manifest, streaming staging, metadata verification and final target re-verification from PR #743 integrated into `main` on 13 December 2026; exact-head Build, PostgreSQL and baseline-safety checks passed.
 - Backup implementation: bounded-memory backup candidate is consolidated in PR #742, directly based on current `main`; endpoint and control-plane deadline hardening is included there and exact-head CI is pending.
-- Additional restore hardening (metadata parser, endpoint/target safety, request timeouts and client lifecycle) remains in the follow-on PR #744 chain; a non-empty isolated restore drill is still outstanding.
+- Additional restore hardening (metadata parser, endpoint/target safety, request timeouts and client lifecycle) is consolidated in PR #744, stacked on the backup candidate #742; exact-head CI is pending. A non-empty isolated restore drill is still outstanding.
 - The successful 26 November empty snapshot was produced by the pre-pagination main version. No backup was executed from this candidate.
 - Cloudflare bucket `bethag-storage-backups`: created, private, EU jurisdiction.
 - Bucket Lock and lifecycle: configured and read by the Cloudflare preflight; exact rules are checked at every run.
