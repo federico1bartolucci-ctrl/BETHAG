@@ -94,6 +94,9 @@ jobs:
       - name: Run isolated public-login browser smoke test
         run: node scripts/test-browser-public-smoke.mjs
 
+      - name: Test isolated collaborator invite activation in browser
+        run: node scripts/test-browser-invite-activation.mjs
+
 
       # Authenticated shared-QA tests are isolated in guarded manual workflows.
 
