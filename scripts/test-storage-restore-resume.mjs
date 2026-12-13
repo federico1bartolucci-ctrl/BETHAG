@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import { assertRestoreTargetEmpty } from "./storage-restore-target-empty.mjs";
 import {
   listRestoreTargetObjects,
   inspectExistingRestoreTarget,
   restoreMissingObjects,
   assertRestoreTargetComplete,
+  readBodyDigest,
 } from "./storage-restore-target-inventory.mjs";
 
 class ListObjectsV2Command {
@@ -18,27 +20,51 @@ class PutObjectCommand {
   constructor(input) { this.input = input; }
 }
 
-const readBodyBytes = async (body) => {
-  if (!body || typeof body.transformToByteArray !== "function") {
-    throw new Error("missing fake object body");
-  }
-  return Buffer.from(await body.transformToByteArray());
-};
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+// Target verification must consume the SDK stream incrementally, not call
+// transformToByteArray() and materialize a potentially multi-gigabyte object.
+const streamChunk = Buffer.alloc(64 * 1024, 0x5a);
+const expectedStreamHash = createHash("sha256");
+for (let index = 0; index < 32; index += 1) expectedStreamHash.update(streamChunk);
+let streamedChunks = 0;
+let byteArrayMaterializations = 0;
+const streamingBody = {
+  async *[Symbol.asyncIterator]() {
+    for (let index = 0; index < 32; index += 1) {
+      streamedChunks += 1;
+      yield streamChunk;
+    }
+  },
+  async transformToByteArray() {
+    byteArrayMaterializations += 1;
+    throw new Error("target verification must not materialize the full object");
+  },
+};
+const streamingDigest = await readBodyDigest(streamingBody);
+assert.deepEqual(streamingDigest, {
+  size: 32 * streamChunk.length,
+  sha256: expectedStreamHash.digest("hex"),
+});
+assert.equal(streamedChunks, 32);
+assert.equal(byteArrayMaterializations, 0);
 
 function createTargetClient({
   initial = [],
   pageSize = 1000,
   failPutAt = null,
   corruptPutKey = null,
+  corruptPutMetadataKey = null,
 } = {}) {
   const objects = new Map(initial.map(([key, bytes]) => [key, Buffer.from(bytes)]));
+  const objectMetadata = new Map(initial.map(([key, bytes, metadata = {}]) => [key, { ...metadata }]));
   const putKeys = [];
   const listInputs = [];
   let putCount = 0;
 
   return {
     objects,
+    objectMetadata,
     putKeys,
     listInputs,
     async send(command) {
@@ -60,7 +86,10 @@ function createTargetClient({
       if (command instanceof GetObjectCommand) {
         if (!objects.has(input.Key)) throw new Error("NoSuchKey: " + input.Key);
         const bytes = Buffer.from(objects.get(input.Key));
-        return { Body: { transformToByteArray: async () => bytes } };
+        return {
+          ...(objectMetadata.get(input.Key) || {}),
+          Body: Readable.from([bytes]),
+        };
       }
       if (command instanceof PutObjectCommand) {
         putCount += 1;
@@ -74,6 +103,19 @@ function createTargetClient({
           if (bytes.length) bytes[0] ^= 0xff;
         }
         objects.set(input.Key, bytes);
+        const storedMetadata = {
+          ContentType: input.ContentType,
+          ...(input.CacheControl ? { CacheControl: input.CacheControl } : {}),
+          ...(input.ContentDisposition ? { ContentDisposition: input.ContentDisposition } : {}),
+          ...(input.ContentEncoding ? { ContentEncoding: input.ContentEncoding } : {}),
+          ...(input.ContentLanguage ? { ContentLanguage: input.ContentLanguage } : {}),
+          ...(input.Expires ? { Expires: input.Expires } : {}),
+          Metadata: Object.fromEntries(
+            Object.entries(input.Metadata || {}).map(([key, value]) => [key.toLowerCase(), value]),
+          ),
+        };
+        if (corruptPutMetadataKey === input.Key) storedMetadata.ContentType = "application/pdf";
+        objectMetadata.set(input.Key, storedMetadata);
         return {};
       }
       throw new Error("Unexpected fake S3 command");
@@ -91,11 +133,25 @@ const manifestObjects = payloads.map(([key, bytes]) => ({
   size: bytes.length,
   sha256: digest(bytes),
   content_type: "text/plain",
+  cache_control: "public, max-age=60",
+  content_disposition: "inline",
+  content_language: "it",
+  expires: "2026-12-31T23:59:59.000Z",
+  metadata: { "x-document-kind": "test" },
 }));
 const verifiedObjects = payloads.map(([key, bytes], index) => ({
   item: manifestObjects[index],
   bytes,
 }));
+
+const matchingTargetMetadata = {
+  ContentType: "text/plain",
+  CacheControl: "public, max-age=60",
+  ContentDisposition: "inline",
+  ContentLanguage: "it",
+  Expires: new Date("2026-12-31T23:59:59.000Z"),
+  Metadata: { "x-document-kind": "test" },
+};
 
 // A normal multi-page target listing must consume every continuation token.
 const paginatedClient = createTargetClient({ initial: payloads, pageSize: 1 });
@@ -157,7 +213,7 @@ const initialState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.equal(initialState.existingKeys.size, 0);
 await assert.rejects(
@@ -168,7 +224,7 @@ await assert.rejects(
     existingKeys: initialState.existingKeys,
     PutObjectCommand,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /simulated connection loss/,
 );
@@ -198,9 +254,92 @@ const retryState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.deepEqual([...retryState.existingKeys], ["documents/a.txt"]);
+
+// Reproduce the resume gap: the existing bytes match, so the old byte-only
+// preflight accepted this object even though its browser-visible Content-Type
+// differed from the selected manifest. A resumed restore must reject it.
+const wrongContentTypeTarget = createTargetClient({
+  initial: [[
+    "documents/a.txt",
+    payloads[0][1],
+    {
+      ContentType: "application/pdf",
+      CacheControl: "public, max-age=60",
+      ContentDisposition: "inline",
+      ContentLanguage: "it",
+      Expires: new Date("2026-12-31T23:59:59.000Z"),
+      Metadata: { "x-document-kind": "test" },
+    },
+  ]],
+});
+assert.equal(digest(wrongContentTypeTarget.objects.get("documents/a.txt")), manifestObjects[0].sha256,
+  "the reproduced target has matching bytes and would pass the old byte-only check");
+await assert.rejects(
+  () => inspectExistingRestoreTarget({
+    client: wrongContentTypeTarget,
+    bucket: "recovery-bucket",
+    ListObjectsV2Command,
+    GetObjectCommand,
+    manifestObjects,
+    readBodyDigest,
+  }),
+  /metadata does not match the selected snapshot \(ContentType\)/,
+);
+assert.equal(wrongContentTypeTarget.putKeys.length, 0, "metadata mismatch must fail before any overwrite");
+
+const wrongUserMetadataTarget = createTargetClient({
+  initial: [[
+    "documents/a.txt",
+    payloads[0][1],
+    {
+      ContentType: "text/plain",
+      CacheControl: "public, max-age=60",
+      ContentDisposition: "inline",
+      ContentLanguage: "it",
+      Expires: new Date("2026-12-31T23:59:59.000Z"),
+      Metadata: { "x-document-kind": "other" },
+    },
+  ]],
+});
+await assert.rejects(
+  () => inspectExistingRestoreTarget({
+    client: wrongUserMetadataTarget,
+    bucket: "recovery-bucket",
+    ListObjectsV2Command,
+    GetObjectCommand,
+    manifestObjects,
+    readBodyDigest,
+  }),
+  /metadata does not match the selected snapshot \(Metadata\)/,
+);
+
+const caseInsensitiveMetadataTarget = createTargetClient({
+  initial: [[
+    "documents/a.txt",
+    payloads[0][1],
+    {
+      ContentType: "text/plain",
+      CacheControl: "public, max-age=60",
+      ContentDisposition: "inline",
+      ContentLanguage: "it",
+      Expires: new Date("2026-12-31T23:59:59.000Z"),
+      Metadata: { "X-Document-Kind": "test" },
+    },
+  ]],
+});
+const caseInsensitiveMetadataState = await inspectExistingRestoreTarget({
+  client: caseInsensitiveMetadataTarget,
+  bucket: "recovery-bucket",
+  ListObjectsV2Command,
+  GetObjectCommand,
+  manifestObjects,
+  readBodyDigest,
+});
+assert.deepEqual([...caseInsensitiveMetadataState.existingKeys], ["documents/a.txt"],
+  "S3 user-metadata key casing must be normalized before comparison");
 
 const retryStats = await restoreMissingObjects({
   client: target,
@@ -209,7 +348,7 @@ const retryStats = await restoreMissingObjects({
   existingKeys: retryState.existingKeys,
   PutObjectCommand,
   GetObjectCommand,
-  readBodyBytes,
+  readBodyDigest,
 });
 assert.deepEqual(retryStats, { written: 2, resumed: 1 });
 assert.deepEqual(target.putKeys, [
@@ -222,6 +361,8 @@ const completed = await assertRestoreTargetComplete({
   client: target,
   bucket: "recovery-bucket",
   ListObjectsV2Command,
+  GetObjectCommand,
+  readBodyDigest,
   manifestObjects,
 });
 assert.deepEqual(completed.map((item) => item.Key).sort(), manifestObjects.map((item) => item.key).sort());
@@ -229,6 +370,94 @@ assert.deepEqual(
   [...target.objects.entries()].map(([key, bytes]) => [key, digest(bytes)]).sort(([a], [b]) => a.localeCompare(b)),
   manifestObjects.map((item) => [item.key, item.sha256]).sort(([a], [b]) => a.localeCompare(b)),
 );
+
+// Reproduce the final-inventory gap: an existing object passes the initial
+// byte/metadata preflight, then changes while the remaining objects are restored.
+// A key-only completion inventory still sees the exact manifest key set and used
+// to accept this partial restore as complete.
+const postPreflightMutationTarget = createTargetClient({
+  initial: [["documents/a.txt", payloads[0][1], { ...matchingTargetMetadata }]],
+});
+const postPreflightState = await inspectExistingRestoreTarget({
+  client: postPreflightMutationTarget,
+  bucket: "recovery-bucket",
+  ListObjectsV2Command,
+  GetObjectCommand,
+  manifestObjects,
+  readBodyDigest,
+});
+assert.deepEqual([...postPreflightState.existingKeys], ["documents/a.txt"]);
+postPreflightMutationTarget.objects.set("documents/a.txt", Buffer.from("tampered after preflight"));
+await restoreMissingObjects({
+  client: postPreflightMutationTarget,
+  bucket: "recovery-bucket",
+  verifiedObjects,
+  existingKeys: postPreflightState.existingKeys,
+  PutObjectCommand,
+  GetObjectCommand,
+  readBodyDigest,
+});
+const keyOnlyInventory = await listRestoreTargetObjects(
+  postPreflightMutationTarget, "recovery-bucket", ListObjectsV2Command,
+);
+assert.deepEqual(
+  keyOnlyInventory.map((item) => item.Key).sort(),
+  manifestObjects.map((item) => item.key).sort(),
+  "the old key-only completion check would accept the unchanged key set",
+);
+await assert.rejects(
+  () => assertRestoreTargetComplete({
+    client: postPreflightMutationTarget,
+    bucket: "recovery-bucket",
+    ListObjectsV2Command,
+    GetObjectCommand,
+    readBodyDigest,
+    manifestObjects,
+  }),
+  /completion verification found a content mismatch/,
+  "final completion must detect bytes changed after the initial preflight",
+);
+
+// Metadata can also change after preflight while all keys and bytes remain
+// unchanged. The final completion pass must re-check manifest-preserved headers.
+const postPreflightMetadataTarget = createTargetClient({
+  initial: [["documents/a.txt", payloads[0][1], { ...matchingTargetMetadata }]],
+});
+const metadataPreflightState = await inspectExistingRestoreTarget({
+  client: postPreflightMetadataTarget,
+  bucket: "recovery-bucket",
+  ListObjectsV2Command,
+  GetObjectCommand,
+  manifestObjects,
+  readBodyDigest,
+});
+postPreflightMetadataTarget.objectMetadata.set("documents/a.txt", {
+  ...matchingTargetMetadata,
+  ContentType: "application/pdf",
+});
+await restoreMissingObjects({
+  client: postPreflightMetadataTarget,
+  bucket: "recovery-bucket",
+  verifiedObjects,
+  existingKeys: metadataPreflightState.existingKeys,
+  PutObjectCommand,
+  GetObjectCommand,
+  readBodyDigest,
+});
+await assert.rejects(
+  () => assertRestoreTargetComplete({
+    client: postPreflightMetadataTarget,
+    bucket: "recovery-bucket",
+    ListObjectsV2Command,
+    GetObjectCommand,
+    readBodyDigest,
+    manifestObjects,
+  }),
+  /metadata does not match the selected snapshot \(ContentType\)/,
+  "final completion must detect metadata changed after the initial preflight",
+);
+
+console.log("PASS: final restore inventory re-verifies SHA-256, size and preserved metadata; post-preflight byte/metadata mutations are rejected.");
 
 // Existing folder markers, unknown keys, and same-key objects with wrong bytes
 // remain hard failures; the resumable path never overwrites or deletes them.
@@ -245,7 +474,7 @@ for (const [key, bytes] of [
       ListObjectsV2Command,
       GetObjectCommand,
       manifestObjects,
-      readBodyBytes,
+      readBodyDigest,
     }),
     /unexpected object|does not match the selected snapshot/,
   );
@@ -260,7 +489,7 @@ const corruptState = await inspectExistingRestoreTarget({
   ListObjectsV2Command,
   GetObjectCommand,
   manifestObjects,
-  readBodyBytes,
+  readBodyDigest,
 });
 await assert.rejects(
   () => restoreMissingObjects({
@@ -270,11 +499,36 @@ await assert.rejects(
     existingKeys: corruptState.existingKeys,
     PutObjectCommand,
     GetObjectCommand,
-    readBodyBytes,
+    readBodyDigest,
   }),
   /read-after-write SHA-256\/size verification/,
 );
 
+// Read-after-write must also verify metadata, not just bytes.
+const corruptMetadataTarget = createTargetClient({ corruptPutMetadataKey: "documents/a.txt" });
+const corruptMetadataState = await inspectExistingRestoreTarget({
+  client: corruptMetadataTarget,
+  bucket: "recovery-bucket",
+  ListObjectsV2Command,
+  GetObjectCommand,
+  manifestObjects,
+  readBodyDigest,
+});
+await assert.rejects(
+  () => restoreMissingObjects({
+    client: corruptMetadataTarget,
+    bucket: "recovery-bucket",
+    verifiedObjects,
+    existingKeys: corruptMetadataState.existingKeys,
+    PutObjectCommand,
+    GetObjectCommand,
+    readBodyDigest,
+  }),
+  /metadata does not match the selected snapshot \(ContentType\)/,
+  "a successful PUT with correct bytes but wrong metadata must not be certified",
+);
+
 console.log("PASS: restore target pagination consumes all pages and fails closed on malformed/repeated tokens.");
-console.log("PASS: interrupted R2 restore is reproducible and resumes only verified objects from the same manifest.");
+console.log("PASS: interrupted R2 restore resumes only when existing bytes and object metadata match the manifest.");
+console.log("PASS: object metadata casing, mismatches and read-after-write metadata are verified.");
 console.log("PASS: folder markers, unexpected keys, mismatched bytes and corrupt read-after-write remain blocked.");
