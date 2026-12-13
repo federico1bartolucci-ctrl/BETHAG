@@ -27,7 +27,7 @@ Static guards were updated to recognize the deadline-aware provider fetch wrappe
 
 PR #735 has been merged into `main` as `8fb89c4ff7e19acd427342ab04e5928e1c85c841`. This follow-up is reconstructed directly on that current main commit and contains only the shared processing deadline, both handler integrations, regression coverage, compatible static guards and this audit record.
 
-Exact-head CI is pending. Authenticated Final QA APP-01..APP-15 is not certified by this change.
+The branch now targets current `main` directly. Exact-head CI is pending on this updated base. Authenticated Final QA APP-01..APP-15 is not certified by this change.
 
 ## Safety
 
