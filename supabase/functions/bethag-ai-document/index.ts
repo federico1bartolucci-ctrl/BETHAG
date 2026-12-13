@@ -13,7 +13,7 @@ const json=(body:any,status=200)=>new Response(JSON.stringify(body),{status,head
 Deno.serve(async(req)=>{
 if(req.method==="OPTIONS")return new Response("ok",{headers:corsHeaders});
 if(req.method!=="POST")return json({error:"Metodo non consentito."},405);
-const aiProcessingDeadline=createAiProcessingDeadline(fetch);
+const aiProcessingDeadline=createAiProcessingDeadline(fetch, { signal: req.signal });
 const deadlineResponse=()=>{const failure=aiProviderFailure("deadline");return json({error:failure.error,code:failure.code},failure.status);};
 try{
 const auth=req.headers.get("Authorization");if(!auth)return json({error:"Autenticazione richiesta."},401);
