@@ -3,6 +3,8 @@ import { supabase } from "./supabase";
 import { ensureInvoiceLinkedWorkEvent } from "./invoiceWorkEventRecovery.mjs";
 import { runWithTemporaryStorageCleanup } from "./temporaryStorageCleanup.mjs";
 import { uploadTemporaryStorageFiles, assertTemporaryStorageRemoval } from "./temporaryStorageUpload.mjs";
+import { persistDocumentRecordWithVerification } from "./documentSaveFlow.mjs";
+import { updateDocumentRecordIfStorageVersionMatches } from "./documentRecordCompareAndSwap.mjs";
 import { readStorageRetryAfter } from "./storageRetryAfterBridge.mjs";
 import { normalizeOptionalOwnershipShare } from "./memberTransferOwnershipShare.mjs";
 import { parseInvoiceDate } from "./invoiceDate.mjs";
@@ -1004,6 +1006,88 @@ async function upsertRows(table: string, rows: any[], onConflict = "workspace_id
     onConflict,
   });
   if (error) throw error;
+}
+
+export async function saveWorkspaceDocumentRecord(workspaceId: string, item: any, previousDocument: any = null) {
+  if (!supabase) throw new Error("Supabase non configurato.");
+  if (!workspaceId || !item?.id || !item?.condominiumId) {
+    throw new Error("Workspace, documento o condominio non validi.");
+  }
+  if (previousDocument && String(previousDocument.id) !== String(item.id)) {
+    throw new Error("Il documento in modifica non corrisponde al record selezionato.");
+  }
+
+  return enqueueBackendSync(async () => {
+    const { data: condominium, error: condominiumError } = await supabase
+      .from("condominiums")
+      .select("id")
+      .eq("workspace_id", workspaceId)
+      .eq("legacy_id", item.condominiumId)
+      .maybeSingle();
+    if (condominiumError) throw condominiumError;
+    if (!condominium?.id) throw new Error("Condominio del documento non trovato sul server.");
+
+    let previousCondominiumId: string | null = null;
+    if (previousDocument) {
+      if (String(previousDocument.condominiumId) === String(item.condominiumId)) {
+        previousCondominiumId = condominium.id;
+      } else {
+        const { data: previousCondominium, error: previousCondominiumError } = await supabase
+          .from("condominiums")
+          .select("id")
+          .eq("workspace_id", workspaceId)
+          .eq("legacy_id", previousDocument.condominiumId)
+          .maybeSingle();
+        if (previousCondominiumError) throw previousCondominiumError;
+        if (!previousCondominium?.id) {
+          throw new Error("Il condominio originale del documento non è più disponibile. Ricarica i dati prima di riprovare.");
+        }
+        previousCondominiumId = previousCondominium.id;
+      }
+    }
+
+    const row = {
+      workspace_id: workspaceId,
+      legacy_id: item.id,
+      condominium_id: condominium.id,
+      title: item.name,
+      category: item.category,
+      status: item.publication,
+      file_path: item.storagePath ?? null,
+      data: item,
+    };
+
+    return persistDocumentRecordWithVerification({
+      document: row,
+      write: async () => {
+        if (previousDocument) {
+          return updateDocumentRecordIfStorageVersionMatches(supabase, row, {
+            expectedCondominiumId: previousCondominiumId,
+            expectedStoragePath: previousDocument.storagePath ?? null,
+          });
+        }
+
+        const { data, error } = await supabase
+          .from("documents")
+          .insert(row)
+          .select("legacy_id")
+          .single();
+        if (error) throw error;
+        if (!data?.legacy_id) throw new Error("Inserimento documento non confermato dal database.");
+        return data;
+      },
+      read: async () => {
+        const { data, error } = await supabase
+          .from("documents")
+          .select("legacy_id,condominium_id,title,category,status,file_path,data")
+          .eq("workspace_id", workspaceId)
+          .eq("legacy_id", item.id)
+          .maybeSingle();
+        if (error) throw error;
+        return data;
+      },
+    });
+  });
 }
 
 export async function saveCondominiumUnit(workspaceId: string, item: any) {
