@@ -109,18 +109,22 @@ assert.match(condominiumSource, /import \{ checkWorkspacePlanEntitlement \} from
 assert.match(condominiumSource, /checkWorkspacePlanEntitlement\(supabase, workspaceId, "professional"\)/);
 
 const documentPlanIndex = documentSource.indexOf('checkWorkspacePlanEntitlement(sb, workspaceId, "plus")');
-const documentDownloadIndex = documentSource.indexOf('storage.from("bethag-documents").download');
+const documentDownloadIndex = documentSource.indexOf("downloadAiDocumentWithByteLimit(");
 const documentUploadIndex = documentSource.search(/requestAiProviderJson\(\s*(?:fetch|aiProcessingDeadline\.fetch)\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 assert.ok(documentPlanIndex > documentSource.indexOf("BETHAG_AI_ENABLED"));
 assert.ok(documentPlanIndex < documentDownloadIndex);
 assert.ok(documentPlanIndex < documentUploadIndex);
+assert.doesNotMatch(documentSource, /\.storage\.from\(["']bethag-documents["']\)\.download\(/);
+assert.match(documentSource, /downloadAiDocumentWithByteLimit/);
 
 const condominiumPlanIndex = condominiumSource.indexOf('checkWorkspacePlanEntitlement(supabase, workspaceId, "professional")');
-const condominiumDownloadIndex = condominiumSource.indexOf('storage.from("bethag-documents").download');
+const condominiumDownloadIndex = condominiumSource.indexOf("downloadAiDocumentWithByteLimit(");
 const condominiumUploadIndex = condominiumSource.search(/requestAiProviderJson\(\s*(?:fetch|aiProcessingDeadline\.fetch)\s*,\s*"https:\/\/api\.openai\.com\/v1\/files"/);
 assert.ok(condominiumPlanIndex > condominiumSource.indexOf("BETHAG_AI_ENABLED"));
 assert.ok(condominiumPlanIndex < condominiumDownloadIndex);
 assert.ok(condominiumPlanIndex < condominiumUploadIndex);
+assert.doesNotMatch(condominiumSource, /\.storage\.from\(["']bethag-documents["']\)\.download\(/);
+assert.match(condominiumSource, /downloadAiDocumentWithByteLimit/);
 
 assert.doesNotMatch(documentSource, /\b(?:p|payload)\.(?:plan|addons)\b/);
 assert.doesNotMatch(condominiumSource, /\b(?:p|payload)\.(?:plan|addons)\b/);
