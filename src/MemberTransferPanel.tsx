@@ -1,6 +1,7 @@
 // Pages deployment trigger: transfer confirmation flow verified in source.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
+import { createTransferHistoryScopeState, getVisibleTransferHistoryRows } from "./lib/memberTransferHistoryScope.mjs";
 import { createPreviewRequestSequence, isMemberTransferPreviewCurrent } from "./lib/memberTransferPreview.mjs";
 import { createScopedSnapshotRequestSequence, getVisibleMemberTransferSnapshot, runScopedMemberTransferSnapshotLoad } from "./lib/memberTransferSnapshotGuard.mjs";
 
@@ -10,6 +11,26 @@ type TransferRow = {
   id: string; unit_id: string; outgoing_member_id: string; incoming_member_id: string | null;
   transfer_date: string; transfer_type: string; status: string; notes: string; data: any;
 };
+
+async function loadCondominiumTransferRows(workspaceId: string, condominiumId: string): Promise<TransferRow[]> {
+  if (!supabase || !workspaceId || !condominiumId) return [];
+  const rows: TransferRow[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase
+      .from("condominium_member_transfers")
+      .select("id,unit_id,outgoing_member_id,incoming_member_id,transfer_date,transfer_type,status,notes,data")
+      .eq("workspace_id", workspaceId)
+      .eq("condominium_id", condominiumId)
+      .order("transfer_date", { ascending: false })
+      .order("id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    const batch = (data || []) as TransferRow[];
+    rows.push(...batch);
+    if (batch.length < 1000) break;
+  }
+  return rows;
+}
 
 function memberRole(member?: MemberOption | null) {
   if (!member) return "";
@@ -68,7 +89,9 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
   selectedCondominiumId?: number | "all";
   onCondominiumChange?: (id: number | "all") => void;
 }) {
-  const [rows, setRows] = useState<TransferRow[]>([]);
+  const transferHistoryScopeKey = JSON.stringify([workspaceId, condominiumId ?? null]);
+  const [transferHistoryState, setTransferHistoryState] = useState(() => createTransferHistoryScopeState("", []));
+  const rows = getVisibleTransferHistoryRows(transferHistoryState, transferHistoryScopeKey);
   const [unitId, setUnitId] = useState("");
   const [outgoingId, setOutgoingId] = useState("");
   const [transferDate, setTransferDate] = useState(localISODate());
@@ -133,11 +156,12 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
   const memberLabel = (id: string) => memberName(scopedMembers.find(m => m.id === id));
 
   const loadRows = useCallback(async () => {
-    if (!supabase || !condominiumId) { setRows([]); return; }
-    const { data, error: e } = await supabase.from("condominium_member_transfers").select("id,unit_id,outgoing_member_id,incoming_member_id,transfer_date,transfer_type,status,notes,data").eq("workspace_id", workspaceId).eq("condominium_id", condominiumId).order("transfer_date", { ascending: false });
-    if (e) throw e;
-    setRows((data || []) as TransferRow[]);
-  }, [workspaceId, condominiumId]);
+    setTransferHistoryState(createTransferHistoryScopeState(transferHistoryScopeKey));
+    if (!supabase || !condominiumId) return;
+    const data = await loadCondominiumTransferRows(workspaceId, condominiumId);
+    if (snapshotScopeRef.current !== transferHistoryScopeKey) return;
+    setTransferHistoryState(createTransferHistoryScopeState(transferHistoryScopeKey, data));
+  }, [workspaceId, condominiumId, transferHistoryScopeKey]);
 
   function clearSnapshot() {
     snapshotRequestSequence.current.invalidate();
@@ -149,14 +173,24 @@ export default function MemberTransferPanel({ workspaceId, condominiumId, units,
     previewRequestSequence.current.invalidate();
     clearSnapshot();
     setPreview(null);
+    setTransferHistoryState(createTransferHistoryScopeState(transferHistoryScopeKey));
+    setError("");
     let active = true;
-    if (!supabase || !condominiumId) { setRows([]); return; }
-    supabase.from("condominium_member_transfers").select("id,unit_id,outgoing_member_id,incoming_member_id,transfer_date,transfer_type,status,notes,data").eq("workspace_id", workspaceId).eq("condominium_id", condominiumId).order("transfer_date", { ascending: false }).then(({data,error:e}) => {
-      if (!active) return;
-      if (e) setError(e.message); else setRows((data || []) as TransferRow[]);
+    if (!supabase || !condominiumId) {
+      return () => { active = false; snapshotRequestSequence.current.invalidate(); };
+    }
+    loadCondominiumTransferRows(workspaceId, condominiumId).then((data) => {
+      if (!active || snapshotScopeRef.current !== transferHistoryScopeKey) return;
+      setTransferHistoryState(createTransferHistoryScopeState(transferHistoryScopeKey, data));
+      setError("");
+    }).catch((e: any) => {
+      if (active && snapshotScopeRef.current === transferHistoryScopeKey) {
+        setTransferHistoryState(createTransferHistoryScopeState(transferHistoryScopeKey));
+        setError(e?.message || "Impossibile caricare i subentri.");
+      }
     });
     return () => { active = false; snapshotRequestSequence.current.invalidate(); };
-  }, [workspaceId, condominiumId]);
+  }, [workspaceId, condominiumId, transferHistoryScopeKey]);
 
   async function makePreviewFor(
     nextUnitId: string,
