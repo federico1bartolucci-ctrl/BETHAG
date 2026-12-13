@@ -12,9 +12,9 @@ export async function loadPaginatedWorkspaceRows(
     if (tieBreaker && tieBreaker !== orderBy) query = query.order(tieBreaker, { ascending: true });
     const { data, error } = await query.range(offset, offset + 999);
     if (error) throw error;
-    const batch = data ?? [];
-    rows.push(...batch);
-    if (batch.length < 1000) break;
+    if (!Array.isArray(data)) throw new Error("Pagina workspace non valida: risposta senza array di righe.");
+    rows.push(...data);
+    if (data.length < 1000) break;
   }
   return rows;
 }
@@ -43,9 +43,9 @@ export async function loadPaginatedRowsByInFilter(
       if (orderBy) query = query.order(orderBy, { ascending: true });
       const { data, error } = await query.range(offset, offset + 999);
       if (error) throw error;
-      const batch = data ?? [];
-      rows.push(...batch);
-      if (batch.length < 1000) break;
+      if (!Array.isArray(data)) throw new Error("Pagina workspace non valida: risposta senza array di righe.");
+      rows.push(...data);
+      if (data.length < 1000) break;
     }
   }
   return rows;
