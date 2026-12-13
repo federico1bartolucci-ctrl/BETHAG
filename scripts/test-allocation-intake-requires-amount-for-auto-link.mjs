@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { findAllocationLedgerCandidates } from "../src/lib/allocationIntakeAutoLink.mjs";
+const source = await readFile(new URL("../src/AccountingPage.tsx", import.meta.url), "utf8");
+const start = source.indexOf("async function confirmAllocationIntake");
+const end = source.indexOf("async function saveMillesimalTable", start);
+assert.ok(start >= 0 && end > start);
+const handler = source.slice(start, end);
+assert.match(handler, /findAllocationLedgerCandidates\(scopedLedger, intake\.expense_amount\)/);
+const entries = [{ id: "match", direction: "Uscita", amount: 125 }, { id: "wrong", direction: "Uscita", amount: 250 }, { id: "income", direction: "Entrata", amount: 125 }];
+for (const missing of [null, undefined, "", " ", 0, -1, "abc", Infinity]) assert.deepEqual(findAllocationLedgerCandidates(entries, missing), []);
+assert.deepEqual(findAllocationLedgerCandidates(entries, 125).map(x => x.id), ["match"]);
+assert.deepEqual(findAllocationLedgerCandidates([...entries, { id: "match2", direction: "Uscita", amount: 125 }], 125).map(x => x.id), ["match", "match2"]);
+const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+assert.ok(packageJson.scripts.test.includes("test-allocation-intake-requires-amount-for-auto-link.mjs"));
+console.log("Allocation intake auto-link requires a valid positive amount regression passed.");

@@ -18,6 +18,7 @@ import { calculateRendicontoUnitBalances } from "./lib/accountingRendicontoUnitB
 import { millesimalTableScopeMatchesUnit } from "./lib/millesimalTableScope.mjs";
 import { persistFiscalYearRecord } from "./lib/fiscalYearSave.mjs";
 import { validateAiAllocationProposalRows } from "./lib/aiAllocationProposalValidation.mjs";
+import { findAllocationLedgerCandidates } from "./lib/allocationIntakeAutoLink.mjs";
 import { parseInvoiceAmountStrict } from "./lib/invoiceAmount.mjs";
 import { parseBethagAmount } from "./lib/parseBethagAmount.mjs";
 import { validateMillesimalValue } from "./lib/millesimalValueValidation.mjs";
@@ -1494,6 +1495,14 @@ function AccountingPage({
       };
     }).filter((r:any) => r.unit_id && scopedUnits.some(u => u.id === r.unit_id)) : scopedUnits
       .map(u => ({ unit_id:u.id, millesimi:Number(scopedMillesimalValues.find(v=>v.table_id===table.id && v.unit_id===u.id)?.value || 0), amount:0 }));
+    const duplicateAIUnitIds = sourceRows
+      .filter((row:any) => row.unit_id)
+      .map((row:any) => row.unit_id)
+      .filter((id:any, index:number, ids:any[]) => ids.indexOf(id) !== index);
+    if (duplicateAIUnitIds.length) {
+      setError("Il documento contiene più righe per la stessa unità. Correggi o unifica le righe prima di generare la proposta.");
+      return;
+    }
 
     if (extractedRows.length && sourceRows.length !== extractedRows.length) {
       setError("Il documento AI contiene una o più unità mancanti o fuori dall'ambito del condominio/tabella selezionati. Nessuna riga è stata ignorata: correggi il documento prima di generare la proposta.");
@@ -1553,6 +1562,14 @@ function AccountingPage({
     if (!allocationIntakeForm.title.trim()) { setError("Inserisci un titolo per l'acquisizione."); return; }
     if (!allocationIntakeForm.ledger_entry_id) { setError("Collega una spesa del registro contabile."); return; }
     if (allocationIntakeForm.source === "Manuale" && allocationIntakeForm.rows.length === 0) { setError("Inserisci almeno una quota."); return; }
+    const duplicateIntakeUnitIds = allocationIntakeForm.rows
+      .filter(row => row.unit_id)
+      .map(row => row.unit_id)
+      .filter((id, index, ids) => ids.indexOf(id) !== index);
+    if (duplicateIntakeUnitIds.length) {
+      setError("Il riparto contiene più righe per la stessa unità. Unisci le quote in un’unica riga per unità.");
+      return;
+    }
     if (allocationIntakeForm.source === "AI") {
       const proposalValidation = validateAiAllocationProposalRows({
         expenseAmount: allocationIntakeForm.expense_amount,
@@ -1603,10 +1620,7 @@ function AccountingPage({
     if (!supabase) return;
 
     if (!intake.ledger_entry_id) {
-      const candidates = scopedLedger.filter((entry) =>
-        entry.direction === "Uscita" &&
-        (intake.expense_amount == null || Math.abs(Number(entry.amount || 0) - Number(intake.expense_amount || 0)) <= 0.005)
-      );
+      const candidates = findAllocationLedgerCandidates(scopedLedger, intake.expense_amount);
 
       if (candidates.length === 1) {
         const candidate = candidates[0];
