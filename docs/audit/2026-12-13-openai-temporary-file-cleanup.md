@@ -17,7 +17,7 @@ The AI provider upload and analysis requests now have per-request deadlines, but
 
 ## Regression coverage
 
-`scripts/test-openai-temporary-file-cleanup.mjs` uses injected fake fetch implementations to test 204 success, 404 idempotency, 408 and 503 retries, permanent 401, retry exhaustion, network recovery, stalled-request abort, non-blocking body cancellation and invalid timeout rejection. It also checks both handler integrations and exactly-once test registration.
+`scripts/test-openai-temporary-file-cleanup.mjs` uses injected fake fetch implementations to test 204 success, 404 idempotency, 408 and 503 retries, permanent 401, retry exhaustion, network recovery, stalled-request abort, non-blocking body cancellation and invalid timeout rejection. It also checks both handler integrations and exactly-once test registration. The existing AI request-body ordering guard now recognizes the shared provider-helper invocation instead of the removed direct-fetch expression.
 
 ## Integration status
 
