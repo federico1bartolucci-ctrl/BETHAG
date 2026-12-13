@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
+import { loadPaginatedWorkspaceRows } from "./lib/paginatedWorkspaceRows";
 import { saveRegisterSupplier } from "./lib/registerSupplierSave.mjs";
 import { updateSupplierWithinScope } from "./lib/supplierUpdateScope.mjs";
 import { localISODate, localISODateAfterDays } from "./lib/local-date";
@@ -60,26 +61,21 @@ export default function RegisterPage({workspaceId,condominiums,isAdministrator=f
   try{
     await resolve(requestId);
     if(!isCurrentRegisterLoad(requestId,loadRequestRef.current))return;
-    const q=supabase.from("condominium_register_items").select("*").eq("workspace_id",workspaceId).order("expiry_date");
-    const supplierQuery=supabase.from("condominium_suppliers").select("*").eq("workspace_id",workspaceId).order("business_name");
-    const workQuery=supabase.from("condominium_works").select("*").eq("workspace_id",workspaceId).order("start_date");
-    const docs=supabase.from("documents").select("*").eq("workspace_id",workspaceId);
-    const fundsQuery=supabase.from("condominium_funds").select("*").eq("workspace_id",workspaceId).order("name");
-    const progressQuery=supabase.from("condominium_work_progress").select("*").eq("workspace_id",workspaceId).order("progress_date");
-    const [a,b,d,e,fnd,pq]=await Promise.all([q,supplierQuery,workQuery,docs,fundsQuery,progressQuery]);
+    const [a,b,d,e,fnd,pq]=await Promise.all([
+      loadPaginatedWorkspaceRows(supabase,workspaceId,"condominium_register_items","expiry_date"),
+      loadPaginatedWorkspaceRows(supabase,workspaceId,"condominium_suppliers","business_name"),
+      loadPaginatedWorkspaceRows(supabase,workspaceId,"condominium_works","start_date"),
+      loadPaginatedWorkspaceRows(supabase,workspaceId,"documents",null),
+      loadPaginatedWorkspaceRows(supabase,workspaceId,"condominium_funds","name"),
+      loadPaginatedWorkspaceRows(supabase,workspaceId,"condominium_work_progress","progress_date")
+    ]);
     if(!isCurrentRegisterLoad(requestId,loadRequestRef.current))return;
-    if(a.error)throw a.error;
-    if(b.error)throw b.error;
-    if(d.error)throw d.error;
-    if(e.error)throw e.error;
-    if(fnd.error)throw fnd.error;
-    if(pq.error)throw pq.error;
-    setItems(a.data??[]);
-    setSuppliers(b.data??[]);
-    setWorks(d.data??[]);
-    setDocuments(mapRegisterDocumentRows(e.data??[]));
-    setFunds(fnd.data??[]);
-    setProgress(pq.data??[]);
+    setItems(a);
+    setSuppliers(b);
+    setWorks(d);
+    setDocuments(mapRegisterDocumentRows(e));
+    setFunds(fnd);
+    setProgress(pq);
     setLoadedContextKey(contextKey);
   }catch(e:any){
     if(isCurrentRegisterLoad(requestId,loadRequestRef.current))setError(e?.message||"Impossibile caricare il registro.");
