@@ -235,7 +235,7 @@ function AccountingPage({
     ledger_entry_id: "",
     unit_id: "",
     allocation_basis: "Millesimi generali",
-    millesimi: 0,
+    millesimi: "",
     amount: 0,
     paid_amount: 0,
     due_date: "",
@@ -1229,6 +1229,10 @@ function AccountingPage({
     if (!guardOpenFiscalYear(allocationYearId)) return;
     const selectedExpense = scopedLedger.find(x => x.id === allocationForm.ledger_entry_id);
     const selectedUnit = units.find(u => u.id === allocationForm.unit_id && u.condominium_id === dbCondominiumId);
+    if (typeof allocationForm.millesimi !== "string" || allocationForm.millesimi.trim() === "") {
+      setError("Indica i millesimi della ripartizione.");
+      return;
+    }
     const millesimi = Number(allocationForm.millesimi);
     const amount = Number(allocationForm.amount);
     const paidAmount = Number(allocationForm.paid_amount);
@@ -1317,7 +1321,7 @@ function AccountingPage({
       }
       setEditingAllocation(null);
       setShowAllocationForm(false);
-      setAllocationForm({ ledger_entry_id: "", unit_id: "", allocation_basis: "Millesimi generali", millesimi: 0, amount: 0, paid_amount: 0, due_date: "", status: "Da pagare", notes: "" });
+      setAllocationForm({ ledger_entry_id: "", unit_id: "", allocation_basis: "Millesimi generali", millesimi: "", amount: 0, paid_amount: 0, due_date: "", status: "Da pagare", notes: "" });
       flash("Ripartizione salvata.");
       await load();
     } catch (e: any) {
@@ -2168,7 +2172,7 @@ function AccountingPage({
                     {item.notes && <small>{item.notes}</small>}
                   </div>
                   {isAdministrator && <div className="row-actions">
-                    <button className="secondary-button small" onClick={() => { setEditingAllocation(item); setAllocationForm({ ledger_entry_id: item.ledger_entry_id, unit_id: item.unit_id, allocation_basis: item.allocation_basis, millesimi: item.millesimi, amount: item.amount, paid_amount: item.paid_amount, due_date: item.due_date || "", status: item.status, notes: item.notes }); setShowAllocationForm(true); }}>Modifica</button>
+                    <button className="secondary-button small" onClick={() => { setEditingAllocation(item); setAllocationForm({ ledger_entry_id: item.ledger_entry_id, unit_id: item.unit_id, allocation_basis: item.allocation_basis, millesimi: String(item.millesimi), amount: item.amount, paid_amount: item.paid_amount, due_date: item.due_date || "", status: item.status, notes: item.notes }); setShowAllocationForm(true); }}>Modifica</button>
                     <button className="mini-danger" onClick={() => remove("condominium_expense_allocations", item.id, "la ripartizione")}>×</button>
                   </div>}
                 </article>;
@@ -2390,7 +2394,7 @@ function AccountingPage({
               {units.filter((u) => !dbCondominiumId || u.condominium_id === dbCondominiumId).map((u) => <option key={u.id} value={u.id}>{u.unit_code}</option>)}
             </select>
           </label>
-          <div className="form-grid"><label>Base di riparto<input value={allocationForm.allocation_basis} onChange={(e) => setAllocationForm({ ...allocationForm, allocation_basis: e.target.value })} /></label><label>Millesimi<input type="number" step="0.001" value={allocationForm.millesimi} onChange={(e) => setAllocationForm({ ...allocationForm, millesimi: Number(e.target.value) })} /></label></div>
+          <div className="form-grid"><label>Base di riparto<input value={allocationForm.allocation_basis} onChange={(e) => setAllocationForm({ ...allocationForm, allocation_basis: e.target.value })} /></label><label>Millesimi<input type="number" step="0.001" value={allocationForm.millesimi} onChange={(e) => setAllocationForm({ ...allocationForm, millesimi: e.target.value })} /></label></div>
           <div className="form-grid"><label>Importo<input type="number" min="0.01" step="0.01" value={allocationForm.amount} onChange={(e) => setAllocationForm({ ...allocationForm, amount: Number(e.target.value) })} /></label><label>Pagato<input type="number" min="0" step="0.01" value={allocationForm.paid_amount} readOnly disabled /></label></div>
           <div className="form-grid"><label>Scadenza<input type="date" value={allocationForm.due_date} onChange={(e) => setAllocationForm({ ...allocationForm, due_date: e.target.value })} /></label><label>Stato<select value={allocationForm.status} disabled><option>Da pagare</option><option>Parzialmente pagato</option><option>Pagato</option></select></label></div>
           <p style={{margin:"6px 0 0",fontSize:13,opacity:.75}}>Il pagamento viene gestito tramite le rate e la funzione <b>Registra pagamento</b>.</p>
