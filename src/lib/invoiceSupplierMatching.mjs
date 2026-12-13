@@ -42,3 +42,24 @@ export function resolveInvoiceSupplierMatch({ supplierRows, supplierName, suppli
   }
   return containedMatches[0]?.id ?? null;
 }
+
+
+export async function loadInvoiceSupplierRows(client, workspaceId, condominiumId) {
+  if (!workspaceId || !condominiumId) throw new Error("Workspace e condominio sono obbligatori per la ricerca del fornitore.");
+  const rows = [];
+  const scope = `condominium_id.eq.${condominiumId},condominium_id.is.null`;
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await client
+      .from("suppliers")
+      .select("id,name,data,condominium_id")
+      .eq("workspace_id", workspaceId)
+      .or(scope)
+      .order("id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error("Pagina fornitori non valida: risposta senza array di righe.");
+    rows.push(...data);
+    if (data.length < 1000) break;
+  }
+  return rows;
+}
