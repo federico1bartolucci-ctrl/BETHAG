@@ -6792,6 +6792,7 @@ function App() {
 
 
   const backendHydrated = useRef(false);
+  const backendRefreshRequestRef = useRef(0);
   const skipNextBackendSync = useRef(false);
   const skipNextNavigationRefresh = useRef(false);
   const backendSyncSnapshot = useRef<Record<string, any[]> | null>(null);
@@ -6947,6 +6948,7 @@ function App() {
 
     let cancelled = false;
     const refreshBackendState = async () => {
+      const requestId = ++backendRefreshRequestRef.current;
       try {
         await applyWorkspacePlanSnapshot({
           loadPlan: async () => {
@@ -6961,10 +6963,10 @@ function App() {
           isCurrent: () => !cancelled,
           setSubscription,
         });
-        if (cancelled) return;
+        if (cancelled || requestId !== backendRefreshRequestRef.current) return;
 
         const backend = await loadBackendState(profile.workspaceId);
-        if (cancelled) return;
+        if (cancelled || requestId !== backendRefreshRequestRef.current) return;
         backendSyncSnapshot.current = selectBackendSyncState(backend);
         // Applying server state must not trigger a second full-workspace write.
         skipNextBackendSync.current = true;
@@ -6982,7 +6984,9 @@ function App() {
         setPortalMembers(Array.isArray(backend.portalMembers) ? backend.portalMembers : []);
         setCollaborators(Array.isArray(backend.collaborators) ? backend.collaborators : []);
       } catch (error) {
-        console.error("BETHAG navigation refresh failed", error);
+        if (!cancelled && requestId === backendRefreshRequestRef.current) {
+          console.error("BETHAG navigation refresh failed", error);
+        }
       }
     };
 
@@ -7006,6 +7010,7 @@ function App() {
 
     return () => {
       cancelled = true;
+      backendRefreshRequestRef.current += 1;
       window.removeEventListener("bethag-backend-refresh", handleBackendRefresh);
     };
   }, [page, profile.workspaceId, sessionRole]);
