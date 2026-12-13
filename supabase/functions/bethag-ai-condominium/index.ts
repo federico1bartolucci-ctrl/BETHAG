@@ -5,6 +5,7 @@ import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_share
 import { parseAiRequestBody } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
+import { deleteTemporaryOpenAIFile } from "../_shared/openai-file-cleanup.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -287,12 +288,16 @@ Documenti: ${files.map((f: any) => f.filename).join(", ")}`
     return responseJson({ draft });
     } finally {
       await Promise.all(openAIFileIds.map(async (id) => {
-        try {
-          await fetch("https://api.openai.com/v1/files/" + encodeURIComponent(id), {
-            method: "DELETE",
-            headers: { Authorization: "Bearer " + openaiKey },
+        const cleanup = await deleteTemporaryOpenAIFile(fetch, openaiKey, id);
+        if (!cleanup.ok) {
+          console.error("BETHAG AI condominium temporary-file cleanup failed", {
+            status: cleanup.status,
+            attempts: cleanup.attempts,
+            kind: cleanup.kind,
+            errorCode: cleanup.errorCode,
+            errorName: cleanup.errorName ?? null,
           });
-        } catch (_) {}
+        }
       }));
     }
   } catch (error) {
