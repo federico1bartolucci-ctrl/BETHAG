@@ -1,11 +1,13 @@
 export async function loadPortalRegistrationRequests(client: any, workspaceId: string) {
   if (!workspaceId) return [];
   const statusFilter = ["pending", "email_mismatch"];
-  const [workspaceCondominiums, assigned, unassigned] = await Promise.all([
+  const [visibleCondominiums, assigned, unassigned] = await Promise.all([
+    // RLS limits this lookup to workspaces the administrator can manage. Read
+    // all visible active condominium names so a duplicate name in another
+    // managed workspace cannot make an unassigned request appear in both.
     loadPages(() => client
       .from("condominiums")
-      .select("id,name")
-      .eq("workspace_id", workspaceId)
+      .select("workspace_id,name")
       .is("archived_at", null)),
     loadPages(() => client
       .from("portal_registration_requests")
@@ -22,14 +24,22 @@ export async function loadPortalRegistrationRequests(client: any, workspaceId: s
       .in("status", statusFilter)),
   ]);
 
-  const workspaceCondominiumNames = new Set<string>(
-    workspaceCondominiums
-      .map((row) => normalizeCondominiumName(row?.name))
-      .filter((name) => name.length > 0),
-  );
-  const scopedUnassigned = unassigned.filter((row) =>
-    workspaceCondominiumNames.has(normalizeCondominiumName(row?.condominium_name))
-  );
+  const workspaceIdsByCondominiumName = new Map<string, Set<string>>();
+  for (const row of visibleCondominiums) {
+    const name = normalizeCondominiumName(row?.name);
+    const condominiumWorkspaceId = typeof row?.workspace_id === "string" ? row.workspace_id : "";
+    if (!name || !condominiumWorkspaceId) continue;
+    const workspaceIds = workspaceIdsByCondominiumName.get(name) ?? new Set<string>();
+    workspaceIds.add(condominiumWorkspaceId);
+    workspaceIdsByCondominiumName.set(name, workspaceIds);
+  }
+  const scopedUnassigned = unassigned.filter((row) => {
+    const name = normalizeCondominiumName(row?.condominium_name);
+    const workspaceIds = workspaceIdsByCondominiumName.get(name);
+    // Ambiguous names across managed workspaces fail closed instead of exposing
+    // the same unassigned personal request in multiple workspace panels.
+    return workspaceIds?.size === 1 && workspaceIds.has(workspaceId);
+  });
 
   // The assigned and unassigned queries have independent database snapshots.
   // A concurrent workspace_id reassignment can therefore return the same request
