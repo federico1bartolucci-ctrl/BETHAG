@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { fetchStorageControlPlaneWithTimeout, consumeSuccessfulControlPlaneJson } from "./storage-control-plane-request.mjs";
 
 const backupScript = await readFile("scripts/backup-supabase-storage-to-r2.mjs", "utf8");
+const restoreScript = await readFile("scripts/restore-supabase-storage-from-r2.mjs", "utf8");
+const restoreLifecycle = await readFile("scripts/storage-restore-client-lifecycle.mjs", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 
 assert.equal(
@@ -22,6 +24,9 @@ assert.equal(
   1,
   "lifecycle JSON body parsing must remain inside the deadline",
 );
+assert.match(restoreLifecycle, /export async function fetchStorageRestoreMetadataWithTimeout/);
+assert.match(restoreScript, /fetchStorageRestoreMetadataWithTimeout/,
+  "restore jurisdiction lookup must use a bounded response/body deadline");
 assert.equal(
   (packageJson.scripts.test.match(/node scripts\/test-storage-backup-control-plane-deadline\.mjs/g) || []).length,
   1,
