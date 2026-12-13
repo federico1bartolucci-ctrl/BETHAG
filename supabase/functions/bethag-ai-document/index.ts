@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { checkWorkspacePlanEntitlement } from "../_shared/workspace-plan-entitlement.js";
-import { addAiDocumentBlobSize, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
+import { downloadAiDocumentWithByteLimit, validateAiDocumentRequestFiles } from "../_shared/ai-document-request-limits.js";
 import { parseAiRequestBody, readAiRequestBodyWithDeadline } from "../_shared/ai-request-body.mjs";
 import { aiProviderFailure } from "../_shared/ai-provider-failure.js";
 import { requestAiProviderJson } from "../_shared/ai-provider-json.js";
@@ -40,10 +40,12 @@ let totalDownloadedBytes = 0;
 try{
 for(const f of files){
 const storagePath=String(f.storagePath??"");if(!storagePath)throw new Error("Percorso Storage mancante per "+String(f.filename??"documento")+".");if(!storagePath.startsWith(workspaceId+"/"))throw new Error("Percorso documento non valido.");
-const {data:blob,error}=await sb.storage.from("bethag-documents").download(storagePath);if(aiProcessingDeadline.expired())return deadlineResponse();if(error||!blob)throw new Error("Impossibile leggere il documento memorizzato: "+(error?.message??"file non disponibile"));
-const sizeCheck = addAiDocumentBlobSize(totalDownloadedBytes, blob.size);
-if (!sizeCheck.allowed) return json({ error: sizeCheck.message, code: sizeCheck.code }, sizeCheck.status);
-totalDownloadedBytes = sizeCheck.totalBytes;
+const storageBucket=sb.storage.from("bethag-documents");
+const downloadResult=await downloadAiDocumentWithByteLimit(storageBucket,aiProcessingDeadline.fetch,storagePath,totalDownloadedBytes,req.signal);
+if(aiProcessingDeadline.expired())return deadlineResponse();
+if(!downloadResult.allowed)return json({error:downloadResult.message,code:downloadResult.code},downloadResult.status);
+const blob=downloadResult.blob;
+totalDownloadedBytes=downloadResult.totalBytes;
 const mime=String(f.mimeType??blob.type??"application/octet-stream").toLowerCase();const purpose=mime.startsWith("image/")?"vision":"user_data";const form=new FormData();form.append("purpose",purpose);form.append("expires_after[anchor]","created_at");form.append("expires_after[seconds]","3600");form.append("file",new File([blob],String(f.filename??"documento"),{type:mime}));
 const uploadTimeoutMs=Math.min(AI_PROVIDER_REQUEST_TIMEOUT_MS,aiProcessingDeadline.remainingMs()??0);if(uploadTimeoutMs<1)return deadlineResponse();const uploadResult=await requestAiProviderJson(aiProcessingDeadline.fetch,"https://api.openai.com/v1/files",{method:"POST",headers:{Authorization:"Bearer "+openai},body:form},"upload",uploadTimeoutMs);if(aiProcessingDeadline.expired()||(uploadTimeoutMs<AI_PROVIDER_REQUEST_TIMEOUT_MS&&uploadResult.kind==="timeout"))return deadlineResponse();const uploaded=uploadResult.data;if(!uploadResult.ok||!uploaded?.id){console.error("OpenAI file upload failed",{kind:uploadResult.ok?"invalid-payload":uploadResult.kind,status:uploadResult.response?.status??null,code:uploaded?.error?.code,type:uploaded?.error?.type,transportErrorName:uploadResult.errorName??null});const failure=aiProviderFailure("upload");return json({error:failure.error,code:failure.code},failure.status);}openAIFileIds.push(String(uploaded.id));
 content.push(mime.startsWith("image/")?{type:"input_image",file_id:String(uploaded.id),detail:"high"}:{type:"input_file",file_id:String(uploaded.id),detail:"high"});
