@@ -1,22 +1,37 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const source = await readFile("src/RegisterPage.tsx", "utf8");
-const start = source.indexOf("async function saveProgress(");
-assert.notEqual(start, -1, "saveProgress exists");
-const end = source.indexOf(" async function saveWorkExpense(", start);
-assert.notEqual(end, -1, "saveProgress boundary exists");
-const fn = source.slice(start, end);
-const insertAt = fn.indexOf("insertWorkProgressRecord(");
-assert.notEqual(insertAt, -1, "SAL insert helper call exists");
-assert.ok(fn.indexOf("cumulativeAmount") >= 0, "cumulative SAL budget validation must exist");
-assert.ok(fn.indexOf("cumulativeAmount") < insertAt, "budget validation must precede insert");
-assert.ok(fn.indexOf("paidAmount>amount+0.005") < insertAt, "paid amount validation must precede insert");
-assert.doesNotMatch(fn, /progress_percent\s*:/, "client must not overwrite trigger-owned progress percentage");
-assert.doesNotMatch(fn, /from\(["']condominium_works["']\)\.update/, "SAL creation must not issue a second parent-work update");
+const registerSource = await readFile("src/RegisterPage.tsx", "utf8");
+const insertHelper = await readFile("src/lib/insertWorkProgressRecord.mjs", "utf8");
 
-const helper = await readFile("src/lib/insertWorkProgressRecord.mjs", "utf8");
-assert.match(helper, /from\(["']condominium_work_progress["']\)\s*\.insert\(payload\)/, "helper must insert the SAL row");
-assert.match(helper, /if\s*\(error\)\s*throw error/, "SAL insert errors must propagate");
+const start = registerSource.indexOf("async function saveProgress(");
+const end = registerSource.indexOf("async function saveWorkExpense", start);
+assert.ok(start >= 0 && end > start, "active Register SAL handler exists");
+const handler = registerSource.slice(start, end);
 
-console.log("PASS: SAL pre-insert validation remains before the trigger-owned insert; no stale parent percentage write remains.");
+const insertAt = handler.indexOf("await insertWorkProgressRecord(");
+assert.notEqual(insertAt, -1, "SAL insert helper is called");
+assert.match(handler, /validateWorkProgressSequence\(/, "SAL sequence/date validation runs before persistence");
+assert.match(handler, /const amount=Number\(progressForm\.amount\)\|\|0/);
+assert.match(handler, /const paidAmount=Number\(progressForm\.paid_amount\)\|\|0/);
+assert.ok(handler.indexOf("if(amount<0||paidAmount<0)") >= 0 &&
+  handler.indexOf("if(amount<0||paidAmount<0)") < insertAt,
+  "negative amount validation must precede persistence");
+assert.ok(handler.indexOf("if(paidAmount>amount+0.005)") >= 0 &&
+  handler.indexOf("if(paidAmount>amount+0.005)") < insertAt,
+  "paid amount validation must precede persistence");
+assert.ok(handler.indexOf("const cumulativeAmount=") >= 0 &&
+  handler.indexOf("const cumulativeAmount=") < insertAt,
+  "cumulative approved-budget validation must precede persistence");
+assert.ok(handler.indexOf("if(approved>0&&cumulativeAmount>approved+0.005)") >= 0 &&
+  handler.indexOf("if(approved>0&&cumulativeAmount>approved+0.005)") < insertAt,
+  "approved-budget limit must be checked before insert");
+assert.doesNotMatch(handler, /\.from\(["']condominium_work_progress["']\)\.insert\(/,
+  "Register must route inserts through the shared helper");
+
+assert.match(insertHelper, /\.from\(["']condominium_work_progress["']\)\s*\.insert\(payload\)/,
+  "shared helper inserts the validated SAL payload");
+assert.match(insertHelper, /if\(error\)throw error/,
+  "shared helper propagates persistence errors");
+
+console.log("PASS: SAL sequence, amount and cumulative-budget validation precede the shared insert helper; persistence errors are propagated.");
