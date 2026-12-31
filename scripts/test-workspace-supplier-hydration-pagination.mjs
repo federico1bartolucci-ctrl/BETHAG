@@ -78,6 +78,14 @@ const malformed = await loadWorkspaceSuppliers(nullData.client, "workspace-a");
 assert.equal(malformed.data, null);
 assert.match(malformed.error.message, /non-array page/);
 
+const nullNameRun = mockClient([
+  { id: "0001", workspace_id: "workspace-a", name: null },
+  { id: "0002", workspace_id: "workspace-a", name: "Named supplier" },
+]);
+const nullNameResult = await loadWorkspaceSuppliers(nullNameRun.client, "workspace-a");
+assert.deepEqual(nullNameResult.data.map((row) => row.id), ["0002", "0001"],
+  "unnamed suppliers must remain after named suppliers, matching ascending database NULL ordering");
+
 const empty = mockClient([]);
 assert.deepEqual(await loadWorkspaceSuppliers(empty.client, "workspace-a"), { data: [], error: null });
 await assert.rejects(() => loadWorkspaceSuppliers(paginated.client, "workspace-a", 1001), RangeError);
