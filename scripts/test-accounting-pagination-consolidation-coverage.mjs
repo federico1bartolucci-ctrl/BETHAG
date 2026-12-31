@@ -33,12 +33,15 @@ assert.doesNotMatch(source, /loadWorkspacePaginatedRows\(supabase, "condominium_
 // Previously unscoped members hydration must remain workspace-scoped.
 assert.match(source, /condominium_members[\s\S]{0,180}\.eq\("workspace_id", workspaceId\)/);
 
-// Shared offset helper must enforce workspace scope, deterministic ID tie-break, bounded pages,
-// and surface errors instead of silently returning partial data.
+// Shared keyset helper must enforce workspace scope, immutable ID cursors, bounded pages,
+// deterministic display ordering, and surface errors instead of silently returning partial data.
 assert.match(helper, /\.eq\("workspace_id", workspaceId\)/);
-assert.match(helper, /\.range\(offset, offset \+ pageSize - 1\)/);
+assert.match(helper, /\.gt\("id", cursor\)/);
+assert.match(helper, /\.range\(0, pageSize - 1\)/);
+assert.match(helper, /rows\.sort\(/);
 assert.match(helper, /if \(error\) throw error/);
 assert.match(helper, /column === "id"/);
+assert.match(helper, /ensureSelectedColumns\(select, orders\.map/);
 assert.match(helper, /pageSize > 1000/);
 assert.match(packageJson.scripts.test, /test-accounting-pagination-consolidation-coverage\.mjs/);
 
