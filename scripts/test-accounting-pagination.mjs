@@ -85,7 +85,7 @@ const deleteRun = makeClient(originals, { deleteBeforePage: 2, deleteIds: ["row-
 const deletedResult = await loadWorkspacePaginatedRows(deleteRun.client, "table-a", "workspace-1", { orderBy: [{ column: "due_date" }] });
 assert.equal(deletedResult.data.length, 1001);
 assert.equal(new Set(deletedResult.data.map((row) => row.id)).size, 1001);
-assert.ok(originals.every((row) => deletedResult.data.some((row) => row.id === row.id)));
+assert.deepEqual(new Set(deletedResult.data.map((row) => row.id)), new Set(originals.map((row) => row.id)));
 
 // Editable business sort values may change during paging without changing cursor coverage.
 const updateRun = makeClient(originals, {
