@@ -15,8 +15,12 @@ function compareIds(left, right) {
 }
 
 function compareNames(left, right) {
-  const a = left === null || left === undefined ? "" : String(left);
-  const b = right === null || right === undefined ? "" : String(right);
+  const leftNull = left === null || left === undefined;
+  const rightNull = right === null || right === undefined;
+  if (leftNull !== rightNull) return leftNull ? 1 : -1;
+  if (leftNull) return 0;
+  const a = String(left);
+  const b = String(right);
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
