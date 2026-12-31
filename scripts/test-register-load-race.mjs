@@ -8,4 +8,5 @@ assert.match(source,/if\(isCurrent\(\)\)setError/,"Stale load failures must not 
 assert.match(source,/if\(isCurrent\(\)\)setLoading\(false\)/,"Stale load completion must not clear current loading state");
 assert.match(source,/loadGeneration\.current\+\+;/,"Effect cleanup must invalidate in-flight loads");
 assert.match(source,/async function resolve\(\):Promise<string\|null/,"Condominium resolver must return id rather than update state independently");
+assert.match(source,/setDbId\(null\);setItems\(\[\]\);setSuppliers\(\[\]\);setWorks\(\[\]\);setProgress\(\[\]\);setFunds\(\[\]\);setDocuments\(\[\]\)/,"Previous condominium data must be cleared while a new selection loads");
 console.log("RegisterPage stale-load guards: PASS");
