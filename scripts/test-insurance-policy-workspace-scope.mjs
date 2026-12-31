@@ -69,11 +69,13 @@ await assert.rejects(
 );
 
 const policySource = await readFile("src/InsurancePoliciesSection.tsx", "utf8");
+const paginationSource = await readFile("src/lib/insurancePolicyPagination.mjs", "utf8");
 const mainSource = await readFile("src/main.tsx", "utf8");
 const baseline = await readFile("supabase/migrations/20261017000001_bethag_baseline_schema.sql", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 assert.match(policySource, /resolveInsurancePolicyCondominium\(/, "policy load must use the workspace-scoped resolver");
-assert.match(policySource, /\.eq\("workspace_id", workspaceId\)[\s\S]*\.eq\("condominium_id", condominium\.id\)/, "policy list must be scoped to both workspace and condominium");
+assert.match(policySource, /loadInsurancePolicies\(supabase, workspaceId, condominium\.id\)/, "policy list must use the paginated loader");
+assert.match(paginationSource, /\.eq\("workspace_id", workspaceId\)[\s\S]*\.eq\("condominium_id", condominiumId\)/, "policy loader must be scoped to both workspace and condominium");
 assert.match(policySource, /policiesWorkspaceId === workspaceId/, "policy data must not be reused when two workspaces share a legacy condominium ID");
 assert.match(policySource, /currentWorkspaceIdRef\.current === workspaceId[\s\S]*currentCondominiumIdRef\.current === condominiumId/, "stale loads must be invalidated across workspace as well as condominium changes");
 assert.match(policySource, /\}, \[workspaceId, condominiumId\]\);/, "workspace changes must trigger a new policy load");
