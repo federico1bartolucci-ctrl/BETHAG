@@ -36,7 +36,8 @@ function validateOrders(orderBy) {
         (order.nullsFirst !== undefined && typeof order.nullsFirst !== "boolean")) {
       throw new Error("Ordinamento accounting non valido.");
     }
-    return { column: order.column, ascending: order.ascending !== false, nullsFirst: order.nullsFirst === true };
+    const ascending = order.ascending !== false;
+    return { column: order.column, ascending, nullsFirst: order.nullsFirst === undefined ? !ascending : order.nullsFirst };
   });
   if (!orders.some(({ column }) => column === "id")) orders.push({ column: "id", ascending: true, nullsFirst: false });
   return orders;
@@ -99,7 +100,13 @@ export async function loadWorkspacePaginatedRows(client, table, workspaceId, opt
 
   rows.sort((left, right) => {
     for (const order of orders) {
-      const compared = compareValues(left?.[order.column], right?.[order.column], order.nullsFirst);
+      const leftValue = left?.[order.column];
+      const rightValue = right?.[order.column];
+      const leftNull = leftValue === null || leftValue === undefined;
+      const rightNull = rightValue === null || rightValue === undefined;
+      if (leftNull !== rightNull) return leftNull === order.nullsFirst ? -1 : 1;
+      if (leftNull && rightNull) continue;
+      const compared = compareValues(leftValue, rightValue, order.nullsFirst);
       if (compared) return order.ascending ? compared : -compared;
     }
     return 0;
