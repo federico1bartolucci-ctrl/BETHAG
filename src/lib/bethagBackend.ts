@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { loadWorkspacePaginatedRows } from "./workspacePagination.mjs";
+import { loadWorkspaceSuppliers } from "./workspaceSupplierHydration.mjs";
 
 export type BackendState = Record<string, any[]>;
 
@@ -125,7 +126,7 @@ export async function loadBackendState(workspaceId: string): Promise<BackendStat
     loadWorkspacePaginatedRows(supabase, "documents", workspaceId, { orderBy: "created_at" }),
     loadWorkspacePaginatedRows(supabase, "deadlines", workspaceId, { orderBy: "created_at" }),
     loadWorkspacePaginatedRows(supabase, "assemblies", workspaceId, { orderBy: "created_at" }),
-    loadWorkspacePaginatedRows(supabase, "suppliers", workspaceId, { orderBy: "created_at" }),
+    loadWorkspaceSuppliers(supabase, workspaceId),
     loadWorkspacePaginatedRows(supabase, "activities", workspaceId, { orderBy: "created_at" }),
     loadWorkspacePaginatedRows(supabase, "communications", workspaceId, { orderBy: "created_at" }),
     loadWorkspacePaginatedRows(supabase, "condominium_requests", workspaceId, { orderBy: "created_at" }),
