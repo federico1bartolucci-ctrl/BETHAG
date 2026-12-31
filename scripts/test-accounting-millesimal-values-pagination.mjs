@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { loadWorkspaceMillesimalValues } from "../src/lib/accountingMillesimalValuePagination.mjs";
 
-function mockClient(initialRows, { insertBeforePage = null, inserts = [], deleteBeforePage = null, deleteIds = [], errorPage = null } = {}) {
+function mockClient(initialRows, { insertBeforePage = null, inserts = [], deleteBeforePage = null, deleteIds = [], updateBeforePage = null, updates = [], errorPage = null } = {}) {
   const records = initialRows.map((row) => ({ ...row }));
   const calls = [];
   let page = 0;
@@ -24,7 +24,7 @@ function mockClient(initialRows, { insertBeforePage = null, inserts = [], delete
               if (index >= 0) records.splice(index, 1);
             }
           }
-          if (page === errorPage) return Promise.resolve({ data: null, error: new Error("second-page failure") });
+          if (page === updateBeforePage) {\n            for (const update of updates) {\n              const { id, ...changes } = update;\n              const row = records.find((item) => item.id === id);\n              if (row) Object.assign(row, changes);\n            }\n          }\n          if (page === errorPage) return Promise.resolve({ data: null, error: new Error("second-page failure") });
           const filtered = records
             .filter((row) => row.workspace_id === state.workspaceId)
             .filter((row) => state.cursor === null || String(row.id) > String(state.cursor))
@@ -67,6 +67,26 @@ assert.ok(inserted.data.some((row) => row.id === "value-2000"));
 const deleteRun = mockClient(originals, { deleteBeforePage: 2, deleteIds: ["value-0000", "value-0001"] });
 const deleted = await loadWorkspaceMillesimalValues(deleteRun.client, "workspace-a");
 assert.deepEqual(new Set(deleted.data.map((row) => row.id)), new Set(originals.map((row) => row.id)));
+
+const updateRun = mockClient(originals, {
+  updateBeforePage: 2,
+  updates: [
+    { id: "value-0000", table_id: "table-z", unit_id: "unit-z" },
+    { id: "value-1000", table_id: "table-a", unit_id: "unit-a" },
+  ],
+});
+const updated = await loadWorkspaceMillesimalValues(updateRun.client, "workspace-a");
+assert.equal(updated.data.length, 1001, "mutable display columns must not shift the immutable ID cursor");
+assert.equal(new Set(updated.data.map((row) => row.id)).size, 1001);
+assert.ok(originals.every((row) => updated.data.some((item) => item.id === row.id)));
+for (let index = 1; index < updated.data.length; index += 1) {
+  const previous = updated.data[index - 1];
+  const current = updated.data[index];
+  const ordered = previous.table_id < current.table_id ||
+    (previous.table_id === current.table_id && (previous.unit_id < current.unit_id ||
+      (previous.unit_id === current.unit_id && previous.id <= current.id)));
+  assert.ok(ordered, "final results must retain table/unit/id presentation order");
+}
 
 const failing = mockClient(originals, { errorPage: 2 });
 await assert.rejects(loadWorkspaceMillesimalValues(failing.client, "workspace-a"), /second-page failure/);
