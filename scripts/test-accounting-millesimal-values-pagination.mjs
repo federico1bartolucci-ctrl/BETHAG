@@ -2,19 +2,34 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { loadWorkspaceMillesimalValues } from "../src/lib/accountingMillesimalValuePagination.mjs";
 
-function mockClient(pages, failOffset = null) {
+function mockClient(initialRows, { insertBeforePage = null, inserts = [], deleteBeforePage = null, deleteIds = [], errorPage = null } = {}) {
+  const records = initialRows.map((row) => ({ ...row }));
   const calls = [];
+  let page = 0;
   const client = {
     from(table) {
-      const state = { table, columns: null, filters: [], orders: [] };
+      const state = { table, workspaceId: null, cursor: null, orders: [] };
       const query = {
         select(columns) { state.columns = columns; return query; },
-        eq(column, value) { state.filters.push([column, value]); return query; },
+        eq(column, value) { if (column === "workspace_id") state.workspaceId = value; return query; },
         order(column, options) { state.orders.push([column, options]); return query; },
+        gt(column, value) { if (column === "id") state.cursor = value; return query; },
         range(from, to) {
-          calls.push({ ...state, filters: state.filters.slice(), orders: state.orders.slice(), from, to });
-          if ( from === failOffset) return Promise.resolve({ data: null, error: new Error("second-page failure") });
-          return Promise.resolve({ data: pages.get(from) ?? [], error: null });
+          page += 1;
+          calls.push({ ...state, orders: state.orders.slice(), from, to, page });
+          if (page === insertBeforePage) records.push(...inserts.map((row) => ({ ...row })));
+          if (page === deleteBeforePage) {
+            for (const id of deleteIds) {
+              const index = records.findIndex((row) => row.id === id);
+              if (index >= 0) records.splice(index, 1);
+            }
+          }
+          if (page === errorPage) return Promise.resolve({ data: null, error: new Error("second-page failure") });
+          const filtered = records
+            .filter((row) => row.workspace_id === state.workspaceId)
+            .filter((row) => state.cursor === null || String(row.id) > String(state.cursor))
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+          return Promise.resolve({ data: filtered.slice(0, to - from + 1), error: null });
         },
       };
       return query;
@@ -23,50 +38,50 @@ function mockClient(pages, failOffset = null) {
   return { client, calls };
 }
 
-const firstPage = Array.from({ length: 1000 }, (_, index) => ({
+const originals = Array.from({ length: 1001 }, (_, index) => ({
   id: "value-" + String(index).padStart(4, "0"),
-  table_id: "table-a",
+  workspace_id: "workspace-a",
+  table_id: "table-" + String(Math.floor(index / 100)).padStart(2, "0"),
   unit_id: "unit-" + String(index).padStart(4, "0"),
   value: index,
 }));
-const secondPage = [{
-  id: "value-1000",
-  table_id: "table-b",
-  unit_id: "unit-1000",
-  value: 1000,
-}];
-const { client, calls } = mockClient(new Map([[0, firstPage], [1000, secondPage]]));
-const result = await loadWorkspaceMillesimalValues(client, "workspace-a");
-assert.equal(result.data.length, 1001, "Millesimal values after the PostgREST cap must not be omitted.");
-assert.deepEqual(calls.map(({ from, to }) => [from, to]), [[0, 999], [1000, 1999]]);
-assert.equal(calls[0].table, "condominium_millesimal_values");
-assert.deepEqual(calls[0].filters, [["workspace_id", "workspace-a"]]);
-assert.deepEqual(calls[0].orders, [
-  ["table_id", { ascending: true }],
-  ["unit_id", { ascending: true }],
-  ["id", { ascending: true }],
-]);
+const paginated = mockClient(originals);
+const result = await loadWorkspaceMillesimalValues(paginated.client, "workspace-a");
+assert.equal(result.data.length, 1001);
+assert.deepEqual(paginated.calls.map(({ from, to }) => [from, to]), [[0, 999], [0, 999]]);
+assert.deepEqual(paginated.calls.map(({ cursor }) => cursor), [null, "value-0999"]);
+assert.deepEqual(paginated.calls[0].orders, [["id", { ascending: true }]]);
+assert.equal(result.data[0].id, "value-0000");
+assert.equal(result.data.at(-1).id, "value-1000");
 
-const failing = mockClient(new Map([[0, firstPage], [1000, secondPage]]), 1000);
-await assert.rejects(
-  loadWorkspaceMillesimalValues(failing.client, "workspace-a"),
-  /second-page failure/,
-  "a failed page must reject the load instead of returning partial values",
-);
-assert.equal(failing.calls.length, 2);
+const inserts = [
+  { id: "value-0000a", workspace_id: "workspace-a", table_id: "table-new", unit_id: "unit-new", value: 1002 },
+  { id: "value-2000", workspace_id: "workspace-a", table_id: "table-later", unit_id: "unit-later", value: 1003 },
+];
+const insertRun = mockClient(originals, { insertBeforePage: 2, inserts });
+const inserted = await loadWorkspaceMillesimalValues(insertRun.client, "workspace-a");
+assert.equal(new Set(inserted.data.map((row) => row.id)).size, 1002);
+assert.ok(!inserted.data.some((row) => row.id === "value-0000a"), "insert behind the immutable cursor is outside this hydration snapshot");
+assert.ok(inserted.data.some((row) => row.id === "value-2000"));
 
-const empty = mockClient(new Map([[0, []]]));
+const deleteRun = mockClient(originals, { deleteBeforePage: 2, deleteIds: ["value-0000", "value-0001"] });
+const deleted = await loadWorkspaceMillesimalValues(deleteRun.client, "workspace-a");
+assert.deepEqual(new Set(deleted.data.map((row) => row.id)), new Set(originals.map((row) => row.id)));
+
+const failing = mockClient(originals, { errorPage: 2 });
+await assert.rejects(loadWorkspaceMillesimalValues(failing.client, "workspace-a"), /second-page failure/);
+const empty = mockClient([]);
 assert.deepEqual(await loadWorkspaceMillesimalValues(empty.client, "workspace-a"), { data: [], error: null });
-assert.equal(empty.calls.length, 1);
+await assert.rejects(loadWorkspaceMillesimalValues(paginated.client, "workspace-a", 1001), RangeError);
+await assert.rejects(loadWorkspaceMillesimalValues(paginated.client, ""), /workspace ID/);
 
 const source = await readFile("src/AccountingPage.tsx", "utf8");
 const packageJson = JSON.parse(await readFile("package.json", "utf8"));
 const loadStart = source.indexOf("async function load()");
-assert.ok(loadStart >= 0, "AccountingPage load handler must exist");
 const loadEnd = source.indexOf("useEffect(() => {", loadStart);
-assert.ok(loadEnd > loadStart, "AccountingPage load handler must be bounded");
+assert.ok(loadStart >= 0 && loadEnd > loadStart);
 const loadHandler = source.slice(loadStart, loadEnd);
 assert.match(loadHandler, /loadWorkspaceMillesimalValues\(supabase, workspaceId\)/);
 assert.doesNotMatch(loadHandler, /\.from\(["']condominium_millesimal_values["']\)[\s\S]*?\.eq\(["']workspace_id["'],\s*workspaceId\)/);
-assert.ok(packageJson.scripts.test.includes("test-accounting-millesimal-values-pagination.mjs"), "Regression must be wired into npm test");
-console.log("Accounting millesimal-values pagination runtime regression: PASS");
+assert.ok(packageJson.scripts.test.includes("test-accounting-millesimal-values-pagination.mjs"));
+console.log("Accounting millesimal-values immutable-ID keyset pagination regression: PASS");
